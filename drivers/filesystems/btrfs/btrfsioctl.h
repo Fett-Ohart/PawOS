@@ -54,6 +54,10 @@ typedef struct {
 #define FSCTL_BTRFS_SET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84d, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define FSCTL_BTRFS_GET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84e, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// On anything in a subvolume, with a uint32_t: 1, the Shield did well here and may start early next time; 0, no note.
+// From the kernel only, see sdk/include/reactos/shieldnote.h.
+#define FSCTL_BTRFS_SET_SHIELD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 typedef struct {
     uint64_t subvol;    // 0: no note
     uint32_t tries;     // 0: it had its try

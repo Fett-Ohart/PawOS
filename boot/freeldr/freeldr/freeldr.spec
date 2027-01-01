@@ -97,6 +97,7 @@
 @ cdecl FrldrGetBootPartition()
 @ cdecl FrLdrGetBootPath()
 @ cdecl BtrFsGetSubvolume()
+@ cdecl BtrFsTakeShieldNote()
 @ cdecl BtrFsUseTry()
 @ cdecl BtrFsIsTrying()
 @ cdecl FsGetDeviceId()

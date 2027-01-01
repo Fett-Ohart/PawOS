@@ -19,7 +19,7 @@
 #include "btrfsioctl.h"
 #include "crc32c.h"
 #ifdef __REACTOS__
-#include <reactos/pawtry.h>
+#include <reactos/shieldnote.h>
 #endif
 #include <ntddstor.h>
 #include <ntdddisk.h>
@@ -5589,7 +5589,7 @@ static NTSTATUS get_default_subvol(device_extension* Vcb, PFILE_OBJECT FileObjec
 }
 
 // The note goes past everything else in here: it is outside of the file system, in the part that belongs to loaders
-static NTSTATUS access_try(device* dev, PAWTRY* note, bool write) {
+static NTSTATUS access_note(device* dev, uint64_t offset, PAWTRY* note, bool write) {
     NTSTATUS Status;
     uint8_t* buf;
     ULONG len = max(4096, dev->devobj->SectorSize);
@@ -5601,12 +5601,12 @@ static NTSTATUS access_try(device* dev, PAWTRY* note, bool write) {
     if (!buf)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    Status = sync_read_phys(dev->devobj, dev->fileobj, PAWTRY_OFFSET, len, buf, false);
+    Status = sync_read_phys(dev->devobj, dev->fileobj, offset, len, buf, false);
 
     if (NT_SUCCESS(Status)) {
         if (write) {
             RtlCopyMemory(buf, note, sizeof(PAWTRY));
-            Status = write_data_phys(dev->devobj, dev->fileobj, PAWTRY_OFFSET, buf, len);
+            Status = write_data_phys(dev->devobj, dev->fileobj, offset, buf, len);
             if (NT_SUCCESS(Status)) {
                 IO_STATUS_BLOCK iosb;
                 PIRP Irp;
@@ -5678,9 +5678,56 @@ static NTSTATUS set_try(device_extension* Vcb, PFILE_OBJECT FileObject, uint32_t
         if (!dev->devobj || dev->readonly)
             Status = STATUS_DEVICE_NOT_READY;
         else
-            Status = access_try(dev, &note, true);
+            Status = access_note(dev, PAWTRY_OFFSET, &note, true);
 
         le = le->Flink;
+    }
+
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    return Status;
+}
+
+static NTSTATUS set_shield(device_extension* Vcb, PFILE_OBJECT FileObject, uint32_t* ready, ULONG len, PIRP Irp) {
+    NTSTATUS Status = STATUS_SUCCESS;
+    PAWTRY note;
+    LIST_ENTRY* le;
+    fcb* fcb;
+
+    // Only the Shield itself may say that it did well
+    if (Irp->RequestorMode != KernelMode)
+        return STATUS_ACCESS_DENIED;
+
+    if (!FileObject || !FileObject->FsContext || FileObject->FsContext == Vcb->volume_fcb || !ready || len < sizeof(uint32_t))
+        return STATUS_INVALID_PARAMETER;
+
+    fcb = FileObject->FsContext;
+
+    if (fcb == Vcb->dummy_fcb || !fcb->subvol)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Vcb->readonly)
+        return STATUS_MEDIA_WRITE_PROTECTED;
+
+    RtlZeroMemory(&note, sizeof(note));
+
+    if (*ready) {
+        note.Magic = SHIELDNOTE_MAGIC;
+        note.Subvolume = fcb->subvol->id;
+        RtlCopyMemory(note.FsId, Vcb->superblock.fsid, sizeof(note.FsId));
+        note.Tries = 1;
+        note.Check = PawTry_Check(&note);
+    }
+
+    ExAcquireResourceExclusiveLite(&Vcb->tree_lock, true);
+
+    for (le = Vcb->devices.Flink; NT_SUCCESS(Status) && le != &Vcb->devices; le = le->Flink) {
+        device* dev = CONTAINING_RECORD(le, device, list_entry);
+
+        if (!dev->devobj || dev->readonly)
+            Status = STATUS_DEVICE_NOT_READY;
+        else
+            Status = access_note(dev, SHIELDNOTE_OFFSET, &note, true);
     }
 
     ExReleaseResourceLite(&Vcb->tree_lock);
@@ -5708,7 +5755,7 @@ static NTSTATUS get_try(device_extension* Vcb, btrfs_try* out, ULONG outlen, ULO
         if (!dev->devobj)
             continue;
 
-        Status = access_try(dev, &note, false);
+        Status = access_note(dev, PAWTRY_OFFSET, &note, false);
         if (NT_SUCCESS(Status) && note.Magic == PAWTRY_MAGIC && note.Check == PawTry_Check(&note) &&
             RtlCompareMemory(note.FsId, Vcb->superblock.fsid, sizeof(note.FsId)) == sizeof(note.FsId)) {
             out->subvol = note.Subvolume;
@@ -6327,6 +6374,11 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
         case FSCTL_BTRFS_SET_TRY:
             Status = set_try(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
                              IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp);
+            break;
+
+        case FSCTL_BTRFS_SET_SHIELD:
+            Status = set_shield(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
+                                IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp);
             break;
 
         case FSCTL_BTRFS_GET_TRY:

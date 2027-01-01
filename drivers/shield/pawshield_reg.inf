@@ -3,6 +3,6 @@
 HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","ErrorControl",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","Group",0x00000000,"System Reserved"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","ImagePath",0x00020000,"system32\drivers\pawshield.sys"
-HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","Start",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\PawShield","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\PawShield\Parameters","Enabled",0x00010001,0x00000001

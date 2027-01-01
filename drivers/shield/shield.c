@@ -29,6 +29,8 @@ typedef struct {
 
 extern ULONG NTSYSAPI InitSafeBootMode;
 NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE,PIO_STATUS_BLOCK);
+NTSTATUS NTAPI ZwFsControlFile(HANDLE,HANDLE,PIO_APC_ROUTINE,PVOID,PIO_STATUS_BLOCK,ULONG,PVOID,ULONG,PVOID,ULONG);
+#define FSCTL_BTRFS_SET_SHIELD CTL_CODE(FILE_DEVICE_UNKNOWN,0x8a8,METHOD_BUFFERED,FILE_ANY_ACCESS)  /* drivers/filesystems/btrfs/btrfsioctl.h */
 int __cdecl _snprintf(char*,size_t,const char*,...);
 u64 AskAmd(u64,u64,u64); u64 AskIntel(u64,u64,u64);
 void ShieldInside(void); void ShieldTrouble(void); void ShieldNmi(void);
@@ -38,7 +40,7 @@ static u64 *Map4,*Map3,*Map2,Map4Pa,Map2Pa,*Pool,PoolPa; static u32 PoolUsed;
 static u8 *Bits; static u64 BitsPa,ZeroPa,Wb;
 static VCPU Vcpu[MAXCPU]; static volatile LONG Lock; static volatile LONG64 Stopped; volatile LONG NmiSeen;
 static u8 *Arena,*Image,*Start; static u64 ArenaPa,ArenaSize,ArenaUsed,HostCr3,Gdt,Idt; static u32 ImageSize;
-static BOOLEAN Amd; static u32 HasNrip;
+static BOOLEAN Amd; static u32 HasNrip,Width;
 #define FRAME 0x000FFFFFFFFFF000ULL      /* the address bits of a page table entry */
 
 static inline u64 rdmsr(u32 m){u32 a,d;asm volatile("rdmsr":"=a"(a),"=d"(d):"c"(m));return a|((u64)d<<32);}
@@ -83,6 +85,26 @@ INSIDE u64 *leaf(u64 p)
         m[i]=(u64)t|7;
     }
     return (u64*)(m[i]&0x000FFFFFFFFFF000ULL)+((p>>12)&511);
+}
+INSIDE u32 kind(u64 p);            /* what the memory type bits of a table entry have to say there */
+/* Above the first 512 GB the tables start out empty: some firmware puts devices (graphics cards, NVMe drives) up there.
+   1 GB is added when PawOS first touches it. */
+INSIDE int grow(u64 p)
+{
+    u64*t=(u64*)Map4Pa,*m; u32 k; int ok=0;
+    if(p<(u64)GIGS<<30||p>>Width||p>>48) return 0;
+    locked(1);
+    if(!t[p>>39]&&PoolUsed<POOL) t[p>>39]=(PoolPa+4096ULL*PoolUsed++)|7;
+    if(t[p>>39]){
+        t=(u64*)(t[p>>39]&FRAME); k=(p>>30)&511;
+        if(!t[k]&&PoolUsed<POOL){
+            m=(u64*)PoolPa+512*PoolUsed++; p&=~0x3FFFFFFFULL;
+            for(ok=0;ok<512;ok++) m[ok]=(p+((u64)ok<<21))|BIG|kind(p+((u64)ok<<21))|7;
+            __sync_synchronize(); t[k]=(u64)m|7;
+        }
+        ok=t[k]!=0;
+    }
+    locked(0); return ok;
 }
 INSIDE u64 ask(REGS*r)
 {
@@ -155,10 +177,11 @@ static void *in_copy(void*p){return Image+((u8*)p-Start);}
 static u64 *step(u64*t,u32 i){if(!(t[i]&1)){u64*n=take(4096);if(!n)return 0;t[i]=apa(n)|3;return n;}return (u64*)(Arena+((t[i]&~0xFFFULL)-ArenaPa));}
 /* The address of a function in asm.S, without asking the loader */
 #define ADDR(f) ({void*p_;asm("lea " #f "(%%rip),%0":"=r"(p_));p_;})
-static u32 Width,Why;
+static u32 Why;
 
 #include "svm.c"
 #include "vmx.c"
+INSIDE u32 kind(u64 p){u32 t;if(Amd)return 0;t=mtrr(p);return t==mtrr(p+0x1FF000)?t<<3:0;}   /* Intel: as the MTRRs say, uncached where they disagree */
 
 static int own_tables(void)       /* the Shield's own view: physical memory at 0, its own memory where PawOS has it too */
 {
@@ -249,11 +272,36 @@ static int mark(int write)
     ZwClose(h); return NT_SUCCESS(st);
 }
 
-static KEVENT Ready; static BOOLEAN Up;
+/* The note for FreeLoader, see sdk/include/reactos/shieldnote.h: may the Shield start before the other drivers next time?
+   Only Btrfs has a place for it. Elsewhere this fails, and the Shield goes on starting a little later. */
+static void note(ULONG ready)
+{
+    UNICODE_STRING n; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK io; HANDLE h; NTSTATUS st;
+    RtlInitUnicodeString(&n,L"\\SystemRoot\\System32\\config\\shield.dat"); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
+    st=ZwCreateFile(&h,GENERIC_READ|SYNCHRONIZE,&o,&io,0,FILE_ATTRIBUTE_NORMAL,FILE_SHARE_READ|FILE_SHARE_WRITE,FILE_OPEN,FILE_SYNCHRONOUS_IO_NONALERT|FILE_NON_DIRECTORY_FILE,0,0);
+    if(!NT_SUCCESS(st)) return;
+    st=ZwFsControlFile(h,0,0,0,&io,FSCTL_BTRFS_SET_SHIELD,&ready,sizeof(ready),0,0); ZwClose(h);
+    DbgPrint("[SHIELD] note for the loader: %lu, %08lx\n",ready,st);
+}
+
+/* A processor that gets stuck on its way in would leave a black screen. Another one watches, and starts the PC again. */
+static volatile LONG Step,Watching,Enough;
+static void watch(void*x)
+{
+    LONG s,seen=-1; ULONG n=0; (void)x;
+    while(!Enough){                                       /* at ordinary priority: both have to take turns on a processor for a moment */
+        s=Step; if(s!=seen){ KeSetSystemAffinityThread((KAFFINITY)(s?1:2)); seen=s; n=0; Watching=s; }   /* never on the one that goes in */
+        KeStallExecutionProcessor(500);
+        if(++n>20000) restart("a processor got stuck",s,0);          /* 10 seconds */
+    }
+    KeRevertToUserAffinityThread(); PsTerminateSystemThread(0);
+}
+
+static KEVENT Ready; static BOOLEAN Up,Early;
 static u64 question(u64 a,u64 b,u64 c){return Amd?AskAmd(a,b,c):AskIntel(a,b,c);}
 static int raise_all(void)
 {
-    u32 q[4],c,n=0,k; u64 s,l,p; int ok=1,r; KAFFINITY act=KeQueryActiveProcessors(); KIRQL irql; VCPU*v; u8*zero; const char*no;
+    u32 q[4],c,n=0,k; u64 s,l,p; int ok=1,r; HANDLE h; KAFFINITY act=KeQueryActiveProcessors(); KIRQL irql; VCPU*v; u8*zero; const char*no;
     for(;act;act&=act-1) n++;
     if(n>MAXCPU){tell(SHIELD_NO_ROOM,"more processors than the Shield can count (%I64u)",n,0);return 0;}
     cpuid(0,0,q); Amd=q[1]==0x68747541||q[1]==0x6F677948;              /* "Auth"enticAMD, "Hygo"nGenuine */
@@ -273,17 +321,27 @@ static int raise_all(void)
         if(!v->ctl||!v->host||!v->stack){tell(SHIELD_NO_ROOM,"the Shield's own memory is too small",0,0);goto no;}
         v->ctl_pa=apa(v->ctl); v->host_pa=apa(v->host); v->cr3=HostCr3; v->back=(u64)ADDR(ShieldInside);
         *(u16*)v->gdtr=4095;*(u64*)(v->gdtr+2)=Gdt;*(u16*)v->idtr=4095;*(u64*)(v->idtr+2)=Idt; }
-    for(k=0;k<ImageSize;k++)Image[k]=Start[k];             /* the Shield runs from this copy, which gets hidden */
+    for(k=0;k<ImageSize;k++){                              /* the Shield runs from this copy, which gets hidden */
+        if(!(k&4095)&&!MmIsAddressValid(Start+k)){k+=4095;continue;}     /* the kernel takes a driver's start-up part away afterwards */
+        Image[k]=Start[k];
+    }
+    Watching=-1; Step=0; Enough=0;
+    if(n>1&&NT_SUCCESS(PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(PKSTART_ROUTINE)watch,0))) ZwClose(h); else Watching=-2;
     for(c=0;c<n;c++){
+        if(Watching!=-2){ LARGE_INTEGER t; t.QuadPart=-10000; Step=c; for(k=0;Watching!=(LONG)c&&k<2000;k++)KeDelayExecutionThread(KernelMode,FALSE,&t); }   /* first it has to leave the processor that is next */
         KeSetSystemAffinityThread((KAFFINITY)1<<c);
+#ifdef SHIELD_HANG
+        if(c+1==SHIELD_HANG) for(;;) asm volatile("cli;hlt");        /* test: a processor that gets stuck */
+#endif
         KeRaiseIrql(DISPATCH_LEVEL,&irql); v=in_copy(&Vcpu[c]); r=Amd?svm_raise(v):vmx_raise(v); KeLowerIrql(irql);
-        if(r){ KeRevertToUserAffinityThread(); tell(SHIELD_REFUSED,"processor %I64u refused (%I64u)",c,r); if(c)goto stay; goto no; }
+        if(r){ Enough=1; KeRevertToUserAffinityThread(); tell(SHIELD_REFUSED,"processor %I64u refused (%I64u)",c,r); if(c)goto stay; goto no; }
         if(question(CALL_HELLO,0,0)!=SHIELD_MAGIC) ok=0;
     }
     tell(SHIELD_HALF,"%I64u processors inside, ",n,0);
     ok&=(int)question(CALL_LOCK,0,0);
     kernel_text(&s,&l); if(!l) ok=0;
     for(p=s;p<s+(l&~0xFFFULL);p+=4096) ok&=(int)question(CALL_SEAL,pa((void*)p)&~0xFFFULL,1);
+    Enough=1;
     for(c=0;c<n;c++){KeSetSystemAffinityThread((KAFFINITY)1<<c);question(CALL_FLUSH,0,0);}
     KeRevertToUserAffinityThread();
     tell(ok?SHIELD_UP:SHIELD_HALF,ok?"own memory hidden, %I64u KB of kernel code sealed":"but not everything could be sealed",l>>10,0);
@@ -295,49 +353,70 @@ no: if(zero) MmFreeContiguousMemory(zero);
 }
 static void NTAPI work(void*x)
 {
-    LARGE_INTEGER t; (void)x;
-    Mark.Trying=1; mark(1);
-    Up=(BOOLEAN)raise_all(); write_report(Up);
-    KeSetEvent(&Ready,0,FALSE);
-    /* A PC that still runs after a minute and a half is fine with the Shield */
-    if(Up){t.QuadPart=-90*10000000LL; KeDelayExecutionThread(KernelMode,FALSE,&t);}
-    Mark.Trying=0; Mark.Failed=0; mark(1);
-    PsTerminateSystemThread(0);
+    (void)x; Up=(BOOLEAN)raise_all(); KeSetEvent(&Ready,0,FALSE); PsTerminateSystemThread(0);
+}
+static void go(void)               /* on a thread of its own: it moves from processor to processor */
+{
+    HANDLE h; KeInitializeEvent(&Ready,NotificationEvent,FALSE);
+    if(!NT_SUCCESS(PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(PKSTART_ROUTINE)work,0))){tell(SHIELD_NO_ROOM,"no thread for it",0,0);return;}
+    ZwClose(h); KeWaitForSingleObject(&Ready,Executive,KernelMode,FALSE,0);
+}
+/* A PC that still runs after a minute and a half is fine with the Shield */
+static void fine(void){Mark.Trying=0; Mark.Failed=0; mark(1); note(1);}
+static void NTAPI settle(void*x)
+{
+    LARGE_INTEGER t; (void)x; t.QuadPart=-90*10000000LL; KeDelayExecutionThread(KernelMode,FALSE,&t);
+    fine(); PsTerminateSystemThread(0);
 }
 static DRIVER_DISPATCH dispatch;
 static NTSTATUS NTAPI dispatch(PDEVICE_OBJECT d,PIRP i)
 {
     (void)d;
     /* Switched off or restarted properly within that time: that's no failure either */
-    if(IoGetCurrentIrpStackLocation(i)->MajorFunction==IRP_MJ_SHUTDOWN&&Mark.Trying){Mark.Trying=0;mark(1);}
+    if(IoGetCurrentIrpStackLocation(i)->MajorFunction==IRP_MJ_SHUTDOWN&&Mark.Trying){Mark.Trying=0;mark(1);if(Early)note(1);}
     i->IoStatus.Status=STATUS_SUCCESS;i->IoStatus.Information=0;IoCompleteRequest(i,IO_NO_INCREMENT);return STATUS_SUCCESS;
+}
+static int left_out(void)          /* does somebody, or the moment, not want it? */
+{
+    if(InitSafeBootMode) tell(SHIELD_SAFE_MODE,"left out: Safe Mode",0,0);
+    else if(started_with(L"NOSHIELD",8)) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
+    else if(read_number(L"\\Registry\\Machine\\System\\Setup",L"SystemSetupInProgress",0)&&!started_with(L"MININT",6)) tell(SHIELD_SETUP,"left out: Setup is still at work",0,0);   /* trouble now would spoil the installation. The live disc always says so, it may */
+    else if(!read_number(KeyName,L"Enabled",1)) tell(SHIELD_SWITCHED_OFF,"left out: switched off",0,0);
+    else return 0;
+    return 1;
+}
+/* Called once the other drivers are there, and with them the drive */
+static VOID NTAPI later(PDRIVER_OBJECT d,PVOID x,ULONG count)
+{
+    HANDLE h; PDEVICE_OBJECT dev; u32 k; int failed=started_with(L"SHIELDFAILED",12); (void)count;
+    mark(0);
+    if(!Early&&!x){
+        if(failed||Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
+        else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
+        else { Mark.Trying=1; mark(1); go(); if(!Up){Mark.Trying=0; mark(1);} }
+    }
+    if(Up){
+        Mark.Trying=1;             /* early: FreeLoader has written it down already */
+        if(NT_SUCCESS(IoCreateDevice(d,0,0,FILE_DEVICE_UNKNOWN,0,FALSE,&dev))){
+            for(k=0;k<=IRP_MJ_MAXIMUM_FUNCTION;k++)d->MajorFunction[k]=dispatch;
+            dev->Flags&=~DO_DEVICE_INITIALIZING; IoRegisterShutdownNotification(dev);
+        }
+        if(NT_SUCCESS(PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(PKSTART_ROUTINE)settle,0))) ZwClose(h);
+    } else if(Reason!=SHIELD_SAFE_MODE&&Reason!=SHIELD_MENU) note(0);     /* it has to prove itself anew. (FreeLoader left the note alone for those two) */
+    write_report(Up);
 }
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
 {
-    HANDLE h; NTSTATUS st; PDEVICE_OBJECT dev; u32 k,n=r->Length/2; static const WCHAR par[]=L"\\Parameters",now[]=L"\\Now";
+    u32 k,n=r->Length/2; int out; static const WCHAR par[]=L"\\Parameters",now[]=L"\\Now";
     Start=d->DriverStart; ImageSize=d->DriverSize;
     if(n>200) return STATUS_NAME_TOO_LONG;
     for(k=0;k<n;k++)KeyName[k]=NowName[k]=r->Buffer[k];
     for(k=0;k<sizeof(par)/2;k++)KeyName[n+k]=par[k];
     for(k=0;k<sizeof(now)/2;k++)NowName[n+k]=now[k];
-    /* From here on always "success": PawOS starts with or without the Shield */
-    mark(0);
-    if(InitSafeBootMode) tell(SHIELD_SAFE_MODE,"left out: Safe Mode",0,0);
-    else if(started_with(L"NOSHIELD",8)) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
-    else if(read_number(L"\\Registry\\Machine\\System\\Setup",L"SystemSetupInProgress",0)&&!started_with(L"MININT",6)) tell(SHIELD_SETUP,"left out: Setup is still at work",0,0);   /* trouble now would spoil the installation. The live disc always says so, it may */
-    else if(!read_number(KeyName,L"Enabled",1)) tell(SHIELD_SWITCHED_OFF,"left out: switched off",0,0);
-    else if(Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
-    else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
-    else {
-        if(NT_SUCCESS(IoCreateDevice(d,0,0,FILE_DEVICE_UNKNOWN,0,FALSE,&dev))){
-            for(k=0;k<=IRP_MJ_MAXIMUM_FUNCTION;k++)d->MajorFunction[k]=dispatch;
-            dev->Flags&=~DO_DEVICE_INITIALIZING; IoRegisterShutdownNotification(dev);
-        }
-        KeInitializeEvent(&Ready,NotificationEvent,FALSE);
-        st=PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(PKSTART_ROUTINE)work,0); if(!NT_SUCCESS(st))return STATUS_SUCCESS;
-        ZwClose(h); KeWaitForSingleObject(&Ready,Executive,KernelMode,FALSE,0);
-        return STATUS_SUCCESS;
-    }
-    write_report(0);
-    return STATUS_SUCCESS;      /* no unload routine: a shield that can be unloaded isn't one */
+    /* From here on always "success": PawOS starts with or without the Shield. And no unload routine: a shield that can be unloaded isn't one */
+    out=left_out();
+    if(!out&&started_with(L"SHIELDEARLY",11)){ Early=TRUE; go(); }
+    write_report(Up);
+    IoRegisterDriverReinitialization(d,later,out?(PVOID)1:0);
+    return STATUS_SUCCESS;
 }

@@ -10,7 +10,7 @@
 #include <freeldr.h>
 #include "fs/stat.h"
 #include "fs/zstd.h"
-#include <reactos/pawtry.h>
+#include <reactos/shieldnote.h>
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(FILESYSTEM);
@@ -1865,6 +1865,47 @@ BtrFsUseTry(
     RootTree.bytenr = BtrFsInfo->SuperBlock.root;
     RootTree.level = BtrFsInfo->SuperBlock.root_level;
     set_subvolume(BtrFsInfo, find_default_subvolume(BtrFsInfo, &RootTree));
+}
+
+SHIELD_NOTE
+BtrFsTakeShieldNote(
+    _In_ ULONG DeviceId)
+{
+    PBTRFS_INFO BtrFsInfo = DeviceId < _countof(BtrFsVolumes) ? BtrFsVolumes[DeviceId] : NULL;
+    SHIELD_NOTE Answer = ShieldNoNote;
+    PAWTRY Note;
+    PUCHAR Sector;
+    ULONG i;
+
+    if (!BtrFsInfo || !MachVtbl.DiskWriteReserved)
+        return ShieldNoNote;
+
+    Sector = FrLdrTempAlloc(4096, TAG_BTRFS_INFO);
+    if (!Sector)
+        return ShieldNoNote;
+    RtlZeroMemory(&Note, sizeof(Note));
+    if (disk_read(BtrFsInfo->Members[0].DeviceId, SHIELDNOTE_OFFSET, Sector, 4096))
+        RtlCopyMemory(&Note, Sector, sizeof(Note));
+    FrLdrTempFree(Sector, TAG_BTRFS_INFO);
+
+    if (Note.Magic != SHIELDNOTE_MAGIC || Note.Check != PawTry_Check(&Note) ||
+        Note.Subvolume != BtrFsInfo->Subvolume || memcmp(Note.FsId, BtrFsInfo->SuperBlock.fsid, sizeof(Note.FsId)))
+    {
+        return ShieldNoNote;
+    }
+    if (Note.Tries == 0)
+        return ShieldFailed;
+
+    /* If it can't be taken back on every drive, nobody would notice trouble: then not early */
+    Note.Tries = 0;
+    Note.Check = PawTry_Check(&Note);
+    Answer = ShieldEarly;
+    for (i = 0; i < BtrFsInfo->MemberCount; i++)
+    {
+        if (!MachVtbl.DiskWriteReserved(BtrFsInfo->Members[i].DeviceId, SHIELDNOTE_OFFSET, &Note, sizeof(Note)))
+            Answer = ShieldNoNote;
+    }
+    return Answer;
 }
 
 /* TRUE from the moment this start of the PC is the one that an update gets */

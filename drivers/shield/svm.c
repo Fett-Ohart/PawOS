@@ -29,7 +29,7 @@ void SvmExit(REGS*r,VCPU*v)
         if(C8(0x4CB)){svm_inject(v,6,0,0);break;}
         r->rax=ask(r); C32(0x5C)=1; svm_next(v,3); break;
     case 0x400:                                /* a page the Shield watches */
-        x=C64(0x80);
+        x=C64(0x80); if(grow(x)) break;
         if(C64(0x78)&2) stopped(x,C64(S_RIP)); else {say("\r\n[SHIELD] no such memory ");hex(x);say("\r\n");}
         if((C64(0x78)&2)&&test_skip(C64(0x550),C64(S_RIP))) svm_next(v,2); else svm_inject(v,13,1,0);
         break;

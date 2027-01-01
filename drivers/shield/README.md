@@ -14,8 +14,18 @@ else already uses it (PawOS inside some virtual PCs), Safe Mode, "Start without 
 `Enabled` = 0 under `Services\PawShield\Parameters`, or the last start with it didn't get through its first 90 seconds.
 It also stays down while Setup is still at work, so that no trouble can spoil an installation. After two such failures it stays down until `System32\config\shield.dat` is deleted. How it went: `Report`, `Reason` and `Up` in `Services\PawShield\Now` (made anew at each start).
 
+**When it starts.** After a start that went well (90 seconds, or switched off properly) the Shield leaves a note on the Btrfs drive
+(`sdk/include/reactos/shieldnote.h`, in the part Btrfs keeps free, next to the note of an update). FreeLoader takes the note back
+and adds `/SHIELDEARLY`: then the Shield starts as the very first driver. Without a note it starts a few seconds later, once the
+drives are there, and has to prove itself first. If FreeLoader finds a note that was taken back and never renewed, the last start
+ended badly: `/SHIELDFAILED`, and the Shield stays out. The note belongs to one subvolume, so a freshly updated PawOS starts late first.
+On FAT32 there's no place for the note: always the later start. FreeLoader's part is in both `freeldr.sys` and `rosload.exe`:
+change them together.
+
+**When a processor gets stuck on the way in,** another one notices after 10 seconds and restarts the PC, which then starts without the Shield.
+
 What it is NOT yet, so nobody takes it for more than it is:
-- It starts as a driver, so anything that started earlier could have tampered with it.
+- It starts after FreeLoader and the kernel, so whatever changes those two comes before it.
 - Only the kernel's own code is sealed, not its data, nor drivers.
 - Nothing stops devices that write to memory by themselves (needs the IOMMU).
 - After a real sleep (S3) it is down until the next start.
@@ -27,6 +37,9 @@ What it is NOT yet, so nobody takes it for more than it is:
 | `svm.c`, `vmx.c` | AMD's and Intel's halves, included by shield.c |
 | `asm.S` | the doors in and out |
 | `test/` | a build that talks on the serial port, and `nasty.sys`, a harmless stand-in for a rootkit |
+
+Devices above the first 512 GB of addresses (some AMD PCs put NVMe drives there) are added to the tables when they're first touched.
+To see the stuck processor: build with `-DSHIELD_HANG=2`.
 
 Tests without a real chip: AMD in QEMU (`-accel tcg -cpu qemu64,+svm,+npt`), Intel in Bochs built with `--enable-vmx=2`.
 Written from AMD's and Intel's public manuals, nothing copied from other hypervisors.

@@ -1313,6 +1313,37 @@ UseTry(
     ArcClose(FileId);
 }
 
+#ifdef _M_AMD64
+/* The Shield can't look at the drive before the drivers are there, so it hears from us how its last start went.
+ * Where it stays out anyway, the note stays as it is. */
+static VOID
+AppendShieldNote(
+    _Inout_z_bytecount_(BootOptionsSize) PSTR BootOptions,
+    _In_ SIZE_T BootOptionsSize,
+    _In_ PCSTR BootPath)
+{
+    CHAR FilePath[MAX_PATH];
+    SHIELD_NOTE Note;
+    ULONG FileId;
+
+    if (NtLdrGetOption(BootOptions, "NOSHIELD") || NtLdrGetOption(BootOptions, "MININT") ||
+        NtLdrGetOption(BootOptions, "SAFEBOOT") || NtLdrGetOption(BootOptions, "SAFEBOOT:"))
+    {
+        return;
+    }
+
+    RtlStringCbCopyA(FilePath, sizeof(FilePath), BootPath);
+    RtlStringCbCatA(FilePath, sizeof(FilePath), "system32\\drivers\\pawshield.sys");
+    if (ArcOpen(FilePath, OpenReadOnly, &FileId) != ESUCCESS)
+        return;
+    Note = BtrFsTakeShieldNote(FsGetDeviceId(FileId));
+    ArcClose(FileId);
+
+    if (Note != ShieldNoNote)
+        RtlStringCbCatA(BootOptions, BootOptionsSize, Note == ShieldEarly ? " /SHIELDEARLY" : " /SHIELDFAILED");
+}
+#endif
+
 ARC_STATUS
 LoadAndBootWindows(
     IN ULONG Argc,
@@ -1454,6 +1485,9 @@ LoadAndBootWindows(
 
     /* Make sure the kernel uses the same tree of files as we do */
     AppendSubvolume(BootOptions, sizeof(BootOptions), BootPath);
+#ifdef _M_AMD64
+    AppendShieldNote(BootOptions, sizeof(BootOptions), BootPath);
+#endif
 
     /* Post-process the boot options */
     NtLdrNormalizeOptions(BootOptions);

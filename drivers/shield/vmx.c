@@ -52,7 +52,7 @@ void VmxExit(REGS*r,VCPU*v)
         {u64 c;asm volatile("mov %%cr4,%0":"=r"(c));if(!(c&(1<<18)))asm volatile("mov %0,%%cr4"::"r"(c|(1<<18)));}
         asm volatile("xsetbv"::"c"(0),"a"((u32)x),"d"((u32)(x>>32))); vmx_next(); break;
     case 48:                                                                    /* a page the Shield watches */
-        x=vr(0x2400);
+        x=vr(0x2400); if(grow(x)) break;
         if(q&2) stopped(x,vr(V_RIP)); else {say("\r\n[SHIELD] no such memory ");hex(x);say("\r\n");}
         if((q&2)&&test_skip(vr(0x6802),vr(V_RIP))) vw(V_RIP,vr(V_RIP)+2); else vmx_inject(13,1,0);
         break;

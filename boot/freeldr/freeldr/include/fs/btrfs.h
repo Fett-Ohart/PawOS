@@ -456,5 +456,12 @@ VOID
 BtrFsUseTry(
     _In_ ULONG DeviceId);
 
+/* Call this once it is sure that PawOS gets started from the device with its Shield: takes the Shield's note back, and tells
+ * what it said, see shieldnote.h */
+typedef enum { ShieldNoNote, ShieldEarly, ShieldFailed } SHIELD_NOTE;
+SHIELD_NOTE
+BtrFsTakeShieldNote(
+    _In_ ULONG DeviceId);
+
 const DEVVTBL* BtrFsMount(ULONG DeviceId);
 extern const DEVVTBL BtrFsTeamVtbl;
