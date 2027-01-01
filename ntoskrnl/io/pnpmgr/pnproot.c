@@ -648,6 +648,43 @@ IopShouldProcessDevice(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Blanks become underscores in an instance path (see IopValidateID). Older
+ * versions could leave a key with blanks ("Unnamed device"): the PnP manager
+ * then made a second one ("Unnamed_device") for the same device, and reporting
+ * both is bug check PNP_DETECTED_FATAL_ERROR. Give such a key the name that its
+ * device has, so the device also keeps its driver.
+ */
+static
+BOOLEAN
+RenameKeyWithBlanks(
+    _In_ HANDLE KeyHandle,
+    _Inout_ PUNICODE_STRING KeyName)
+{
+    BOOLEAN HasBlanks = FALSE;
+    NTSTATUS Status;
+    USHORT i;
+
+    for (i = 0; i < KeyName->Length / sizeof(WCHAR); i++)
+    {
+        if (KeyName->Buffer[i] == L' ')
+        {
+            KeyName->Buffer[i] = L'_';
+            HasBlanks = TRUE;
+        }
+    }
+
+    if (!HasBlanks)
+        return FALSE;
+
+    /* This fails if both keys are there. The device is then found under the
+     * same name twice, and only the first one counts. */
+    Status = ZwRenameKey(KeyHandle, KeyName);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Could not rename the key of '%wZ' (Status 0x%08lx)\n", KeyName, Status);
+    return NT_SUCCESS(Status);
+}
+
 static NTSTATUS
 EnumerateDevices(
     IN PDEVICE_OBJECT DeviceObject)
@@ -760,6 +797,14 @@ EnumerateDevices(
             DPRINT("IopOpenRegistryKeyEx() failed for '%wZ' with status 0x%lx\n",
                    &SubKeyName, Status);
             break;
+        }
+
+        if (RenameKeyWithBlanks(SubKeyHandle, &SubKeyName))
+        {
+            /* The keys are sorted by name, so another one can be at this index now */
+            ZwClose(SubKeyHandle);
+            SubKeyHandle = NULL;
+            continue;
         }
 
         /* Enumerate the sub-keys */

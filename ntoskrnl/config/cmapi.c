@@ -1913,6 +1913,15 @@ CmRenameKey(IN PCM_KEY_BODY KeyBody,
         goto Cleanup;
     }
 
+    /* The key, its parent and the index with its old name are going to change */
+    if (!CmpMarkKeyDirty(Hive, Cell, FALSE))
+    {
+        Status = STATUS_NO_LOG_SPACE;
+        HvReleaseCell(Hive, ParentCell);
+        HvReleaseCell(Hive, Cell);
+        goto Cleanup;
+    }
+
     StorageType = HvGetCellType(Cell);
     CellSize = FIELD_OFFSET(CM_KEY_NODE, Name) + CmpNameSize(Hive, NewName);
     NewCell = HvAllocateCell(Hive, CellSize, StorageType, Cell);

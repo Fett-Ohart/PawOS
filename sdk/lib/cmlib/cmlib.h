@@ -731,6 +731,14 @@ CmpAddSubKey(
 
 BOOLEAN
 NTAPI
+CmpMarkKeyDirty(
+    IN PHHIVE Hive,
+    IN HCELL_INDEX Cell,
+    IN BOOLEAN CheckNoSubkeys
+);
+
+BOOLEAN
+NTAPI
 CmpRemoveSubKey(
     IN PHHIVE Hive,
     IN HCELL_INDEX ParentKey,
