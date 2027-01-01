@@ -88,4 +88,4 @@ LoadOrderGroup = NDIS
 [Strings]
 PawOS = "PawOS"
 IntelMfg = "Intel"
-E100.DeviceDesc = "Intel PRO/100 Network Card (Linux driver graft)"
+E100.DeviceDesc = "Generic Intel PRO/100 Adapter"

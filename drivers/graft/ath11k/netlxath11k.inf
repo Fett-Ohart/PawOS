@@ -49,4 +49,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Qualcomm Wi-Fi 6"
+Card = "Generic Qualcomm Wi-Fi 6 Adapter"

@@ -62,4 +62,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Intel 2.5 gigabit network (Linux driver graft)"
+Card = "Generic Intel 2.5 Gigabit Network Adapter"

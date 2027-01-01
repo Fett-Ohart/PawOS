@@ -61,4 +61,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Atheros Wi-Fi 4"
+Card = "Generic Atheros Wi-Fi 4 Adapter"

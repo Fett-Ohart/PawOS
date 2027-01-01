@@ -167,4 +167,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Realtek Wi-Fi 4 stick"
+Card = "Generic Realtek Wi-Fi 4 USB Adapter"
