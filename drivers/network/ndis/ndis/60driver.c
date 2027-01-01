@@ -933,37 +933,6 @@ Ndis6PowerCompletionRoutine(
     return STATUS_CONTINUE_COMPLETION;
 }
 
-/* D3: call the miniport's DevicePnPEventNotifyHandler for a given
- * event. The handler was installed via the driver's characteristics
- * struct; most drivers tolerate NULL data. */
-static VOID
-Ndis6NotifyMiniportDevicePnPEvent(
-    _In_ PNDIS6_ADAPTER_EXT     Ext,
-    _In_ NDIS_DEVICE_PNP_EVENT  Event)
-{
-    NET_DEVICE_PNP_EVENT NetEvent;
-
-    if (Ext == NULL || !Ext->Initialized || Ext->DriverBlock == NULL ||
-        Ext->DriverBlock->Characteristics.DevicePnPEventNotifyHandler == NULL ||
-        Ext->MiniportAdapterContext == NULL)
-    {
-        return;
-    }
-
-    RtlZeroMemory(&NetEvent, sizeof(NetEvent));
-    NetEvent.Header.Type     = NDIS_OBJECT_TYPE_DEFAULT;
-    NetEvent.Header.Revision = 1;
-    NetEvent.Header.Size     = sizeof(NetEvent);
-    NetEvent.DevicePnPEvent  = Event;
-    NetEvent.PortNumber      = 0;
-    NetEvent.InformationBuffer       = NULL;
-    NetEvent.InformationBufferLength = 0;
-
-    Ext->DriverBlock->Characteristics.DevicePnPEventNotifyHandler(
-        Ext->MiniportAdapterContext,
-        &NetEvent);
-}
-
 /* D3: Ndis6IndicateNetPnPEvent — fan a NET_PNP_EVENT out to every
  * bound legacy protocol driver. The protocol's PnPEventHandler is
  * called with the event struct. */
@@ -1043,17 +1012,11 @@ Ndis6DispatchPower(
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
 
-    /* D3: system power state transitions (S0→S3/S4/S5 etc.). Notify the
-     * miniport via DevicePnPEventNotifyHandler with
-     * NdisDevicePnPEventPowerProfileChanged so drivers can adjust their
-     * WoL / WOL / suspend state. */
-    if (Ext != NULL && Stack->MajorFunction == IRP_MJ_POWER &&
-        Stack->MinorFunction == IRP_MN_SET_POWER &&
-        Stack->Parameters.Power.Type == SystemPowerState)
-    {
-        Ndis6NotifyMiniportDevicePnPEvent(
-            Ext, NdisDevicePnPEventPowerProfileChanged);
-    }
+    /* Nothing to tell the miniport about a system power state by itself (sleep,
+     * shutdown). In particular not NdisDevicePnPEventPowerProfileChanged: that is
+     * for a change between battery and mains, and it has to carry an
+     * NDIS_POWER_PROFILE. Makers' drivers read it without asking, and a missing
+     * one was a blue screen at every restart. */
 
     /* Phase 6: route SET_POWER state transitions through the NDIS 6
      * miniport's PauseHandler / RestartHandler. NDIS 6 conceptually
