@@ -570,6 +570,13 @@ static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
 
     wined3d_mutex_lock();
     factory->wined3d = wined3d_create(0);
+#ifdef __REACTOS__
+    /* Without a 3D driver there are still a card and its screens to ask about.
+     * Firefox takes its beat from the screen (WaitForVBlank) even when it
+     * paints by itself. Making a Direct3D device on this fails, as before. */
+    if (!factory->wined3d)
+        factory->wined3d = wined3d_create(WINED3D_NO3D);
+#endif
     wined3d_mutex_unlock();
     if (!factory->wined3d)
     {

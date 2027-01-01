@@ -361,8 +361,62 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_FindClosestMatchingMode(IDXGIOutput
     return hr;
 }
 
+#ifdef __REACTOS__
+LONG NTAPI NtQueryTimerResolution(ULONG *slowest, ULONG *fastest, ULONG *current);
+#endif
+
 static HRESULT STDMETHODCALLTYPE dxgi_output_WaitForVBlank(IDXGIOutput6 *iface)
 {
+#ifdef __REACTOS__
+    struct dxgi_output *output = impl_from_IDXGIOutput6(iface);
+    struct wined3d_display_mode mode;
+    LARGE_INTEGER frequency, now;
+    LONGLONG period, left;
+    ULONG slowest, fastest, tick;
+    UINT rate = 0;
+    DWORD ms;
+    HRESULT hr;
+
+    TRACE("iface %p.\n", iface);
+
+    /* Nobody tells us when the monitor really starts a new picture, so keep
+     * the beat of its refresh rate. Programs such as Firefox draw one picture
+     * per call; told E_NOTIMPL, they fall back to timers of 16 ms, which take
+     * two ticks (31 ms) of the normal clock: half the pictures. */
+    wined3d_mutex_lock();
+    hr = wined3d_output_get_display_mode(output->wined3d_output, &mode, NULL);
+    wined3d_mutex_unlock();
+    if (SUCCEEDED(hr))
+        rate = mode.refresh_rate;
+    if (rate < 24 || rate > 1000)
+        rate = 60;
+
+    /* A wait ends with a tick of the clock, every 15.6 or every 1 ms */
+    if (NtQueryTimerResolution(&slowest, &fastest, &tick) || !tick)
+        tick = 156250;
+
+    if ((ULONGLONG)tick * rate > 5000000)
+    {
+        /* The ticks are as far apart as the pictures: take the next one */
+        ms = 1;
+    }
+    else
+    {
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&now);
+        period = 10000000 / rate;
+        left = period - (now.QuadPart % frequency.QuadPart) * 10000000 / frequency.QuadPart % period;
+
+        /* End at the tick nearest to the beat. Two calls in a row must not
+         * get the same beat. */
+        if (left < max(tick / 2, 10000))
+            left += period;
+        ms = max((left - tick / 2) / 10000, 1);
+    }
+
+    Sleep(ms);
+    return S_OK;
+#else
     static BOOL once = FALSE;
 
     if (!once++)
@@ -371,6 +425,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_WaitForVBlank(IDXGIOutput6 *iface)
         TRACE("iface %p stub!\n", iface);
 
     return E_NOTIMPL;
+#endif
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_TakeOwnership(IDXGIOutput6 *iface, IUnknown *device, BOOL exclusive)
