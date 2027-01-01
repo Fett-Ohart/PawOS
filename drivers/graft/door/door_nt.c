@@ -20,7 +20,7 @@ NTKERNELAPI NTSTATUS NTAPI IoCreateDriver(PUNICODE_STRING Name, PDRIVER_INITIALI
 
 typedef struct { int Card; UNICODE_STRING Link; WCHAR LinkText[40]; } DOOR; /* a card's device extension */
 /* An open handle, and what it shows to a program */
-typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared, Fan; } OPENED; /* Shared: Linux is a file that programs share, NULL until it is there. Fan: it took the fan over */
+typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared, Files, Fan; } OPENED; /* Files: only INFO, READ and WRITE, Linux stays NULL. Shared: Linux is a file that programs share, NULL until it is there. Fan: it took the fan over */
 typedef struct { LIST_ENTRY Entry; PEPROCESS Process; PVOID Address; PMDL Mdl; struct kpi_map Map; } VIEW;
 
 static PDEVICE_OBJECT Doors[MAX_DOORS];
@@ -237,10 +237,11 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
 {
     static const UNICODE_STRING CardNode = RTL_CONSTANT_STRING(L"\\card");
     OPENED *o;
-    BOOLEAN Card = FALSE, Share = RtlEqualUnicodeString(&File->FileName, &ShareName, TRUE);
+    static const UNICODE_STRING FilesNode = RTL_CONSTANT_STRING(L"\\files"); /* only what the card says about itself: no Linux file behind it, nothing to draw with */
+    BOOLEAN Card = FALSE, Share = RtlEqualUnicodeString(&File->FileName, &ShareName, TRUE), Files = RtlEqualUnicodeString(&File->FileName, &FilesNode, TRUE);
     int e = 0;
 
-    if (File->FileName.Length && !Share)
+    if (File->FileName.Length && !Share && !Files)
     {
         if (!RtlEqualUnicodeString(&File->FileName, &CardNode, TRUE)) return STATUS_OBJECT_NAME_NOT_FOUND;
         Card = TRUE;
@@ -250,7 +251,8 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
     RtlZeroMemory(o, sizeof(*o));
     InitializeListHead(&o->Views);
     o->Shared = Share;
-    if (!Share) e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
+    o->Files = Files;
+    if (!Share && !Files) e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
     if (e)
     {
         ExFreePoolWithTag(o, DOOR_TAG);
@@ -282,9 +284,11 @@ static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, P
     HANDLE Pid = PsGetCurrentProcessId();
     const char *Name = (const char *)PsGetProcessImageFileName(PsGetCurrentProcess());
     NTSTATUS Status;
+    ULONG Code = s->Parameters.DeviceIoControl.IoControlCode;
 
-    if (!o->Linux) return STATUS_INVALID_HANDLE; /* a shared one that nobody put anything into */
-    switch (s->Parameters.DeviceIoControl.IoControlCode)
+    if (o->Files ? Code != IOCTL_PAWDOOR_INFO && Code != IOCTL_PAWCARD_READ && Code != IOCTL_PAWCARD_WRITE
+                 : !o->Linux) return STATUS_INVALID_HANDLE; /* a shared one that nobody put anything into */
+    switch (Code)
     {
     case IOCTL_PAWDOOR_IOCTL:
     {
@@ -386,8 +390,8 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
             ExAcquireResourceExclusiveLite(&Lock, TRUE);
             RemoveEntryList(&o->All);
             ExReleaseResourceLite(&Lock);
-            if (!o->Shared) kpi_door_close(o->Linux);
-            else if (o->Linux) kpi_file_put(o->Linux);
+            if (!o->Shared && !o->Files) kpi_door_close(o->Linux);
+            else if (o->Shared && o->Linux) kpi_file_put(o->Linux);
             ExFreePoolWithTag(o, DOOR_TAG);
             Status = STATUS_SUCCESS;
             break;

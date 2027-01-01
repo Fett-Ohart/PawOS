@@ -4,7 +4,7 @@
  * PURPOSE:     How programs read and change a graphics card
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
- * A PROPOSAL: no driver answers to this yet. The graft runs Linux's graphics
+ * The graft runs Linux's graphics
  * drivers unchanged, and those already describe themselves in small text files
  * (device attributes and hwmon). So the graft only has to pass these on:
  *
