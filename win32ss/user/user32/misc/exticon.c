@@ -277,7 +277,13 @@ static BYTE * ICO_GetIconDirectory( LPBYTE peimage, LPicoICONDIR* lplpiID, ULONG
  *  failure:0;
  *  success: number of icons in file (nIcons = 0) or nr of icons retrieved
  */
+#ifdef __REACTOS__
+/* pMapped: the file as it lies in memory, for as long as it does */
+static DECLSPEC_NOINLINE UINT ICO_ExtractIconsFromFile(
+	LPBYTE *pMapped,
+#else
 static UINT ICO_ExtractIconExW(
+#endif
 	LPCWSTR lpszExeFileName,
 	HICON * RetPtr,
 	INT nIconIndex,
@@ -374,6 +380,8 @@ static UINT ICO_ExtractIconExW(
 	CloseHandle(fmapping);
 
 #ifdef __REACTOS__
+    *pMapped = peimage;
+
     /* Check if we have a min size of 2 headers RIFF & 'icon'
      * at 8 chars each plus an anih header of 36 byptes.
      * Also, is this resource an animjated icon/cursor (RIFF) */
@@ -842,9 +850,51 @@ static UINT ICO_ExtractIconExW(
 	}			/* if(sig == IMAGE_NT_SIGNATURE) */
 
 end:
+#ifdef __REACTOS__
+	*pMapped = NULL;
+#endif
 	UnmapViewOfFile(peimage);	/* success */
 	return ret;
 }
+
+#ifdef __REACTOS__
+/*
+ * The file is read while its icons are looked for. On a scratched disc, a drive that was just
+ * unplugged or a half downloaded disc image that fails, and it must not take Explorer down.
+ */
+static UINT ICO_ExtractIconExW(
+    LPCWSTR lpszExeFileName,
+    HICON *RetPtr,
+    INT nIconIndex,
+    UINT nIcons,
+    UINT cxDesired,
+    UINT cyDesired,
+    UINT *pIconId,
+    UINT flags,
+    BOOL fIconEx)
+{
+    LPBYTE volatile Mapped = NULL;
+    UINT ret;
+
+    _SEH2_TRY
+    {
+        ret = ICO_ExtractIconsFromFile((LPBYTE *)&Mapped, lpszExeFileName, RetPtr, nIconIndex, nIcons,
+                                       cxDesired, cyDesired, pIconId, flags, fIconEx);
+    }
+    _SEH2_EXCEPT(_SEH2_GetExceptionCode() == STATUS_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        WARN("%s can't be read\n", debugstr_w(lpszExeFileName));
+        if (Mapped)
+            UnmapViewOfFile(Mapped);
+        if (RetPtr)
+            ZeroMemory(RetPtr, nIcons * sizeof(*RetPtr)); /* it held numbers for a while */
+        ret = 0;
+    }
+    _SEH2_END;
+
+    return ret;
+}
+#endif
 
 /***********************************************************************
  *           PrivateExtractIconsW			[USER32.@]

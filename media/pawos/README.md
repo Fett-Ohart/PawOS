@@ -23,6 +23,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [PRINTING.md](PRINTING.md) is about printers and scanners.
 [ACCESSIBILITY.md](ACCESSIBILITY.md) is about StickyKeys, high contrast, voices and the rest of Accessibility Options.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+[DISC-IMAGES.md](DISC-IMAGES.md) is about ISO files: Mount, Eject, and the pretend disc drive behind them.
 [DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [SCREENS.md](SCREENS.md) is about several screens: Win+P, Display settings, and how one desktop gets onto all of them.

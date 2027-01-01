@@ -228,8 +228,13 @@ typedef struct _STORAGE_DEPENDENCY_INFO
 #if !defined(__WINESRC__) && (defined(_MSC_EXTENSIONS) || ((defined(__GNUC__) && __GNUC__ >= 3)))
     __C89_NAMELESS union
     {
+#ifdef __GNUC__ /* GCC knows no [] in a union */
+        STORAGE_DEPENDENCY_INFO_TYPE_1 Version1Entries[0];
+        STORAGE_DEPENDENCY_INFO_TYPE_2 Version2Entries[0];
+#else
         STORAGE_DEPENDENCY_INFO_TYPE_1 Version1Entries[];
         STORAGE_DEPENDENCY_INFO_TYPE_2 Version2Entries[];
+#endif
     } __C89_NAMELESSUNIONNAME;
 #endif
 } STORAGE_DEPENDENCY_INFO, *PSTORAGE_DEPENDENCY_INFO;
@@ -239,6 +244,75 @@ typedef struct _VIRTUAL_DISK_PROGRESS {
     ULONGLONG CurrentValue;
     ULONGLONG CompletionValue;
 } VIRTUAL_DISK_PROGRESS, *PVIRTUAL_DISK_PROGRESS;
+
+typedef enum _GET_VIRTUAL_DISK_INFO_VERSION {
+    GET_VIRTUAL_DISK_INFO_UNSPECIFIED                = 0,
+    GET_VIRTUAL_DISK_INFO_SIZE                       = 1,
+    GET_VIRTUAL_DISK_INFO_IDENTIFIER                 = 2,
+    GET_VIRTUAL_DISK_INFO_PARENT_LOCATION            = 3,
+    GET_VIRTUAL_DISK_INFO_PARENT_IDENTIFIER          = 4,
+    GET_VIRTUAL_DISK_INFO_PARENT_TIMESTAMP           = 5,
+    GET_VIRTUAL_DISK_INFO_VIRTUAL_STORAGE_TYPE       = 6,
+    GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE           = 7,
+    GET_VIRTUAL_DISK_INFO_IS_4K_ALIGNED              = 8,
+    GET_VIRTUAL_DISK_INFO_PHYSICAL_DISK              = 9,
+    GET_VIRTUAL_DISK_INFO_VHD_PHYSICAL_SECTOR_SIZE   = 10,
+    GET_VIRTUAL_DISK_INFO_SMALLEST_SAFE_VIRTUAL_SIZE = 11,
+    GET_VIRTUAL_DISK_INFO_FRAGMENTATION              = 12,
+    GET_VIRTUAL_DISK_INFO_IS_LOADED                  = 13,
+    GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID            = 14,
+    GET_VIRTUAL_DISK_INFO_CHANGE_TRACKING_STATE      = 15
+} GET_VIRTUAL_DISK_INFO_VERSION;
+
+typedef struct _GET_VIRTUAL_DISK_INFO {
+    GET_VIRTUAL_DISK_INFO_VERSION Version;
+    __C89_NAMELESS union {
+        struct {
+            ULONGLONG VirtualSize;
+            ULONGLONG PhysicalSize;
+            ULONG     BlockSize;
+            ULONG     SectorSize;
+        } Size;
+        GUID Identifier;
+        struct {
+            BOOL  ParentResolved;
+            WCHAR ParentLocationBuffer[1];
+        } ParentLocation;
+        GUID                 ParentIdentifier;
+        ULONG                ParentTimestamp;
+        VIRTUAL_STORAGE_TYPE VirtualStorageType;
+        ULONG                ProviderSubtype;
+        BOOL                 Is4kAligned;
+        BOOL                 IsLoaded;
+        struct {
+            ULONG LogicalSectorSize;
+            ULONG PhysicalSectorSize;
+            BOOL  IsRemote;
+        } PhysicalDisk;
+        ULONG     VhdPhysicalSectorSize;
+        ULONGLONG SmallestSafeVirtualSize;
+        ULONG     FragmentationPercentage;
+        GUID      VirtualDiskId;
+        struct {
+            BOOL  Enabled;
+            BOOL  NewerChanges;
+            WCHAR MostRecentId[1];
+        } ChangeTrackingState;
+    } DUMMYUNIONNAME;
+} GET_VIRTUAL_DISK_INFO, *PGET_VIRTUAL_DISK_INFO;
+
+DWORD WINAPI AttachVirtualDisk(HANDLE handle, PSECURITY_DESCRIPTOR descriptor, ATTACH_VIRTUAL_DISK_FLAG flags,
+                               ULONG specific_flags, ATTACH_VIRTUAL_DISK_PARAMETERS *param, OVERLAPPED *overlapped);
+
+DWORD WINAPI DetachVirtualDisk(HANDLE handle, DETACH_VIRTUAL_DISK_FLAG flags, ULONG specific_flags);
+
+DWORD WINAPI GetAllAttachedVirtualDiskPhysicalPaths(ULONG *size, WCHAR *paths);
+
+DWORD WINAPI GetVirtualDiskInformation(HANDLE handle, ULONG *size, GET_VIRTUAL_DISK_INFO *info, ULONG *used);
+
+DWORD WINAPI GetVirtualDiskOperationProgress(HANDLE handle, OVERLAPPED *overlapped, VIRTUAL_DISK_PROGRESS *progress);
+
+DWORD WINAPI GetVirtualDiskPhysicalPath(HANDLE handle, ULONG *size, WCHAR *path);
 
 DWORD WINAPI GetStorageDependencyInformation(HANDLE obj, GET_STORAGE_DEPENDENCY_FLAG flags, ULONG size, STORAGE_DEPENDENCY_INFO *info, ULONG *used);
 

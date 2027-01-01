@@ -31,6 +31,8 @@ HICON PawIcon_Of(IShellFolder *folder, PCUITEMID_CHILD pidl, INT size);
 BOOL PawDrive_Space(PCUITEMID_CHILD pidl, ULONGLONG *free, ULONGLONG *total);
 /* DRIVE_*, or DRIVE_UNKNOWN if it isn't a drive */
 UINT PawDrive_Type(PCUITEMID_CHILD pidl);
+/* another disc or drive is under this letter now */
+void PawDrive_Changed(PCIDLIST_ABSOLUTE pidl);
 void PawSide_Run(HWND hwnd, INT program);
 
 class CPawSide : public CWindowImpl<CPawSide>
@@ -136,6 +138,7 @@ public:
     BOOL On() const { return m_On; }
     void Forget();              /* something changed: read the lines and pictures again */
     void LookChanged();
+    void Rearrange() { if (m_On) Apply(); }
     LRESULT OnCustomDraw(NMLVCUSTOMDRAW *draw, BOOL picture, BOOL tags);
 
 private:

@@ -198,6 +198,12 @@ CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
     if (!SHGetPathFromIDListW(pidl, szPath) || !PathIsDirectoryW(szPath))
         return NULL;
 
+    // PawOS: nothing changes on a disc, and the open handle would keep Eject from locking
+    // the drive for as long as a window shows the disc
+    WCHAR szRoot[] = { szPath[0], L':', L'\\', UNICODE_NULL };
+    if (szPath[1] == L':' && GetDriveTypeW(szRoot) == DRIVE_CDROM)
+        return NULL;
+
     // create a CDirectoryWatcher
     CDirectoryWatcher *pDirectoryWatcher =
         CDirectoryWatcher::Create(pRegEntry->hwnd, szPath, pRegEntry->fRecursive);

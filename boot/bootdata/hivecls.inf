@@ -577,6 +577,16 @@ HKCR,"msstylesfile\shell\open\command","",0x00020000,"%SystemRoot%\system32\rund
 HKCR,"msstylesfile\shell\Enable\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLL %SystemRoot%\system32\desk.cpl desk,@Appearance /Action:ActivateMSTheme /file:""%1"""
 
 ; Theme Files
+; Disc images: Mount makes them a drive (base/applications/mountiso)
+HKCR,".iso","",0x00000000,"Windows.IsoFile"
+HKCR,"Windows.IsoFile","",0x00000000,"Disc Image File"
+HKCR,"Windows.IsoFile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\mountiso.exe,-20"
+HKCR,"Windows.IsoFile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-293"
+HKCR,"Windows.IsoFile\shell","",0x00000000,"mount"
+HKCR,"Windows.IsoFile\shell\mount","",0x00000000,"Moun&t"
+HKCR,"Windows.IsoFile\shell\mount","MUIVerb",0x00020000,"@%SystemRoot%\system32\mountiso.exe,-21"
+HKCR,"Windows.IsoFile\shell\mount\command","",0x00020000,"%SystemRoot%\system32\mountiso.exe ""%1"""
+
 HKCR,".theme","",0x00000000,"themefile"
 HKCR,"themefile","",0x00000000,%THEMEFILE%
 HKCR,"themefile\DefaultIcon","","0x00020000","%SystemRoot%\system32\themeui.dll,-1"
