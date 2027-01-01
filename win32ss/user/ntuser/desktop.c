@@ -187,6 +187,27 @@ IntDetachMessageQueue(PUSER_MESSAGE_QUEUE Queue)
     }
 }
 
+/* Frees one of the two windows every desktop has. They belong to the desktop thread, which
+ * never destroys them itself, and the deleting thread may have no message queue any more,
+ * so no messages are sent. Gives up the reference from IntCreateWindow that the desktop has
+ * kept. Returns FALSE if somebody still holds the window. */
+static BOOL
+IntFreeDesktopWindow(
+    _In_opt_ PWND pwnd)
+{
+    PTHREADINFO pti;
+    BOOL Freed;
+
+    if (pwnd == NULL)
+        return TRUE;
+
+    pti = pwnd->head.pti;
+    co_UserFreeWindow(pwnd, pti->ppi, pti, FALSE);
+    Freed = (pwnd->head.cLockObj == 1);
+    UserDereferenceObject(pwnd);
+    return Freed;
+}
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -194,18 +215,23 @@ IntDesktopObjectDelete(
 {
     PWIN32_DELETEMETHOD_PARAMETERS DeleteParameters = Parameters;
     PDESKTOP pdesk = (PDESKTOP)DeleteParameters->Object;
+    BOOL Freed = TRUE, Entered = UserIsEntered();
 
     TRACE("Deleting desktop object 0x%p\n", pdesk);
+
+    if (!Entered)
+        UserEnterExclusive();
 
     if (pdesk->pDeskInfo &&
         pdesk->pDeskInfo->spwnd)
     {
         ASSERT(pdesk->pDeskInfo->spwnd->spwndChild == NULL);
-        co_UserDestroyWindow(pdesk->pDeskInfo->spwnd);
+        Freed = IntFreeDesktopWindow(pdesk->pDeskInfo->spwnd);
+        pdesk->pDeskInfo->spwnd = NULL;
     }
 
-    if (pdesk->spwndMessage)
-        co_UserDestroyWindow(pdesk->spwndMessage);
+    Freed = IntFreeDesktopWindow(pdesk->spwndMessage) && Freed;
+    pdesk->spwndMessage = NULL;
 
     /* A queue that was active here must not remember a desktop that is gone */
     if (pdesk->ActiveMessageQueue)
@@ -214,8 +240,14 @@ IntDesktopObjectDelete(
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
 
-    /* Free the heap */
-    IntFreeDesktopHeap(pdesk);
+    /* Free the heap, unless one of the windows in it is still in use */
+    if (Freed)
+        IntFreeDesktopHeap(pdesk);
+    else
+        ERR("A window of desktop 0x%p is still in use, its heap stays\n", pdesk);
+
+    if (!Entered)
+        UserLeave();
 
     ObDereferenceObject(pdesk->rpwinstaParent);
 
@@ -1872,7 +1904,7 @@ BOOL IntRegisterShellHookWindow(HWND hWnd)
 BOOL IntDeRegisterShellHookWindow(HWND hWnd)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = pti ? pti->rpdesk : NULL;
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
 
@@ -1903,20 +1935,23 @@ BOOL IntDeRegisterShellHookWindow(HWND hWnd)
 static VOID
 IntFreeDesktopHeap(IN OUT PDESKTOP Desktop)
 {
-    /* FIXME: Disable until unmapping works in mm */
-#if 0
-    if (Desktop->pheapDesktop != NULL)
-    {
-        MmUnmapViewInSessionSpace(Desktop->pheapDesktop);
-        Desktop->pheapDesktop = NULL;
-    }
+    NTSTATUS Status;
 
+    /* The section goes with its last view, so let go of it first */
     if (Desktop->hsectionDesktop != NULL)
     {
         ObDereferenceObject(Desktop->hsectionDesktop);
         Desktop->hsectionDesktop = NULL;
     }
-#endif
+
+    if (Desktop->pheapDesktop != NULL)
+    {
+        Status = MmUnmapViewInSessionSpace(Desktop->pheapDesktop);
+        if (!NT_SUCCESS(Status))
+            ERR("Could not unmap the heap of desktop 0x%p, Status 0x%lx\n", Desktop, Status);
+        Desktop->pheapDesktop = NULL;
+        Desktop->pDeskInfo = NULL;
+    }
 }
 
 static VOID

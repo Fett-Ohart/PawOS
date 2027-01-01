@@ -2058,7 +2058,7 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
                    IN PCONTROL_AREA ControlArea,
                    IN PMMSUPPORT Ws)
 {
-    PMMPTE PointerPte, ProtoPte;//, FirstPte;
+    PMMPTE PointerPte;//, FirstPte;
     PMMPDE PointerPde, SystemMapPde;
     PMMPFN Pfn1, Pfn2;
     MMPTE PteContents;
@@ -2085,6 +2085,22 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
             /* Lock the PFN database and make sure this isn't a mapped file */
             OldIrql = MiAcquirePfnLock();
             ASSERT(((Pfn1->u3.e1.PrototypePte) && (Pfn1->OriginalPte.u.Soft.Prototype)) == 0);
+
+#if DBG
+            /* MiRemoveMappedPtes is the section-view-unmap path; ARM3 has no
+             * rmap awareness so it cannot clean up legacy MM rmap entries here.
+             * If a rmap entry exists at this point, the upstream view-unmap path
+             * forgot to call MmDeleteRmap, and the next fault on this address
+             * would trip section.c:1971 dup-rmap ASSERT. Trap the producer here,
+             * while the PFN lock is held and the page is still ours. */
+            if (MmGetRmapListHeadPage(PFN_FROM_PTE(&PteContents)) != NULL)
+            {
+                DbgPrint("MiRemoveMappedPtes: stale rmap on PFN %p VA %p Proc %p\n",
+                         (PVOID)(ULONG_PTR)PFN_FROM_PTE(&PteContents), MiPteToAddress(PointerPte), PsGetCurrentProcess());
+                MmDumpRmapTrace(PFN_FROM_PTE(&PteContents), PsGetCurrentProcess(), MiPteToAddress(PointerPte));
+                ASSERT(FALSE);
+            }
+#endif
 
             /* Mark the page as modified accordingly */
             if (MI_IS_PAGE_DIRTY(&PteContents))
@@ -2120,37 +2136,10 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
             /* Windows ASSERT */
             ASSERT((PteContents.u.Long == 0) || (PteContents.u.Soft.Prototype == 1));
 
-            /* Check if this is a prototype pointer PTE */
-            if (PteContents.u.Soft.Prototype == 1)
-            {
-                /* Get the prototype PTE */
-                ProtoPte = MiProtoPteToPte(&PteContents);
-
-                /* We don't support anything else atm */
-                ASSERT(ProtoPte->u.Long == 0);
-            }
+            /* This view never touched the page, so it holds no reference on
+             * it. Another view of the section may have, which is why the
+             * prototype PTE can have any state here. */
         }
-
-        /* MiRemoveMappedPtes is the section-view-unmap path; ARM3 has no
-         * rmap awareness so it cannot clean up legacy MM rmap entries here.
-         * If a rmap entry exists at this point, the upstream view-unmap path
-         * forgot to call MmDeleteRmap, and the next fault on this address
-         * would trip section.c:1971 dup-rmap ASSERT. Trap the producer here
-         * with full PFN context so we catch the leak at its origin. */
-#if DBG
-        if (PteContents.u.Hard.Valid == 1)
-        {
-            PFN_NUMBER UnmapPfn = PFN_FROM_PTE(&PteContents);
-            if (MmGetRmapListHeadPage(UnmapPfn) != NULL)
-            {
-                PVOID UnmapVa = MiPteToAddress(PointerPte);
-                DbgPrint("MiRemoveMappedPtes: stale rmap on PFN %p VA %p Proc %p\n",
-                         (PVOID)UnmapPfn, UnmapVa, PsGetCurrentProcess());
-                MmDumpRmapTrace(UnmapPfn, PsGetCurrentProcess(), UnmapVa);
-                ASSERT(MmGetRmapListHeadPage(UnmapPfn) == NULL);
-            }
-        }
-#endif
 
         /* Make the PTE into a zero PTE */
 #if DBG
