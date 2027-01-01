@@ -1926,12 +1926,9 @@ DxgkUnlock(
     return Status;
 }
 
-/*
- * DxgkEscape -- D3DKMTEscape handler.
- */
-NTSTATUS
-NTAPI
-DxgkEscape(
+/* With the program's data copied in, so that it can't change under us. */
+static NTSTATUS
+DxgkpEscapeCaptured(
     _In_ CONST D3DKMT_ESCAPE *pEscape)
 {
     PDXGKRNL_ADAPTER Adapter;
@@ -2017,6 +2014,69 @@ DxgkEscape(
     }
     _SEH2_END;
 
+    return Status;
+}
+
+/*
+ * DxgkEscape -- D3DKMTEscape handler.
+ */
+NTSTATUS
+NTAPI
+DxgkEscape(
+    _In_ CONST D3DKMT_ESCAPE *pEscape)
+{
+    D3DKMT_ESCAPE Escape;
+    PVOID Theirs, Data;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (pEscape == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Escape = *pEscape;
+    Theirs = Escape.pPrivateDriverData;
+    if (Theirs == NULL || Escape.PrivateDriverDataSize == 0)
+        return DxgkpEscapeCaptured(&Escape);
+    if (Escape.PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DATA)
+        return STATUS_INVALID_PARAMETER;
+
+    Data = ExAllocatePoolWithTag(NonPagedPool, Escape.PrivateDriverDataSize, TAG_DXGK_ADAPTER);
+    if (Data == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(Data, Theirs, Escape.PrivateDriverDataSize);
+        Status = STATUS_SUCCESS;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+    {
+        Escape.pPrivateDriverData = Data;
+        Status = DxgkpEscapeCaptured(&Escape);
+
+        /* The miniport answers in the same place. */
+        if (NT_SUCCESS(Status))
+        {
+            _SEH2_TRY
+            {
+                RtlCopyMemory(Theirs, Data, Escape.PrivateDriverDataSize);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+        }
+    }
+
+    ExFreePoolWithTag(Data, TAG_DXGK_ADAPTER);
     return Status;
 }
 
@@ -4493,7 +4553,18 @@ DxgkpDispatchBufferedIoctl(
         return STATUS_ACCESS_DENIED;
     }
 
-    Status = DxgkpDispatchBufferedIoctlWorker(Irp, Stack);
+    /* Lists the structures point at are the program's own memory, which can be
+     * gone at any moment. The handlers touch it without holding a lock. */
+    _SEH2_TRY
+    {
+        Status = DxgkpDispatchBufferedIoctlWorker(Irp, Stack);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        Irp->IoStatus.Information = 0;
+    }
+    _SEH2_END;
 
     /* A caller built for an older version of a structure has a smaller buffer,
      * and the I/O manager copies as much as we say. */

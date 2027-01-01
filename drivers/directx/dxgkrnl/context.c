@@ -844,6 +844,7 @@ DxgkCreateContext(
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  Device;
     PDXGKRNL_CONTEXT Context;
+    PVOID            Private = NULL;
     NTSTATUS         Status;
 
     PAGED_CODE();
@@ -856,6 +857,33 @@ DxgkCreateContext(
         return STATUS_INVALID_HANDLE;
     }
 
+    if (pCreateContext->pPrivateDriverData != NULL && pCreateContext->PrivateDriverDataSize != 0)
+    {
+        if (pCreateContext->PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DATA)
+            return STATUS_INVALID_PARAMETER;
+        Private = ExAllocatePoolWithTag(PagedPool, pCreateContext->PrivateDriverDataSize,
+                                        TAG_DXGK_CONTEXT);
+        if (Private == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = STATUS_SUCCESS;
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Private, pCreateContext->pPrivateDriverData,
+                          pCreateContext->PrivateDriverDataSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
+            return Status;
+        }
+    }
+
     /*
      * The program's flags (NullRendering, InitialData) are none of the
      * miniport's: its own tell system and GDI contexts apart.
@@ -864,9 +892,11 @@ DxgkCreateContext(
                                 pCreateContext->NodeOrdinal,
                                 pCreateContext->EngineAffinity,
                                 0,
-                                pCreateContext->pPrivateDriverData,
-                                pCreateContext->PrivateDriverDataSize,
+                                Private,
+                                Private != NULL ? pCreateContext->PrivateDriverDataSize : 0,
                                 &Context);
+    if (Private != NULL)
+        ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
     if (!NT_SUCCESS(Status))
         return Status;
 

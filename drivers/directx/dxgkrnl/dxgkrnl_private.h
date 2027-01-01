@@ -1795,6 +1795,9 @@ DxgkpFillMemoryCallbacks(_Inout_ PDXGK_INTERFACE Interface);
 PDXGKRNL_ADAPTER
 DxgkpHandleToAdapter(_In_ HANDLE DeviceHandle);
 
+/* The most a program may hand to the miniport in one piece. */
+#define DXGKP_MAX_PRIVATE_DATA  (64 * 1024 * 1024)
+
 /* acpi.c: the miniport's questions to the firmware. */
 struct _ACPI_EVAL_INPUT_BUFFER_COMPLEX;
 NTSTATUS

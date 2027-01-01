@@ -3356,6 +3356,8 @@ NTAPI
 DxgkSetVidPnSourceOwner(
     _In_ D3DKMT_SETVIDPNSOURCEOWNER *pSetVidPnSourceOwner)
 {
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID Sources[DXGKP_MAX_SOURCES];
+    D3DKMT_VIDPNSOURCEOWNER_TYPE Types[DXGKP_MAX_SOURCES];
     PDXGKRNL_DEVICE Device;
     PDXGKRNL_ADAPTER Adapter;
     ULONG i;
@@ -3364,6 +3366,18 @@ DxgkSetVidPnSourceOwner(
 
     if (pSetVidPnSourceOwner == NULL)
         return STATUS_INVALID_PARAMETER;
+
+    /* The lists are the program's: read them before taking the lock. */
+    if (pSetVidPnSourceOwner->pType != NULL && pSetVidPnSourceOwner->pVidPnSourceId != NULL)
+    {
+        if (pSetVidPnSourceOwner->VidPnSourceCount > DXGKP_MAX_SOURCES)
+            return STATUS_INVALID_PARAMETER;
+        for (i = 0; i < pSetVidPnSourceOwner->VidPnSourceCount; i++)
+        {
+            Sources[i] = pSetVidPnSourceOwner->pVidPnSourceId[i];
+            Types[i] = pSetVidPnSourceOwner->pType[i];
+        }
+    }
 
     DxgkpEnsureSourceOwnerMutex();
 
@@ -3394,8 +3408,8 @@ DxgkSetVidPnSourceOwner(
     /* Acquire/update ownership. */
     for (i = 0; i < pSetVidPnSourceOwner->VidPnSourceCount; i++)
     {
-        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = pSetVidPnSourceOwner->pVidPnSourceId[i];
-        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = pSetVidPnSourceOwner->pType[i];
+        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = Sources[i];
+        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = Types[i];
 
         if (SrcId >= DXGKP_MAX_SOURCES || SrcId >= Adapter->NumberOfVideoPresentSources)
         {
