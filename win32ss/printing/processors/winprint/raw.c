@@ -25,6 +25,7 @@ PrintRawJob(PWINPRINT_HANDLE pHandle, PWSTR pwszPrinterAndJob)
     // Use a read buffer of 256 KB size like Windows does.
     const DWORD cbReadBuffer = 262144;
 
+    BOOL bFirst = TRUE;
     BOOL bStartedDoc = FALSE;
     DOC_INFO_1W DocInfo1;
     DWORD cbRead;
@@ -77,6 +78,14 @@ PrintRawJob(PWINPRINT_HANDLE pHandle, PWSTR pwszPrinterAndJob)
     // Loop as long as data is available.
     while (ReadPrinter(hPrintJob, pBuffer, cbReadBuffer, &cbRead) && cbRead)
     {
+        // Finished pages go through the driver of the printer's maker if the user installed one.
+        if (bFirst && cbRead >= 4 && !memcmp(pBuffer, "RaS2", 4) && HasMakerDriver(pwszPrinterAndJob))
+        {
+            dwErrorCode = PrintWithMakerDriver(pHandle, pwszPrinterAndJob, hPrintMonitor);
+            goto Cleanup;
+        }
+        bFirst = FALSE;
+
         // Write it to the Print Monitor.
         if (!WritePrinter(hPrintMonitor, pBuffer, cbRead, &cbWritten))
         {

@@ -479,6 +479,7 @@ DestroyDriverInfoElement(struct DriverInfoElement* driverInfo)
 {
     DereferenceInfFile(driverInfo->InfFileDetails);
     HeapFree(GetProcessHeap(), 0, driverInfo->MatchingId);
+    HeapFree(GetProcessHeap(), 0, driverInfo->InfIds);
     HeapFree(GetProcessHeap(), 0, driverInfo);
     return TRUE;
 }
@@ -486,6 +487,51 @@ DestroyDriverInfoElement(struct DriverInfoElement* driverInfo)
 /***********************************************************************
  *		Helper functions for SetupDiBuildDriverInfoList
  */
+/* Reads the IDs of one line in a Models section: section, hardware ID, compatible IDs... */
+static BOOL
+ReadInfIds(
+    IN PINFCONTEXT ContextDevice,
+    OUT LPWSTR *InfIds,
+    OUT PDWORD cchInfIds)
+{
+    DWORD FieldCount = SetupGetFieldCount(ContextDevice);
+    DWORD i, Length, cch = 1, Used = 0;
+    LPWSTR Ids;
+
+    *InfIds = NULL;
+    *cchInfIds = 0;
+
+    for (i = 2; i <= FieldCount; i++)
+    {
+        if (!SetupGetStringFieldW(ContextDevice, i, NULL, 0, &Length))
+            return FALSE;
+        cch += Length;
+    }
+
+    Ids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (cch + 1) * sizeof(WCHAR));
+    if (!Ids)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    for (i = 2; i <= FieldCount; i++)
+    {
+        if (!SetupGetStringFieldW(ContextDevice, i, Ids + Used, cch - Used, &Length))
+        {
+            HeapFree(GetProcessHeap(), 0, Ids);
+            return FALSE;
+        }
+        /* Only the hardware ID may be empty: an empty one further on would end the list */
+        if (Length > 1 || i == 2)
+            Used += Length;
+    }
+
+    *InfIds = Ids;
+    *cchInfIds = Used + 1;
+    return TRUE;
+}
+
 static BOOL
 AddKnownDriverToList(
     IN PLIST_ENTRY DriverListHead,
@@ -500,7 +546,8 @@ AddKnownDriverToList(
     IN LPCWSTR MatchingId,
     IN FILETIME DriverDate,
     IN DWORDLONG DriverVersion,
-    IN DWORD Rank)
+    IN DWORD Rank,
+    IN PINFCONTEXT ContextDevice OPTIONAL)
 {
     struct DriverInfoElement *driverInfo = NULL;
     HANDLE hFile = INVALID_HANDLE_VALUE;
@@ -557,6 +604,9 @@ AddKnownDriverToList(
     else
         driverInfo->MatchingId = NULL;
 
+    if (ContextDevice && !ReadInfIds(ContextDevice, &driverInfo->InfIds, &driverInfo->cchInfIds))
+        goto cleanup;
+
     TRACE("Adding driver '%s' [%s/%s] (Rank 0x%lx)\n",
         debugstr_w(driverInfo->Details.DrvDescription), debugstr_w(InfFile),
         debugstr_w(SectionName), Rank);
@@ -609,7 +659,10 @@ cleanup:
     if (!ret)
     {
         if (driverInfo)
+        {
             HeapFree(GetProcessHeap(), 0, driverInfo->MatchingId);
+            HeapFree(GetProcessHeap(), 0, driverInfo->InfIds);
+        }
         HeapFree(GetProcessHeap(), 0, driverInfo);
     }
     if (hFile != INVALID_HANDLE_VALUE)
@@ -639,13 +692,13 @@ AddDriverToList(
     BOOL ret = FALSE;
 
     /* Read SectionName */
-    SectionName = MyMalloc(LINE_LEN);
+    SectionName = MyMalloc(LINE_LEN * sizeof(WCHAR));
     if (!SectionName)
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         goto cleanup;
     }
-    ZeroMemory(SectionName, LINE_LEN);
+    ZeroMemory(SectionName, LINE_LEN * sizeof(WCHAR));
     Result = SetupGetStringFieldW(
         &ContextDevice,
         1,
@@ -656,13 +709,13 @@ AddDriverToList(
         goto cleanup;
 
     /* Read DriverDescription */
-    DriverDescription = MyMalloc(LINE_LEN);
+    DriverDescription = MyMalloc(LINE_LEN * sizeof(WCHAR));
     if (!DriverDescription)
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         goto cleanup;
     }
-    ZeroMemory(DriverDescription, LINE_LEN);
+    ZeroMemory(DriverDescription, LINE_LEN * sizeof(WCHAR));
     Result = SetupGetStringFieldW(
         &ContextDevice,
         0, /* Field index */
@@ -682,7 +735,8 @@ AddDriverToList(
         MatchingId,
         DriverDate,
         DriverVersion,
-        Rank);
+        Rank,
+        &ContextDevice);
 
 cleanup:
     MyFree(SectionName);
@@ -1254,7 +1308,8 @@ InfCacheAddMatchingDrivers(
                                              CurrentId,
                                              CacheEntry->DriverDate,
                                              CacheEntry->DriverVersion,
-                                             Rank);
+                                             Rank,
+                                             NULL);
                         DereferenceInfFile(InfFileDetails);
                     }
                     HeapFree(GetProcessHeap(), 0, FullInfFileName);
@@ -1293,7 +1348,8 @@ InfCacheAddMatchingDrivers(
                                              CurrentId,
                                              CacheEntry->DriverDate,
                                              CacheEntry->DriverVersion,
-                                             Rank);
+                                             Rank,
+                                             NULL);
                         DereferenceInfFile(InfFileDetails);
                     }
                     HeapFree(GetProcessHeap(), 0, FullInfFileName);
@@ -1538,7 +1594,8 @@ SetupDiBuildDriverInfoList(
                 MatchingId,
                 DriverDate,
                 DriverVersion,
-                0);
+                0,
+                NULL);
             if (!ret)
                 DereferenceInfFile(infFileDetails);
             Result = FALSE;
@@ -2584,89 +2641,58 @@ SetupDiGetDriverInfoDetailW(
         SetLastError(ERROR_NO_DRIVER_SELECTED);
     else
     {
-        struct DriverInfoElement *driverInfoElement;
-        LPWSTR HardwareIDs = NULL;
-        LPWSTR CompatibleIDs = NULL;
-        LPWSTR pBuffer = NULL;
-        LPCWSTR DeviceID = NULL;
-        ULONG HardwareIDsSize, CompatibleIDsSize;
-        ULONG sizeNeeded, sizeLeft, size;
-        BOOL Result;
+        struct DriverInfoElement *driverInfoElement = (struct DriverInfoElement *)DriverInfoData->Reserved;
+        LPCWSTR Ids = driverInfoElement->InfIds;
+        DWORD cchIds = driverInfoElement->cchInfIds;
+        DWORD cchId, sizeNeeded;
 
-        driverInfoElement = (struct DriverInfoElement *)DriverInfoData->Reserved;
+        /* These are the IDs of the driver's line in the INF, not the ones of the device */
+        if (!Ids && driverInfoElement->MatchingId)
+        {
+            Ids = driverInfoElement->MatchingId;
+            cchIds = strlenW(Ids) + 1;
+        }
+        cchId = Ids ? strlenW(Ids) : 0;
 
-        /* Get hardware and compatible IDs lists */
-        Result = GetHardwareAndCompatibleIDsLists(
-            DeviceInfoSet,
-            DeviceInfoData,
-            &HardwareIDs, &HardwareIDsSize,
-            &CompatibleIDs, &CompatibleIDsSize);
-        if (!Result)
-            goto done;
-
-        sizeNeeded = FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID)
-            + HardwareIDsSize + CompatibleIDsSize;
+        sizeNeeded = FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID) + (cchIds + 1) * sizeof(WCHAR);
+        if (sizeNeeded < sizeof(SP_DRVINFO_DETAIL_DATA_W))
+            sizeNeeded = sizeof(SP_DRVINFO_DETAIL_DATA_W);
         if (RequiredSize)
             *RequiredSize = sizeNeeded;
 
         if (!DriverInfoDetailData)
         {
             ret = TRUE;
-            goto done;
         }
-
-        memcpy(
-            DriverInfoDetailData,
-            &driverInfoElement->Details,
-            driverInfoElement->Details.cbSize);
-        DriverInfoDetailData->CompatIDsOffset = 0;
-        DriverInfoDetailData->CompatIDsLength = 0;
-
-        sizeLeft = (DriverInfoDetailDataSize - FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID)) / sizeof(WCHAR);
-        pBuffer = DriverInfoDetailData->HardwareID;
-        /* Add as many as possible HardwareIDs in the list */
-        DeviceID = HardwareIDs;
-        while (DeviceID && *DeviceID && (size = wcslen(DeviceID)) + 1 < sizeLeft)
-        {
-            TRACE("Adding %s to list\n", debugstr_w(DeviceID));
-            wcscpy(pBuffer, DeviceID);
-            DeviceID += size + 1;
-            pBuffer += size + 1;
-            sizeLeft -= size + 1;
-            DriverInfoDetailData->CompatIDsOffset += size + 1;
-        }
-        if (sizeLeft > 0)
-        {
-            *pBuffer = UNICODE_NULL;
-            sizeLeft--;
-            DriverInfoDetailData->CompatIDsOffset++;
-        }
-        /* Add as many as possible CompatibleIDs in the list */
-        DeviceID = CompatibleIDs;
-        while (DeviceID && *DeviceID && (size = wcslen(DeviceID)) + 1 < sizeLeft)
-        {
-            TRACE("Adding %s to list\n", debugstr_w(DeviceID));
-            wcscpy(pBuffer, DeviceID);
-            DeviceID += size + 1;
-            pBuffer += size + 1;
-            sizeLeft -= size + 1;
-            DriverInfoDetailData->CompatIDsLength += size + 1;
-        }
-        if (sizeLeft > 0)
-        {
-            *pBuffer = UNICODE_NULL;
-            sizeLeft--;
-            DriverInfoDetailData->CompatIDsLength++;
-        }
-
-        if (sizeNeeded > DriverInfoDetailDataSize)
-            SetLastError(ERROR_INSUFFICIENT_BUFFER);
         else
-            ret = TRUE;
+        {
+            memcpy(
+                DriverInfoDetailData,
+                &driverInfoElement->Details,
+                driverInfoElement->Details.cbSize);
+            DriverInfoDetailData->CompatIDsOffset = 0;
+            DriverInfoDetailData->CompatIDsLength = 0;
+            DriverInfoDetailData->HardwareID[0] = UNICODE_NULL;
 
-done:
-        MyFree(HardwareIDs);
-        MyFree(CompatibleIDs);
+            if (sizeNeeded > DriverInfoDetailDataSize)
+            {
+                /* Everything but the IDs is filled in: many callers only want that */
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            }
+            else
+            {
+                if (Ids)
+                {
+                    memcpy(DriverInfoDetailData->HardwareID, Ids, cchIds * sizeof(WCHAR));
+                    DriverInfoDetailData->HardwareID[cchIds] = UNICODE_NULL;
+                    DriverInfoDetailData->CompatIDsOffset = cchId + 1;
+                    /* A list of them always ends with one more NULL */
+                    if (cchIds > cchId + 2)
+                        DriverInfoDetailData->CompatIDsLength = cchIds - (cchId + 1);
+                }
+                ret = TRUE;
+            }
+        }
     }
 
     TRACE("Returning %d\n", ret);
@@ -2701,23 +2727,18 @@ SetupDiGetDriverInstallParamsW(
        SetLastError(ERROR_INVALID_USER_BUFFER);
     else
     {
-        SP_DEVINSTALL_PARAMS InstallParams;
+        /* The caller says which driver, it doesn't have to be the selected one */
+        struct DriverInfoElement *driverInfo = (struct DriverInfoElement *)DriverInfoData->Reserved;
 
-        InstallParams.cbSize = sizeof(SP_DEVINSTALL_PARAMS_W);
-        if (SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams))
+        if (driverInfo == NULL)
+            SetLastError(ERROR_NO_DRIVER_SELECTED);
+        else
         {
-            struct DriverInfoElement *driverInfo;
-            driverInfo = (struct DriverInfoElement *)InstallParams.ClassInstallReserved;
-            if (driverInfo == NULL)
-                SetLastError(ERROR_NO_DRIVER_SELECTED);
-            else
-            {
-                memcpy(
-                    DriverInstallParams,
-                    &driverInfo->Params,
-                    DriverInstallParams->cbSize);
-                ret = TRUE;
-            }
+            memcpy(
+                DriverInstallParams,
+                &driverInfo->Params,
+                DriverInstallParams->cbSize);
+            ret = TRUE;
         }
     }
 
