@@ -10,6 +10,7 @@
 #include <uefildr.h>
 #include "../../ntldr/ntldropts.h"
 #include "../vidfb.h"
+#include "uefipaint.h"
 #if defined(_M_IX86) || defined(_M_AMD64)
 #include <arch/pc/pcbios.h>
 #endif
@@ -458,11 +459,11 @@ UefiHwPrepareForReactOS(VOID)
 {
     PCM_FRAMEBUF_DEVICE_DATA FramebufData;
 
-    if (!HdBoot || !DisplayResources)
-        return;
+    if (UiQuiet)
+        UefiPaintFadeOut();
 
-    UefiVideoSetBootMode();
-    if (!FrameBufferData)
+    UefiVideoSetBootMode(HdBoot);
+    if (!DisplayResources || !FrameBufferData)
         return;
 
     DisplayResources->PartialDescriptors[0].u.Memory.Start.QuadPart = VramAddress;

@@ -37,7 +37,8 @@ VOID VideoFreeOffScreenBuffer(VOID)
 
 VOID VideoCopyOffScreenBufferToVRAM(VOID)
 {
-    MachVideoCopyOffScreenBufferToVRAM(VideoOffScreenBuffer);
+    if (!UiQuiet)
+        MachVideoCopyOffScreenBufferToVRAM(VideoOffScreenBuffer);
 }
 
 
