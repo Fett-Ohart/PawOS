@@ -879,12 +879,19 @@ FindFirstFileInternal(IN LPCWSTR lpFileName,
                                    RelativePath.ContainingDirectory,
                                    NULL);
 
+        /*
+         * With backup intent, as on Windows: who may back up files can list every
+         * directory. Mod Organizer's virtual folder (usvfs) also tells by it that
+         * a directory is opened to be listed; without it, a game saw its mods'
+         * files only and not its own.
+         */
         Status = NtOpenFile(&hDirectory,
                             FILE_LIST_DIRECTORY | SYNCHRONIZE,
                             &ObjectAttributes,
                             &IoStatusBlock,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+                            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
+                            FILE_OPEN_FOR_BACKUP_INTENT);
 
         if (!NT_SUCCESS(Status))
         {
