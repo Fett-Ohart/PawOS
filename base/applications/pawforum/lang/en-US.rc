@@ -1,0 +1,84 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Ask the community"
+    IDS_SUB "Real people with PawOS, happy to help. Reading is open to everybody."
+    IDS_SIGNIN "&Sign in"
+    IDS_SIGNOUT "&Sign out %s"
+    IDS_FINDHINT "Has somebody asked this before?"
+    IDS_ASK "&Ask a question"
+    IDS_BACK "&Back"
+    IDS_REPLY "&Answer"
+    IDS_SEND "Se&nd"
+    IDS_CANCEL "Cancel"
+    IDS_TOPIC "W&hat is it about?"
+    IDS_QUESTION "Your &question in one line"
+    IDS_WORDS "&Tell us more"
+    IDS_YOURANSWER "Your &answer"
+    IDS_NAME "Pick a &name (letters, numbers, - and _)"
+    IDS_NAMEORMAIL "&Name or email address"
+    IDS_MAIL "&Email address"
+    IDS_PASSWORD "&Password"
+    IDS_ADULT "I'm &18 or older, and I'll keep to the rules"
+    IDS_JOIN "New here? &Make an account"
+    IDS_MAKE "&Make my account"
+    IDS_FORGOT "I &forgot my password"
+    IDS_RULES "&Read the rules"
+    IDS_AGAIN "&Try again"
+    IDS_CONTACT "&Write to us instead"
+    IDS_WEBPAGE "PawOS &page on GitHub"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_LOADING "One moment..."
+    IDS_NOTHING "Nothing here yet. You could be the first to ask!"
+    IDS_NOTFOUND "Nobody has asked that yet. Press ""Ask a question"" and be the first."
+    IDS_MORE "Show more"
+    IDS_NOANSWER "no answer yet"
+    IDS_ONEANSWER "1 answer"
+    IDS_ANSWERS "%d answers"
+    IDS_BY "%s, %s, %s"
+    IDS_SOLVED "Solved"
+    IDS_NOW "just now"
+    IDS_MINUTES "%d min ago"
+    IDS_HOURS "%d h ago"
+    IDS_DAYS "%d days ago"
+    IDS_LONGER "There are more answers than fit in here. Press ""Show more"" to read on."
+    IDS_GONE "somebody who left"
+    IDS_EDITED "changed later"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CLOSED "The community isn't there right now"
+    IDS_CLOSEDSUB "Either it hasn't opened yet, or it's taking a nap. Your PC is fine. You can still reach us:"
+    IDS_OFFLINE "This PC isn't online right now. Connect it to the internet, then press ""Try again""."
+    IDS_WRONGPASSWORD "That name and password don't fit together. Try once more, or press ""I forgot my password""."
+    IDS_SLOWDOWN "That was a bit fast for the forum. Wait a moment, then press the button again. Your text is still here."
+    IDS_NOTALLOWED "The forum didn't take that. If your account is new, open the email we sent you and press its link first. Your text is still here."
+    IDS_SIGNINAGAIN "The forum doesn't know this PC any more. Please sign in again."
+    IDS_TROUBLE "That didn't work, the forum has a problem. Nothing is lost, try again in a few minutes."
+    IDS_FILLIN "One of the fields is still empty."
+    IDS_ADULTFIRST "The forum is for grown-ups. Tick the box if you're 18 or older and agree to the rules."
+    IDS_JOINED "Welcome, %s! We sent you an email. Press the link in it, and you can write here."
+    IDS_MAILSENT "If we know that address, an email with a link is on its way. It lets you pick a new password."
+    IDS_SENT "Sent. Thank you!"
+    IDS_LOSE "You wrote something that isn't sent yet. Throw it away?"
+    IDS_HEADSIGNIN "Sign in"
+    IDS_HEADJOIN "Make an account"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_HEADASK "Ask a question"
+    IDS_SIGNINWHY "You only need an account to write. Others see your name, never your email address."
+    IDS_ASKHINT "What did you do, and what happened? Everybody can read this, so leave out passwords and addresses."
+    IDS_JOINHINT "Others see your name, never your email address."
+    IDS_WAITING "Your text is there, but somebody looks at it first. Others see it after that."
+    IDS_LINK "This opens a page outside of the forum:\n\n%s\n\nGo there?"
+    IDS_HEADANSWER "Answer"
+    IDS_MAILADDRESS "Type the email address of your account first."
+    IDS_RULESHEAD "The rules"
+END
