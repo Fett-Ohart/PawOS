@@ -470,6 +470,7 @@ INT Batch(LPTSTR fullname, LPTSTR firstword, LPTSTR param, PARSED_COMMAND *Cmd)
         /* JPP 19980807 */
         /* Echo the command and execute it */
         bc->current = Cmd;
+        bBatchExited = FALSE;
         ret = ExecuteCommandWithEcho(Cmd);
         FreeCommand(Cmd);
     }

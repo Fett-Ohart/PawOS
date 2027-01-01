@@ -150,6 +150,7 @@ typedef NTSTATUS (WINAPI *NtQueryInformationProcessProc)(HANDLE, PROCESSINFOCLAS
 typedef NTSTATUS (WINAPI *NtReadVirtualMemoryProc)(HANDLE, PVOID, PVOID, SIZE_T, PSIZE_T);
 
 BOOL bExit = FALSE;       /* Indicates EXIT was typed */
+BOOL bBatchExited = FALSE; /* The last command of the batch file was EXIT /B */
 BOOL bCanExit = TRUE;     /* Indicates if this shell is exitable */
 BOOL bCtrlBreak = FALSE;  /* Ctrl-Break or Ctrl-C hit */
 BOOL bIgnoreEcho = FALSE; /* Set this to TRUE to prevent a newline, when executing a command */
@@ -2461,6 +2462,9 @@ int _tmain(int argc, const TCHAR *argv[])
         nExitCode = ParseCommandLine(commandline);
         if (fSingleCommand == 1)
         {
+            /* A batch file that ended with EXIT /B says how it went in the errorlevel */
+            if (bBatchExited)
+                nExitCode = nErrorLevel;
             // nErrorLevel = nExitCode;
             bExit = TRUE;
         }
