@@ -24,6 +24,12 @@
 #define SETTLE_TIME     30          /* ms of quiet after the number of fingers changed */
 #define SCROLL_STEP     350         /* 1/100 mm for one step of the wheel */
 #define SCROLL_START    80
+#define TAP_NEAR        1200        /* 1/100 mm, a drag starts where the tap was */
+#define GLUE_TIME       25          /* ms, a finger back this fast at the same place never left */
+#define GLUE_NEAR       1000        /* 1/100 mm */
+#define MISSING_TIME    40          /* ms a finger may be left out of the reports */
+#define SILENCE_TIME    100         /* ms without any report until a finger counts as gone */
+#define TOP_SPEED       200         /* 1/100 mm per ms, no finger is faster */
 
 /* ---- The report descriptor ---- */
 
@@ -65,14 +71,12 @@ BOOLEAN PadParse(PPAD_LAYOUT Layout, const UCHAR *Descriptor, ULONG Length)
 {
     PAD_GLOBAL Global, Saved[4];
     USHORT Usages[16], UsagePages[16];
-    USHORT InputBits[256];
     USHORT Application = 0;
     ULONG UsageCount = 0, SavedCount = 0, Position = 0, Depth = 0, FingerDepth = 0, Fingers = 0;
     ULONG LastFingerReport = 0;
 
     RtlZeroMemory(Layout, sizeof(*Layout));
     RtlZeroMemory(&Global, sizeof(Global));
-    RtlZeroMemory(InputBits, sizeof(InputBits));
 
     while (Position < Length)
     {
@@ -169,7 +173,7 @@ BOOLEAN PadParse(PPAD_LAYOUT Layout, const UCHAR *Descriptor, ULONG Length)
             case 0xB0:
             {
                 BOOLEAN Feature = (Item & 0xFC) == 0xB0;
-                PUSHORT Bits = Feature ? &Layout->FeatureBits[Global.Report] : &InputBits[Global.Report];
+                PUSHORT Bits = Feature ? &Layout->FeatureBits[Global.Report] : &Layout->InputBits[Global.Report];
 
                 if (Global.Count > 4096 || Global.Size > 4096 ||
                     *Bits + (ULONGLONG)Global.Count * Global.Size > 0x7FFF)
@@ -315,10 +319,16 @@ static LONG PadScale(LONG Value, const PAD_FIELD *Field, LONG Length)
     return (LONG)(((LONGLONG)Value - Field->Minimum) * Length / Range);
 }
 
-static VOID PadFinger(PPAD_STATE Pad, UCHAR Id, BOOLEAN Down, BOOLEAN Palm, LONG X, LONG Y)
+static LONG PadAbs(LONG Value)
+{
+    return Value < 0 ? -Value : Value;
+}
+
+static VOID PadFinger(PPAD_STATE Pad, UCHAR Id, BOOLEAN Down, BOOLEAN Palm, LONG X, LONG Y, ULONGLONG Now)
 {
     PPAD_CONTACT Contact = NULL;
     ULONG Index;
+    LONG Limit;
 
     for (Index = 0; Index < PAD_MAX_CONTACTS; Index++)
     {
@@ -332,7 +342,11 @@ static VOID PadFinger(PPAD_STATE Pad, UCHAR Id, BOOLEAN Down, BOOLEAN Palm, LONG
     if (!Down)
     {
         if (Contact)
+        {
+            Contact->SeenAt = Now;
+            Pad->Last = *Contact;
             Contact->Used = FALSE;
+        }
         return;
     }
 
@@ -347,26 +361,35 @@ static VOID PadFinger(PPAD_STATE Pad, UCHAR Id, BOOLEAN Down, BOOLEAN Palm, LONG
         Contact->Id = Id;
         Contact->X = Contact->StartX = X;
         Contact->Y = Contact->StartY = Y;
+        Contact->SeenAt = Now;
     }
 
-    Contact->Seen = TRUE;
-    Contact->Palm |= Palm;
+    /*
+     * No finger flies. Whatever this is, it must not throw the pointer across the screen.
+     * After a gap it may well be the next touch, whose beginning got lost.
+     */
+    Limit = Now - Contact->SeenAt > 30 ? GLUE_NEAR / 2 : TOP_SPEED * (LONG)max(Now - Contact->SeenAt, 8);
     Contact->DeltaX = X - Contact->X;
     Contact->DeltaY = Y - Contact->Y;
+    if (PadAbs(Contact->DeltaX) > Limit || PadAbs(Contact->DeltaY) > Limit)
+        Contact->DeltaX = Contact->DeltaY = 0;
+
+    Contact->Seen = TRUE;
+    Contact->SeenAt = Now;
+    Contact->Palm |= Palm;
     Contact->X = X;
     Contact->Y = Y;
-}
-
-static LONG PadAbs(LONG Value)
-{
-    return Value < 0 ? -Value : Value;
 }
 
 /* Pixels for a movement: slow fingers get precision, fast ones get across the screen */
 static VOID PadMove(PPAD_STATE Pad, LONG DeltaX, LONG DeltaY, LONG *X, LONG *Y)
 {
     LONG Speed = max(PadAbs(DeltaX), PadAbs(DeltaY)) + min(PadAbs(DeltaX), PadAbs(DeltaY)) / 2;
-    LONG Gain = 90 + min(Speed, 200) * 110 / 100;  /* 1/1000 pixel for 1/100 mm: 9 to 31 pixels a mm */
+    LONG Gain;
+
+    /* A late report covers more way, but the finger wasn't faster */
+    Speed = Speed * 8 / (LONG)Pad->Elapsed;
+    Gain = 90 + min(Speed, 500) * 32 / 100;     /* 1/1000 pixel for 1/100 mm: 9 to 25 pixels a mm */
 
     Pad->RestX += DeltaX * Gain;
     Pad->RestY += DeltaY * Gain;
@@ -376,51 +399,113 @@ static VOID PadMove(PPAD_STATE Pad, LONG DeltaX, LONG DeltaY, LONG *X, LONG *Y)
     Pad->RestY -= *Y * 1000;
 }
 
-/* All fingers of one moment are known */
+static BOOLEAN PadNear(LONG X1, LONG Y1, LONG X2, LONG Y2, LONG Distance)
+{
+    return PadAbs(X1 - X2) <= Distance && PadAbs(Y1 - Y2) <= Distance;
+}
+
+/* The fingers are really gone: was that a tap? */
+static VOID PadLeave(PPAD_STATE Pad, ULONGLONG Now)
+{
+    BOOLEAN Tap = !Pad->Moved && !Pad->Pressed && Pad->Frames >= 2 && Pad->Last.SeenAt - Pad->DownAt <= TAP_TIME;
+
+    Pad->Leaving = FALSE;
+    Pad->Fingers = 0;
+
+    if (Pad->Dragging)
+    {
+        /* The end of a drag, or the second tap of a double click */
+        Pad->Dragging = FALSE;
+        PadSay(Pad, PadHeld(Pad), 0, 0, 0);
+    }
+
+    if (Tap)
+    {
+        Pad->TapButton = Pad->MostFingers == 1 ? BUTTON_LEFT :
+                         Pad->MostFingers == 2 ? BUTTON_RIGHT : BUTTON_MIDDLE;
+        /* Only a plain tap can start a drag, the others let go at once */
+        Pad->TapUntil = Now + (Pad->TapButton == BUTTON_LEFT ? TAP_HOLD : 1);
+        Pad->TapX = Pad->Last.X;
+        Pad->TapY = Pad->Last.Y;
+        PadSay(Pad, PadHeld(Pad), 0, 0, 0);
+    }
+}
+
+/*
+ * The fingers of one moment. Touchpads lose reports, and some (Elan) send only one
+ * finger in each, so a finger that isn't mentioned stays for a while.
+ */
 static VOID PadFrame(PPAD_STATE Pad, ULONGLONG Now)
 {
     PPAD_CONTACT Fingers[PAD_MAX_CONTACTS], Fastest = NULL;
     ULONG Count = 0, Index;
     LONG X = 0, Y = 0, Wheel = 0, SumY = 0;
-    UCHAR Extra;
 
     for (Index = 0; Index < PAD_MAX_CONTACTS; Index++)
     {
         PPAD_CONTACT Contact = &Pad->Contacts[Index];
 
         /* Lifted without a word */
-        if (Contact->Used && !Contact->Seen)
+        if (Contact->Used && !Contact->Seen && Now - Contact->SeenAt >= MISSING_TIME)
+        {
+            Pad->Last = *Contact;
             Contact->Used = FALSE;
+        }
         Contact->Seen = FALSE;
 
         if (Contact->Used && !Contact->Palm)
-        {
             Fingers[Count++] = Contact;
-            if (!Fastest || PadAbs(Contact->DeltaX) + PadAbs(Contact->DeltaY) >
-                            PadAbs(Fastest->DeltaX) + PadAbs(Fastest->DeltaY))
-            {
-                Fastest = Contact;
-            }
-            if (PadAbs(Contact->X - Contact->StartX) > TAP_DISTANCE ||
-                PadAbs(Contact->Y - Contact->StartY) > TAP_DISTANCE)
-            {
-                Pad->Moved = TRUE;
-            }
+    }
+
+    if (Pad->Leaving && (Count || Now - Pad->Last.SeenAt >= GLUE_TIME))
+    {
+        if (Count && Now - Pad->Last.SeenAt < GLUE_TIME &&
+            PadNear(Fingers[0]->X, Fingers[0]->Y, Pad->Last.X, Pad->Last.Y, GLUE_NEAR))
+        {
+            /* It never left */
+            Fingers[0]->StartX = Pad->Last.StartX;
+            Fingers[0]->StartY = Pad->Last.StartY;
+            Pad->Leaving = FALSE;
+        }
+        else
+        {
+            PadLeave(Pad, Now);
         }
     }
 
-    if (Count != Pad->Fingers)
+    if (Count)
+        Pad->Frames++;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        PPAD_CONTACT Contact = Fingers[Index];
+
+        if (!Fastest || PadAbs(Contact->DeltaX) + PadAbs(Contact->DeltaY) >
+                        PadAbs(Fastest->DeltaX) + PadAbs(Fastest->DeltaY))
+        {
+            Fastest = Contact;
+        }
+        if (!PadNear(Contact->X, Contact->Y, Contact->StartX, Contact->StartY, TAP_DISTANCE))
+            Pad->Moved = TRUE;
+    }
+
+    if (!Count && Pad->Fingers)
+    {
+        Pad->Leaving = TRUE;
+    }
+    else if (Count != Pad->Fingers)
     {
         if (!Pad->Fingers)
         {
             /* The first finger of a new touch */
             Pad->DownAt = Now;
             Pad->MostFingers = 0;
+            Pad->Frames = 1;
             Pad->Moved = FALSE;
             if (Pad->TapUntil)
             {
                 Pad->TapUntil = 0;
-                Pad->Dragging = TRUE;
+                Pad->Dragging = PadNear(Fingers[0]->X, Fingers[0]->Y, Pad->TapX, Pad->TapY, TAP_NEAR);
             }
         }
 
@@ -429,27 +514,6 @@ static VOID PadFrame(PPAD_STATE Pad, ULONGLONG Now)
         Pad->Scroll = 0;
         Pad->Scrolling = FALSE;
         Pad->RestX = Pad->RestY = 0;
-
-        if (!Count)
-        {
-            BOOLEAN Tap = !Pad->Moved && !Pad->Pressed && Now - Pad->DownAt <= TAP_TIME;
-            BOOLEAN Again = Pad->Dragging;
-
-            if (Again)
-            {
-                /* The end of a drag, or the second tap of a double click */
-                Pad->Dragging = FALSE;
-                PadSay(Pad, PadHeld(Pad), 0, 0, 0);
-            }
-
-            if (Tap)
-            {
-                Pad->TapButton = Pad->MostFingers == 1 ? BUTTON_LEFT :
-                                 Pad->MostFingers == 2 ? BUTTON_RIGHT : BUTTON_MIDDLE;
-                /* Only a plain tap can start a drag, the others let go at once */
-                Pad->TapUntil = Now + (Pad->TapButton == BUTTON_LEFT ? TAP_HOLD : 1);
-            }
-        }
         Pad->Fingers = Count;
     }
 
@@ -494,8 +558,7 @@ static VOID PadFrame(PPAD_STATE Pad, ULONGLONG Now)
         }
     }
 
-    Extra = PadHeld(Pad);
-    PadSay(Pad, Extra, X, Y, Wheel);
+    PadSay(Pad, PadHeld(Pad), X, Y, Wheel);
 
     for (Index = 0; Index < PAD_MAX_CONTACTS; Index++)
         Pad->Contacts[Index].DeltaX = Pad->Contacts[Index].DeltaY = 0;
@@ -532,13 +595,40 @@ static VOID PadPlainMouse(PPAD_STATE Pad, UCHAR Number, const UCHAR *Data, ULONG
         PadSay(Pad, Buttons, X, Y, Wheel);
 }
 
+/* How long ago the last frame was. The touchpad's own clock knows better than ours */
+static VOID PadClock(PPAD_STATE Pad, const PAD_FIELD *Scan, LONG Value, ULONGLONG Now)
+{
+    ULONG Elapsed = (ULONG)min(Now - Pad->FrameAt, 1000);
+
+    if (Scan)
+    {
+        ULONG Ticks = (ULONG)(Value - Pad->ScanTime);
+
+        if (Scan->Bits < 32)
+            Ticks &= (1u << Scan->Bits) - 1;
+        Pad->ScanTime = Value;
+        if (Ticks >= 20 && Ticks <= 1000)
+            Elapsed = Ticks / 10;
+    }
+
+    Pad->FrameAt = Now;
+    Pad->Elapsed = Elapsed > 100 ? 8 : max(Elapsed, 4);
+}
+
+typedef struct _PAD_TOUCH
+{
+    LONG    Id, X, Y;
+    BOOLEAN Tip, Palm, HasX, HasY;
+} PAD_TOUCH;
+
 VOID PadReport(PPAD_STATE Pad, const UCHAR *Report, ULONG Length, ULONGLONG Now)
 {
-    const PAD_FIELD *Field, *XField = NULL, *YField = NULL;
-    UCHAR Number = 0, Finger = 0;
-    BOOLEAN Tip = FALSE, Confident = TRUE, IsPad = FALSE;
-    LONG Id = 0, X = 0, Y = 0, Value;
-    ULONG Total = 0, Index;
+    PAD_TOUCH Touches[PAD_MAX_CONTACTS], *Touch;
+    const PAD_FIELD *Field, *Scan = NULL;
+    UCHAR Number = 0;
+    BOOLEAN IsPad = FALSE, Button = FALSE;
+    LONG Value, ScanTime = 0;
+    ULONG Total = 0, Count = 0, Index;
 
     if (!Length)
         return;
@@ -549,7 +639,15 @@ VOID PadReport(PPAD_STATE Pad, const UCHAR *Report, ULONG Length, ULONGLONG Now)
         Length--;
     }
 
-    /* How many fingers, and the button, stand behind the fingers in the report */
+    /* Torn off */
+    Pad->Reports++;
+    if (!Pad->Layout.InputBits[Number] || Length < (Pad->Layout.InputBits[Number] + 7u) / 8)
+    {
+        Pad->Broken++;
+        return;
+    }
+
+    RtlZeroMemory(Touches, sizeof(Touches));
     for (Index = 0; Index < Pad->Layout.Count; Index++)
     {
         Field = &Pad->Layout.Fields[Index];
@@ -557,12 +655,41 @@ VOID PadReport(PPAD_STATE Pad, const UCHAR *Report, ULONG Length, ULONGLONG Now)
             continue;
 
         IsPad = TRUE;
-        if (Field->Finger)
+        Value = PadValue(Field, Report, Length);
+        if (!Field->Finger)
+        {
+            if (Field->Page == 0x0D && Field->Usage == 0x54)
+                Total = Value;
+            else if (Field->Page == 0x0D && Field->Usage == 0x56)
+            {
+                Scan = Field;
+                ScanTime = Value;
+            }
+            else if (Field->Page == 0x09 && Field->Usage == 1)
+                Button = Value != 0;
             continue;
-        if (Field->Page == 0x0D && Field->Usage == 0x54)
-            Total = PadValue(Field, Report, Length);
-        else if (Field->Page == 0x09 && Field->Usage == 1)
-            Pad->Button = PadValue(Field, Report, Length) != 0;
+        }
+
+        if (Field->Finger > PAD_MAX_CONTACTS)
+            continue;
+        Count = max(Count, Field->Finger);
+        Touch = &Touches[Field->Finger - 1];
+        if (Field->Page == 0x0D && Field->Usage == 0x42)
+            Touch->Tip = Value != 0;
+        else if (Field->Page == 0x0D && Field->Usage == 0x47)
+            Touch->Palm = Value == 0;
+        else if (Field->Page == 0x0D && Field->Usage == 0x51)
+            Touch->Id = Value;
+        else if (Field->Page == 0x01 && Field->Usage == 0x30)
+        {
+            Touch->X = PadScale(Value, Field, Pad->Width);
+            Touch->HasX = Value >= Field->Minimum && Value <= Field->Maximum;
+        }
+        else if (Field->Page == 0x01 && Field->Usage == 0x31)
+        {
+            Touch->Y = PadScale(Value, Field, Pad->Height);
+            Touch->HasY = Value >= Field->Minimum && Value <= Field->Maximum;
+        }
     }
 
     if (!IsPad)
@@ -571,61 +698,68 @@ VOID PadReport(PPAD_STATE Pad, const UCHAR *Report, ULONG Length, ULONGLONG Now)
         return;
     }
 
-    /* Only the first report of a frame says how many fingers it has */
-    if (Total)
+    /* Nobody has that many fingers, and a finger off the pad is no finger: the report is broken */
+    if (Total > 10)
     {
+        Pad->Broken++;
+        return;
+    }
+    for (Index = 0; Index < min(Count, Total); Index++)
+    {
+        if (Touches[Index].Tip && (!Touches[Index].HasX || !Touches[Index].HasY))
+        {
+            Pad->Broken++;
+            return;
+        }
+    }
+
+    Pad->Button = Button;
+
+    if (Total && Pad->Gathered < Pad->Expected)
+    {
+        /* Does this go on with the last frame, or did the rest of that one get lost? */
+        if (Total != Pad->Expected || (Pad->GatheredIds & (1u << (Touches[0].Id & 31))))
+        {
+            Pad->Unfinished++;
+            PadFrame(Pad, Now);
+            Pad->Expected = 0;
+        }
+        else
+        {
+            Total = 0;
+        }
+    }
+
+    /* Only the first report of a frame says how many fingers it has */
+    if (Total || Pad->Gathered >= Pad->Expected)
+    {
+        /* Without that first report, take the fingers that are there */
+        if (!Total)
+        {
+            for (Index = 0; Index < Count; Index++)
+            {
+                if (Touches[Index].Tip && Touches[Index].HasX && Touches[Index].HasY)
+                    Total = Index + 1;
+            }
+            if (Total)
+                Pad->Headless++;
+            /* With one finger a report, this can only be about that finger */
+            if (Count == 1)
+                Total = 1;
+        }
         Pad->Expected = Total;
         Pad->Gathered = 0;
-    }
-    else if (Pad->Gathered >= Pad->Expected)
-    {
-        Pad->Expected = Pad->Gathered = 0;
+        Pad->GatheredIds = 0;
+        PadClock(Pad, Scan, ScanTime, Now);
     }
 
-    for (Index = 0; Index <= Pad->Layout.Count; Index++)
+    for (Index = 0; Index < Count && Pad->Gathered < Pad->Expected; Index++)
     {
-        Field = Index < Pad->Layout.Count ? &Pad->Layout.Fields[Index] : NULL;
-        if (Field && (Field->Kind != 'I' || Field->Report != Number ||
-                      Field->Application != APP_TOUCHPAD || !Field->Finger))
-        {
-            continue;
-        }
-
-        if (Finger && (!Field || Field->Finger != Finger))
-        {
-            if (Pad->Gathered < Pad->Expected && XField && YField)
-            {
-                PadFinger(Pad, (UCHAR)Id, Tip, !Confident,
-                          PadScale(X, XField, Pad->Width), PadScale(Y, YField, Pad->Height));
-                Pad->Gathered++;
-            }
-            Tip = FALSE;
-            Confident = TRUE;
-            Id = X = Y = 0;
-            XField = YField = NULL;
-        }
-
-        if (!Field)
-            break;
-
-        Finger = Field->Finger;
-        Value = PadValue(Field, Report, Length);
-        if (Field->Page == 0x0D && Field->Usage == 0x42)
-            Tip = Value != 0;
-        else if (Field->Page == 0x0D && Field->Usage == 0x47)
-            Confident = Value != 0;
-        else if (Field->Page == 0x0D && Field->Usage == 0x51)
-            Id = Value;
-        else if (Field->Page == 0x01 && Field->Usage == 0x30)
-        {
-            X = Value;
-            XField = Field;
-        }
-        else if (Field->Page == 0x01 && Field->Usage == 0x31)
-        {
-            Y = Value;
-            YField = Field;
-        }
+        Touch = &Touches[Index];
+        if (Touch->HasX && Touch->HasY)
+            PadFinger(Pad, (UCHAR)Touch->Id, Touch->Tip, Touch->Palm, Touch->X, Touch->Y, Now);
+        Pad->GatheredIds |= 1u << (Touch->Id & 31);
+        Pad->Gathered++;
     }
 
     if (Pad->Gathered >= Pad->Expected)
@@ -634,9 +768,24 @@ VOID PadReport(PPAD_STATE Pad, const UCHAR *Report, ULONG Length, ULONGLONG Now)
 
 VOID PadTick(PPAD_STATE Pad, ULONGLONG Now)
 {
+    ULONG Index;
+
     if (Pad->TapUntil && Now >= Pad->TapUntil)
     {
         Pad->TapUntil = 0;
         PadSay(Pad, PadHeld(Pad), 0, 0, 0);
+    }
+
+    for (Index = 0; Index < PAD_MAX_CONTACTS; Index++)
+    {
+        if (Pad->Contacts[Index].Used && Now - Pad->Contacts[Index].SeenAt >= SILENCE_TIME)
+            break;
+    }
+
+    if (Index < PAD_MAX_CONTACTS || (Pad->Leaving && Now - Pad->Last.SeenAt >= GLUE_TIME))
+    {
+        if (Index < PAD_MAX_CONTACTS)
+            Pad->Button = FALSE;
+        PadFrame(Pad, Now);
     }
 }
