@@ -532,6 +532,19 @@ KiQuantumEnd(VOID)
     KiAcquireThreadLock(Thread);
     KiAcquirePrcbLock(Prcb);
 
+    /* The thread whose quantum ended can have gone to sleep since the clock
+     * interrupt asked for this, with the processor now idle. The idle thread
+     * has no quantum, and it must never get on a ready list: it would be
+     * there and run at the same time. If there is a next thread, the idle
+     * loop switches to it (KiIdleTakeNextThread). */
+    if (Thread == Prcb->IdleThread)
+    {
+        KiReleasePrcbLock(Prcb);
+        KiReleaseThreadLock(Thread);
+        KeLowerIrql(DISPATCH_LEVEL);
+        return;
+    }
+
     /* Check if Quantum expired */
     if (Thread->Quantum <= 0)
     {

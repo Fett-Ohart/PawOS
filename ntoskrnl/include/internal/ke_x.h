@@ -1430,6 +1430,7 @@ KxQueueReadyThread(IN PKTHREAD Thread,
     ASSERT(Prcb->PrcbLock != 0);
 #endif
     ASSERT(Thread->State == Running);
+    ASSERT(Thread != Prcb->IdleThread);
     ASSERT(Thread->NextProcessor == Prcb->Number);
 
     /* Check if this thread is allowed to run in this CPU */
