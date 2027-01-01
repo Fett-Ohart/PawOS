@@ -774,6 +774,8 @@ FillItem(const DRIVER *Driver, PPAWGUARD_ITEM Item)
     Item->Time = Driver->Time;
     Item->Level = Driver->State;
     Item->Done = Driver->bEarly;
+    Item->Name[0] = 0;
+    PgIsMisused(Driver->Hash, Item->Name, _countof(Item->Name));
     StringCchCopyW(Item->Path, _countof(Item->Path), Driver->Path);
 }
 
@@ -811,8 +813,11 @@ PgNextDriver(PPAWGUARD_ITEM Item)
         FillItem(&Drivers[i], Item);
         for (j = 0; j < DriverCount; j++)
         {
-            if (Drivers[j].Group == Drivers[i].Group)
-                Drivers[j].bTold = TRUE;
+            if (Drivers[j].Group != Drivers[i].Group)
+                continue;
+            Drivers[j].bTold = TRUE;
+            if (!Item->Name[0])
+                PgIsMisused(Drivers[j].Hash, Item->Name, _countof(Item->Name));
         }
         dwError = ERROR_SUCCESS;
     }

@@ -52,6 +52,8 @@ typedef struct _PG_SOURCE
 VOID PgInitScan(VOID);
 VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
+/* A driver of a real product, but attackers like to use it. Name: what the list calls it. */
+BOOL PgIsMisused(const BYTE *Hash, PWSTR Name, ULONG cchName);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
 BOOL PgTextToHash(PCSTR Text, BYTE *Hash);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */

@@ -20,6 +20,7 @@ set_module_type(pawguard win32cui UNICODE)
 add_importlibs(pawguard advapi32 psapi msvcrt kernel32 ntdll)
 add_cd_file(TARGET pawguard DESTINATION reactos/system32 FOR all)
 add_registry_inf(pawguard_reg.inf)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/lists/known-drivers.txt DESTINATION reactos/PawGuard FOR all)
 add_subdirectory(signer)
 
 # The two engines are programs of their own, built separately (engines/clam/build.sh and engines/yara).

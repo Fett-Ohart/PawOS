@@ -767,6 +767,12 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
         AboutFile(Reply.Item.Path, L"CompanyName", szMaker, _countof(szMaker));
         StringCchPrintfW(szSub, _countof(szSub), szMaker[0] ? L"%s  \x00B7  %s" : L"%s",
                          Words(idState, NULL, NULL), szMaker);
+        if (Reply.Item.Name[0] && (bIn || idState == IDS_DRV_IS_WAITING))
+        {
+            StringCchCopyW(szSub, _countof(szSub), Words(idState, NULL, NULL));
+            StringCchCatW(szSub, _countof(szSub), L", ");
+            StringCchCatW(szSub, _countof(szSub), Words(IDS_DRV_IS_MISUSED, NULL, NULL));
+        }
         DrawPicture(Canvas, EDGE, y + 4, IDP_SCAN, 40);
         Say(Canvas, EDGE + 52, y + 5, 500, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 500, 18, szSub, FontText, bIn ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);

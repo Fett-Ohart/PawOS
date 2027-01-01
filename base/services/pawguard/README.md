@@ -19,7 +19,8 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 
 | Data | Place |
 | --- | --- |
-| Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe, 4 misused driver), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| The same for drivers, comes with PawOS, made by `lists/makedrivers.py` | `%SystemRoot%\PawGuard\known-drivers.txt` |
 | Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
 | Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
 | Locker | `%SystemRoot%\PawGuard\Locker` |
@@ -28,7 +29,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
 | How many folders are shared with the home network, for the firewall's text in the window | `HKLM\SYSTEM\CurrentControlSet\Services\pawshare\Parameters\Shares`, written by the Sharing tab |
 
-PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
+PawOS comes without a wanted list for programs so far. Out of the box the checker only knows EICAR, the harmless file that everybody
 tests virus scanners with. The two engines are built separately and only
 get onto the disc if CMake is told where they are: `-DPAWGUARD_ENGINES=<folder>`. Whoever hands out such a disc
 must hand out the source of the engines and their libraries beside it. Their signatures are never on the disc.
@@ -189,6 +190,19 @@ Copy the kernel too, or set `DriverCheck` to 0.
 
 Gaps: drivers that start before the checker (disk, file system, screen) aren't compared, only what is installed later. The name on
 the card is what the file says about itself; signatures aren't looked at yet. And an administrator's program can change the list.
+
+### Drivers that attackers like
+
+A signature says who made a driver, not that it has no holes. `lists/known-drivers.txt` holds the fingerprints from the public
+LOLDrivers list (Apache License 2.0), sorted into two kinds:
+
+- **Made to do harm** (3): locked up like any other bad file.
+- **A real product's driver that attackers bring along, because it lets them take over a PC** (4): MSI Afterburner's, CPU-Z's
+  and HWiNFO's are on the list. Locking these up would be a silly false alarm, so the card only warns. LOLDrivers also calls
+  some real products malicious (Internet Download Manager, WinDivert, GMER). `makedrivers.py` puts them here.
+
+To renew it, get https://www.loldrivers.io/api/drivers.json and run `python3 -I lists/makedrivers.py drivers.json >
+lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so the daily lists can correct it.
 
 ## What it does not do yet
 

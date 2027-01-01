@@ -104,6 +104,8 @@ BEGIN
     IDS_DRV_CARD_STAYS "I left it in, because your PC may need it to start. If you don't know it, go back to a day before it came, with Backup."
     IDS_DRV_IS_EARLY "Waits for your answer, but it's running: it starts before me"
     IDS_DRV_IS_STILL "You said no, but it's still running"
+    IDS_DRV_CARD_MISUSED "Careful: attackers like to use this driver to take over PCs. Only allow it if a program of yours needs it, and get that program's newest version."
+    IDS_DRV_IS_MISUSED "attackers like to use it"
     IDS_SIGNED "%1 is probably fine"
     IDS_SIGNED_SUB "The scanner thinks it saw something in it. But it has the genuine signature of %1, and scanners are wrong now and then. So it may run."
     IDS_EV_SIGNED "Not sure about %1"

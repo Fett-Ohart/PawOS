@@ -13,6 +13,9 @@
 #define CHUNK_SIZE      (256 * 1024)
 #define EICAR_LENGTH    68
 
+/* On the lists: a driver of a real product that attackers use, too. Not bad, but worth a word of warning. */
+#define LEVEL_MISUSED   4
+
 typedef struct _WANTED
 {
     BYTE Hash[PG_HASH_SIZE];
@@ -21,9 +24,19 @@ typedef struct _WANTED
 } WANTED, *PWANTED;
 
 static CRITICAL_SECTION WantedLock;
-static PWANTED Wanted;              /* sorted by hash */
-static ULONG WantedCount;
-static FILETIME WantedTime;
+
+/* What the first one says counts. So a new list can correct the one that PawOS came with. */
+static struct
+{
+    PCWSTR File;
+    PWANTED Entries;                /* sorted by hash */
+    ULONG Count;
+    FILETIME Time;
+} Lists[] =
+{
+    { L"wanted.txt" },
+    { L"known-drivers.txt" },       /* see lists/makedrivers.py */
+};
 
 /* The EICAR test file: harmless, and every scanner in the world reports it. It is stored
    with each byte changed, so that other scanners don't report this program instead. */
@@ -93,8 +106,9 @@ PgInitScan(VOID)
 
 /* %SystemRoot%\PawGuard\wanted.txt, one program a line: SHA-256, level 0 to 3, name.
    Read again when the file has changed. A list that can't be read keeps the old one. */
+static
 VOID
-PgLoadWanted(VOID)
+LoadList(ULONG List)
 {
     WCHAR szPath[MAX_PATH];
     BY_HANDLE_FILE_INFORMATION Info;
@@ -105,14 +119,15 @@ PgLoadWanted(VOID)
     DWORD cbRead, i;
 
     GetWindowsDirectoryW(szPath, _countof(szPath));
-    StringCchCatW(szPath, _countof(szPath), L"\\PawGuard\\wanted.txt");
+    StringCchCatW(szPath, _countof(szPath), L"\\PawGuard\\");
+    StringCchCatW(szPath, _countof(szPath), Lists[List].File);
     hFile = CreateFileW(szPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
         return;
 
     if (!GetFileInformationByHandle(hFile, &Info) || Info.nFileSizeHigh ||
         Info.nFileSizeLow > 256 * 1024 * 1024 ||
-        CompareFileTime(&Info.ftLastWriteTime, &WantedTime) == 0)
+        CompareFileTime(&Info.ftLastWriteTime, &Lists[List].Time) == 0)
     {
         goto Done;
     }
@@ -142,7 +157,7 @@ PgLoadWanted(VOID)
         if (End - Line < PG_HASH_SIZE * 2 + 4 || !PgTextToHash(Line, Entry->Hash))
             continue;
         Line += PG_HASH_SIZE * 2;
-        if (Line[0] != ' ' || Line[1] < '0' || Line[1] > '3' || Line[2] != ' ')
+        if (Line[0] != ' ' || Line[1] < '0' || Line[1] > '4' || Line[2] != ' ')
             continue;
         Entry->Level = Line[1] - '0';
         if (!MultiByteToWideChar(CP_UTF8, 0, Line + 3, -1, Entry->Name, _countof(Entry->Name)))
@@ -152,10 +167,10 @@ PgLoadWanted(VOID)
     qsort(NewList, Count, sizeof(*NewList), CompareWanted);
 
     EnterCriticalSection(&WantedLock);
-    OldList = Wanted;
-    Wanted = NewList;
-    WantedCount = Count;
-    WantedTime = Info.ftLastWriteTime;
+    OldList = Lists[List].Entries;
+    Lists[List].Entries = NewList;
+    Lists[List].Count = Count;
+    Lists[List].Time = Info.ftLastWriteTime;
     LeaveCriticalSection(&WantedLock);
     if (OldList)
         HeapFree(GetProcessHeap(), 0, OldList);
@@ -166,10 +181,51 @@ Done:
     CloseHandle(hFile);
 }
 
+VOID
+PgLoadWanted(VOID)
+{
+    ULONG i;
+
+    for (i = 0; i < _countof(Lists); i++)
+        LoadList(i);
+}
+
+static
+BOOL
+FindWanted(const BYTE *Hash, PWANTED Found)
+{
+    PWANTED Entry = NULL;
+    WANTED Key;
+    ULONG i;
+
+    CopyMemory(Key.Hash, Hash, sizeof(Key.Hash));
+    EnterCriticalSection(&WantedLock);
+    for (i = 0; i < _countof(Lists) && !Entry; i++)
+    {
+        if (Lists[i].Count)
+            Entry = bsearch(&Key, Lists[i].Entries, Lists[i].Count, sizeof(WANTED), CompareWanted);
+    }
+    if (Entry)
+        *Found = *Entry;
+    LeaveCriticalSection(&WantedLock);
+    return Entry != NULL;
+}
+
+BOOL
+PgIsMisused(const BYTE *Hash, PWSTR Name, ULONG cchName)
+{
+    WANTED Entry;
+
+    if (!FindWanted(Hash, &Entry) || Entry.Level != LEVEL_MISUSED)
+        return FALSE;
+    StringCchCopyW(Name, cchName, Entry.Name);
+    return TRUE;
+}
+
 ULONG
 PgKnownCount(VOID)
 {
-    return WantedCount + 1;     /* and the test file */
+    return Lists[0].Count + Lists[1].Count + 1;     /* and the test file */
 }
 
 /* Files that every engine found clean, so that copies and second looks are quick. Forgotten when
@@ -413,8 +469,7 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
     PBYTE Buffer = NULL;
     HANDLE hEvent;
     NTSTATUS Status;
-    WANTED Key;
-    PWANTED Entry;
+    WANTED Entry;
     DWORD Said = 0;
     WCHAR szFine[PAWGUARD_MAX_NAME + 40];
 
@@ -454,18 +509,11 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
         StringCchCopyW(Finding->Name, _countof(Finding->Name), L"EICAR test file");
         Verdict = PAWGUARD_VERDICT_BAD;
     }
-    else
+    else if (FindWanted(Finding->Hash, &Entry) && Entry.Level != LEVEL_MISUSED)
     {
-        CopyMemory(Key.Hash, Finding->Hash, sizeof(Key.Hash));
-        EnterCriticalSection(&WantedLock);
-        Entry = WantedCount ? bsearch(&Key, Wanted, WantedCount, sizeof(*Wanted), CompareWanted) : NULL;
-        if (Entry)
-        {
-            Finding->Level = Entry->Level;
-            StringCchCopyW(Finding->Name, _countof(Finding->Name), Entry->Name);
-            Verdict = PAWGUARD_VERDICT_BAD;
-        }
-        LeaveCriticalSection(&WantedLock);
+        Finding->Level = Entry.Level;
+        StringCchCopyW(Finding->Name, _countof(Finding->Name), Entry.Name);
+        Verdict = PAWGUARD_VERDICT_BAD;
     }
 
     Said = Verdict == PAWGUARD_VERDICT_BAD ? WhatTheUserSaid(Finding->Hash) : 0;

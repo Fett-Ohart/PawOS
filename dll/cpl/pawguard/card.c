@@ -40,6 +40,7 @@ typedef struct _CARD
     ULONGLONG DriverId;             /* a new driver, may it come in? */
     UINT idDone;                    /* answered, and there is more to say about it */
     BOOL bFailed;
+    BOOL bMisused;                  /* attackers like to use this driver */
     ULONG Level;
     ULONG Done;
     WCHAR Name[PAWGUARD_MAX_NAME];
@@ -98,6 +99,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         Title = Words(IDS_DRV_CARD, FileName(Card->Path), NULL);
         Sub = Card->bFailed ? Words(IDS_FAILED, NULL, NULL) :
               Card->idDone ? Words(Card->idDone, NULL, NULL) :
+              Card->bMisused ? Words(IDS_DRV_CARD_MISUSED, NULL, NULL) :
               Card->Done ? Words(IDS_DRV_CARD_EARLY, NULL, NULL) :
               Words(Card->Name[0] ? IDS_DRV_CARD_BY : IDS_DRV_CARD_ANON, Card->Name, NULL);
     }
@@ -463,6 +465,7 @@ Listen(VOID)
         NoteEvent(EventDriver, 0, NULL, Reply.Item.Path);
         ZeroMemory(&Card, sizeof(Card));
         Card.DriverId = Reply.Item.Id;
+        Card.bMisused = Reply.Item.Name[0] != 0;
         Card.Done = Reply.Item.Done;
         StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
         AboutFile(Card.Path, L"CompanyName", Card.Name, _countof(Card.Name));
