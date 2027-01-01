@@ -878,9 +878,17 @@ DceResetActiveDCEs(PWND Window)
             }
          }
 
-         if (!GreIsHandleValid(pDCE->hDC) ||
-             (dc = DC_LockDc(pDCE->hDC)) == NULL)
+         /* Most DCs here belong to other programs. Those need the new region too: a game keeps its DC
+          * for hours, and without this it painted over each window that came in front of it. */
+         dc = (PDC)GDIOBJ_LockObjectEx(pDCE->hDC, GDIObjType_DC_TYPE, GDIOBJFLAG_IGNOREPID);
+         if (dc == NULL)
          {
+            continue;
+         }
+         /* Somebody is painting just now (BeginPaint): only that program can read the region it paints */
+         if (pDCE->hrgnClip != NULL && !GreIsHandleValid(pDCE->hDC))
+         {
+            DC_UnlockDc(dc);
             continue;
          }
          if (Window == CurrentWindow || IntIsChildWindow(Window, CurrentWindow))

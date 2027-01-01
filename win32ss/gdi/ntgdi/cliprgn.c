@@ -62,7 +62,9 @@ GdiSelectVisRgn(
 {
     DC *dc;
 
-    if (!(dc = DC_LockDc(hdc)))
+    /* The window's DC may belong to another program than the one that moves windows now */
+    dc = (DC *)GDIOBJ_LockObjectEx(hdc, GDIObjType_DC_TYPE, GDIOBJFLAG_IGNOREPID);
+    if (!dc)
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
         return;
