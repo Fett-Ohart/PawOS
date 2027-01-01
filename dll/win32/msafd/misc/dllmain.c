@@ -121,6 +121,10 @@ WSPSocket(int AddressFamily,
     if (AddressFamily == AF_UNSPEC)
         AddressFamily = AF_INET;
 
+    /* Bluetooth has one kind of socket, and it isn't TCP */
+    if (AddressFamily == AF_BTH && Protocol == 0)
+        Protocol = BTHPROTO_RFCOMM;
+
     if (SocketType == 0)
     {
         switch (Protocol)
@@ -602,6 +606,16 @@ TranslateNtStatusError(NTSTATUS Status)
        case STATUS_INVALID_ADDRESS:
           return WSAEADDRNOTAVAIL;
 
+       case STATUS_CONNECTION_RESET:
+          return WSAECONNRESET;
+
+       case STATUS_CONNECTION_ABORTED:
+          return WSAECONNABORTED;
+
+       case STATUS_IO_TIMEOUT:
+          return WSAETIMEDOUT;
+
+       case STATUS_CONNECTION_REFUSED:
        case STATUS_REMOTE_NOT_LISTENING:
        case STATUS_REMOTE_DISCONNECT:
           return WSAECONNREFUSED;
@@ -1541,7 +1555,8 @@ WSPAccept(
     ULONG                       CallBack;
     SOCKET                      AcceptSocket;
     PSOCKET_INFORMATION         AcceptSocketInfo;
-    UCHAR                       ReceiveBuffer[0x1A];
+    ULONG                       ReceiveBuffer[32]; /* AFD_RECEIVED_ACCEPT_DATA with room for the longest address */
+    INT                         RemoteLength;
     HANDLE                      SockEvent;
     INT                         UpdateError;
 
@@ -1611,7 +1626,7 @@ WSPAccept(
                                    NULL,
                                    0,
                                    ListenReceiveData,
-                                   0xA + sizeof(*ListenReceiveData));
+                                   sizeof(ReceiveBuffer));
 
     /* Wait for return */
     if (Status == STATUS_PENDING)
@@ -1626,6 +1641,11 @@ WSPAccept(
         MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
         return INVALID_SOCKET;
     }
+
+    /* An internet address has always been handed out with this length */
+    RemoteLength = ListenReceiveData->Address.Address[0].AddressLength + sizeof(USHORT);
+    if (RemoteLength < (INT)sizeof(SOCKADDR) || RemoteLength > (INT)(sizeof(ReceiveBuffer) - 16))
+        RemoteLength = sizeof(SOCKADDR);
 
     if (lpfnCondition != NULL)
     {
@@ -1714,7 +1734,7 @@ WSPAccept(
         CalleeID.buf = (PVOID)Socket->LocalAddress;
         CalleeID.len = Socket->SharedData->SizeOfLocalAddress;
 
-        RemoteAddress = HeapAlloc(GlobalHeap, 0, sizeof(*RemoteAddress));
+        RemoteAddress = HeapAlloc(GlobalHeap, 0, RemoteLength);
         if (!RemoteAddress)
         {
             MsafdReturnWithErrno(STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL);
@@ -1724,11 +1744,11 @@ WSPAccept(
         /* Set up Address in SOCKADDR Format */
         RtlCopyMemory (RemoteAddress,
                        &ListenReceiveData->Address.Address[0].AddressType,
-                       sizeof(*RemoteAddress));
+                       RemoteLength);
 
         /* Build Caller ID */
         CallerID.buf = (PVOID)RemoteAddress;
-        CallerID.len = sizeof(*RemoteAddress);
+        CallerID.len = RemoteLength;
 
         /* Build Caller Data */
         CallerData.buf = PendingData;
@@ -1890,9 +1910,8 @@ WSPAccept(
     {
         RtlCopyMemory (SocketAddress,
                        &ListenReceiveData->Address.Address[0].AddressType,
-                       sizeof(*RemoteAddress));
-        if( SocketAddressLength )
-            *SocketAddressLength = sizeof(*RemoteAddress);
+                       min(RemoteLength, *SocketAddressLength));
+        *SocketAddressLength = RemoteLength;
     }
 
     NtClose( SockEvent );
@@ -3410,6 +3429,9 @@ WSPGetSockOpt(IN SOCKET Handle,
             goto SendToHelper;
 
         default:
+            /* Other families have levels of their own */
+            if (Socket->SharedData->AddressFamily != AF_INET)
+                goto SendToHelper;
             if (lpErrno) *lpErrno = WSAEINVAL;
             return SOCKET_ERROR;
     }
@@ -3872,6 +3894,22 @@ WSPAddressToString(IN LPSOCKADDR lpsaAddress,
                 *p = 0;
             }
             break;
+        case AF_BTH:
+        {
+            const SOCKADDR_BTH *Gadget = (const SOCKADDR_BTH *)lpsaAddress;
+            ULONGLONG a;
+            if (dwAddressLength < sizeof(SOCKADDR_BTH))
+            {
+                if (lpErrno) *lpErrno = WSAEINVAL;
+                return SOCKET_ERROR;
+            }
+            a = Gadget->btAddr;
+            _swprintf(buffer, L"(%02X:%02X:%02X:%02X:%02X:%02X)", (BYTE)(a >> 40), (BYTE)(a >> 32),
+                      (BYTE)(a >> 24), (BYTE)(a >> 16), (BYTE)(a >> 8), (BYTE)a);
+            if (Gadget->port)
+                _swprintf(buffer + wcslen(buffer), L":%lu", Gadget->port);
+            break;
+        }
         default:
             if (lpErrno) *lpErrno = WSAEINVAL;
             return SOCKET_ERROR;
@@ -3910,6 +3948,40 @@ WSPStringToAddress(IN LPWSTR AddressString,
     {
         if (lpErrno) *lpErrno = WSAEINVAL;
         return SOCKET_ERROR;
+    }
+
+    if (AddressFamily == AF_BTH)
+    {
+        /* (XX:XX:XX:XX:XX:XX):port, the brackets and the port may be missing */
+        SOCKADDR_BTH *Gadget = (SOCKADDR_BTH *)lpAddress;
+        unsigned int b[6];
+        ULONG Port = 0;
+        LPWSTR p = AddressString;
+        ULONGLONG a = 0;
+        int i, n = 0;
+
+        if (*lpAddressLength < (INT)sizeof(SOCKADDR_BTH))
+        {
+            *lpAddressLength = sizeof(SOCKADDR_BTH);
+            if (lpErrno) *lpErrno = WSAEFAULT;
+            return SOCKET_ERROR;
+        }
+        if (*p == L'(') p++;
+        if (swscanf(p, L"%2x:%2x:%2x:%2x:%2x:%2x%n", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &n) != 6 || !n ||
+            (p != AddressString && p[n++] != L')') ||
+            (p[n] && (p[n] != L':' || swscanf(p + n + 1, L"%lu", &Port) != 1)))
+        {
+            if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+        for (i = 0; i < 6; i++) a = a << 8 | b[i];
+        RtlZeroMemory(Gadget, sizeof(*Gadget));
+        Gadget->addressFamily = AF_BTH;
+        Gadget->btAddr = a;
+        Gadget->port = Port;
+        *lpAddressLength = sizeof(*Gadget);
+        if (lpErrno) *lpErrno = NO_ERROR;
+        return 0;
     }
 
     sockaddr = (SOCKADDR_IN *)lpAddress;

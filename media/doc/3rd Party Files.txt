@@ -114,6 +114,12 @@ Used Version: ??? (Imported on 2017.06.18-19: 4008c7e (r75096), 42e5eee (r75105)
 License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
 URL: http://www.citi.umich.edu/projects/nfsv4/windows/readme.html
 
+Title: SBC library (sound for Bluetooth headphones)
+Path: sdk/lib/3rdparty/sbc
+Used Version: 2.1
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://www.bluez.org
+
 Title: Microsoft fastfat File System Driver
 Path: drivers/filesystems/fastfat
 Used Version: git commit 16022c5

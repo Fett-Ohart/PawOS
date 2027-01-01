@@ -27,7 +27,7 @@ bthci.dll
 %ReactOS%=ReactOS
 
 [ReactOS]
-%BTUSB.DeviceDesc%=FreeBT.Dev, USB\Class_E0&SubClass_01&Prot_01 ; Bluetooth class devices
+%BTUSB.DeviceDesc%=FreeBT.Dev, USB\Class_E0&SubClass_01 ; only when nothing knows the adapter better: drivers/graft/btusb does
 
 [FreeBT.Dev]
 CopyFiles=FreeBT.Files

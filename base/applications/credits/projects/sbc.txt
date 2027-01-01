@@ -1,0 +1,8 @@
+Name: SBC library
+By: Marcel Holtmann and the BlueZ project
+For: Packs the sound for Bluetooth headphones.
+Web: https://www.bluez.org
+License: GNU Lesser General Public License, version 2.1
+Text: LGPL-2.1.txt
+
+Copyright (C) 2004-2010  Marcel Holtmann <marcel@holtmann.org>

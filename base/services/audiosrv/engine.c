@@ -34,6 +34,8 @@ WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE Token);
 #define PERIOD_FRAMES       (ENGINE_RATE / 100)
 #define PLAY_BUFFERS_MIN    4
 #define PLAY_BUFFERS_MAX    12
+#define DELAY_PERIODS_MAX   50      /* How much later a device that took over may play, in periods */
+#define IN_BUFFERS          max(PLAY_BUFFERS_MAX, DELAY_PERIODS_MAX)
 #define RECORD_BUFFERS      8
 #define MAX_CONNECTIONS     256
 #define MAX_SESSIONS        256
@@ -89,7 +91,7 @@ typedef struct _STREAM
     ULONG Generation;           /* DevicesGeneration when Device was looked up, or 0 */
     LONG64 Position;            /* Our own counter: Read, or Write when recording */
     LONG64 Played;
-    ULONG InBuffer[PLAY_BUFFERS_MAX];
+    ULONG InBuffer[IN_BUFFERS];
 } STREAM, *PSTREAM;
 
 typedef struct _PLAY_BUFFER
@@ -125,6 +127,15 @@ static volatile BOOL DevicesChanged, UsbPlays;
 static volatile ULONG ChangeTime;
 static HANDLE SaveEvent;
 static const GUID ZeroId;
+
+/* A device without a card that plays instead (Bluetooth headphones): it listens in, and the card stays closed */
+static PSTREAM TakenOver;
+static ULONG DelayPeriods;
+static WCHAR OtherDevice[AE_NAME_LENGTH];
+
+/* The same for recording: this stream brings the sound of a microphone (Bluetooth headsets) */
+static PSTREAM Headset;
+static WCHAR OtherMicrophone[AE_NAME_LENGTH];
 
 /* WINMM **********************************************************************/
 
@@ -482,7 +493,7 @@ AnyRunning(BOOL Recording, BOOL Loopback)
     {
         PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
-        if (Stream->Running && Stream->Recording == Recording && Stream->Loopback == Loopback)
+        if (Stream != TakenOver && Stream != Headset && Stream->Running && Stream->Recording == Recording && Stream->Loopback == Loopback)
             return TRUE;
     }
     return FALSE;
@@ -495,7 +506,7 @@ PublishPlayed(PSTREAM Stream)
     LONG64 Played = Stream->Position;
     ULONG i;
 
-    for (i = 0; i < PLAY_BUFFERS_MAX; i++)
+    for (i = 0; i < IN_BUFFERS; i++)
         Played -= Stream->InBuffer[i];
     if (Played > Stream->Played)
         Stream->Played = Played;
@@ -677,7 +688,7 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
     {
         PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
-        if (Stream->Recording)
+        if (Stream->Recording || Stream == Headset)
             continue;
 
         Stream->InBuffer[BufferIndex] = 0;
@@ -703,7 +714,7 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         SetEvent(JackEvent);
     }
     if (Around || SurroundBusy())
-        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && !SpeakersPlay);
+        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && (TakenOver || !SpeakersPlay));
 
     for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
     {
@@ -924,11 +935,69 @@ OpenRecording(VOID)
     return TRUE;
 }
 
+/* What a microphone heard goes to every program that records */
+static VOID
+SpreadRecording(float *Data, ULONG Count)
+{
+    PLIST_ENTRY Entry;
+
+    DevicesHear(Data, Count);
+    LowerPeak(DevicePeak[AE_FLOW_CAPTURE]);
+    RaisePeak(DevicePeak[AE_FLOW_CAPTURE], Data, Count);
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Count && Stream->Recording && !Stream->Loopback && Stream->Running &&
+            StreamDevice(Stream) == Microphone)
+        {
+            memcpy(Stream->Session->Info.Peak, DevicePeak[AE_FLOW_CAPTURE], sizeof(DevicePeak[0]));
+            FeedStream(Stream, Data, Count);
+        }
+    }
+}
+
+/* Takes what the other microphone has brought, and tells it whether anybody listens */
+static VOID
+ContinueMicrophone(BOOL Wanted)
+{
+    static float Data[PERIOD_FRAMES * AE_CHANNELS];
+    PAE_RING Ring = Headset->Ring;
+    LONG64 Write = Ring->Write;
+    ULONG Count, Index, i;
+
+    if (Ring->Wanted != Wanted)
+    {
+        Ring->Wanted = Wanted;
+        if (Headset->Event)
+            SetEvent(Headset->Event);
+    }
+
+    MemoryBarrier();
+    if (Write < Headset->Position || Write - Headset->Position > Headset->Frames)
+        Headset->Position = Write; /* can't be true */
+    while (Write > Headset->Position)
+    {
+        Count = (ULONG)min(Write - Headset->Position, PERIOD_FRAMES);
+        Index = (ULONG)((ULONG64)Headset->Position % Headset->Frames);
+        for (i = 0; i < Count * AE_CHANNELS; i++)
+        {
+            float Sample = Ring->Data[(Index * AE_CHANNELS + i) % (Headset->Frames * AE_CHANNELS)];
+
+            Data[i] = Sample >= -1.0f && Sample <= 1.0f ? Sample : 0.0f; /* a NaN is left out as well */
+        }
+        Headset->Position += Count;
+        if (Wanted)
+            SpreadRecording(Data, Count);
+    }
+    Ring->Read = Headset->Position;
+}
+
 static VOID
 ContinueRecording(VOID)
 {
     static float Data[PERIOD_FRAMES * AE_CHANNELS];
-    PLIST_ENTRY Entry;
     ULONG Count, i, n;
 
     for (n = 0; n < RECORD_BUFFERS; n++)
@@ -941,21 +1010,7 @@ ContinueRecording(VOID)
         Count = min(Header->dwBytesRecorded, sizeof(RecordBuffers[0].Data)) / (AE_CHANNELS * sizeof(SHORT));
         for (i = 0; i < Count * AE_CHANNELS; i++)
             Data[i] = RecordBuffers[NextRecordBuffer].Data[i] / 32768.0f;
-        DevicesHear(Data, Count);
-        LowerPeak(DevicePeak[AE_FLOW_CAPTURE]);
-        RaisePeak(DevicePeak[AE_FLOW_CAPTURE], Data, Count);
-
-        for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
-        {
-            PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
-
-            if (Count && Stream->Recording && !Stream->Loopback && Stream->Running &&
-                StreamDevice(Stream) == Microphone)
-            {
-                memcpy(Stream->Session->Info.Peak, DevicePeak[AE_FLOW_CAPTURE], sizeof(DevicePeak[0]));
-                FeedStream(Stream, Data, Count);
-            }
-        }
+        SpreadRecording(Data, Count);
 
         Header->dwFlags &= ~WHDR_DONE;
         Header->dwBytesRecorded = 0;
@@ -976,6 +1031,7 @@ EngineThread(PVOID Parameter)
     LONG64 ClockStart = 0, ClockPeriods = 0;
     LARGE_INTEGER Counter;
     BOOL Playing, Recording, Listening, Monitored, ClockRuns = FALSE;
+    ULONG Slot = 0;
 
     UNREFERENCED_PARAMETER(Parameter);
 
@@ -1011,7 +1067,12 @@ EngineThread(PVOID Parameter)
         if (Recording)
             LastRecord = Now;
 
-        if (Playing && !hWaveOut && Now - LastPlayTry >= RETRY_MS)
+        if (TakenOver)
+        {
+            if (hWaveOut)
+                ClosePlayback();
+        }
+        else if (Playing && !hWaveOut && Now - LastPlayTry >= RETRY_MS)
         {
             LastPlayTry = Now;
             OpenPlayback();
@@ -1021,7 +1082,13 @@ EngineThread(PVOID Parameter)
             ClosePlayback();
         }
 
-        if (Recording && !hWaveIn && Now - LastRecordTry >= RETRY_MS)
+        if (Headset)
+        {
+            if (hWaveIn)
+                CloseRecording();
+            ContinueMicrophone(Recording);
+        }
+        else if (Recording && !hWaveIn && Now - LastRecordTry >= RETRY_MS)
         {
             LastRecordTry = Now;
             OpenRecording();
@@ -1053,14 +1120,25 @@ EngineThread(PVOID Parameter)
             if (Counter.QuadPart - ClockPeriods > 50)
                 ClockPeriods = Counter.QuadPart - 1;
             for (; ClockPeriods < Counter.QuadPart; ClockPeriods++)
-                MixPeriod(0, FALSE);
+            {
+                /* What is on its way to the other device counts as not played yet, so pictures and sound stay together */
+                if (TakenOver && DelayPeriods)
+                {
+                    Slot = (Slot + 1) % DelayPeriods;
+                    MixPeriod(Slot, TRUE);
+                }
+                else
+                {
+                    MixPeriod(0, FALSE);
+                }
+            }
         }
         else
         {
             ClockRuns = FALSE;
         }
 
-        if (ClockRuns)
+        if (ClockRuns || (Headset && Recording))
             Wait = 5;
         else if (hWaveOut || hWaveIn || DevicesChanged)
             Wait = 100;
@@ -1209,6 +1287,17 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
 
+    if (Request->Session.Flow == AE_FLOW_RENDER && TakenOver)
+    {
+        Result = MMSYSERR_NOERROR;
+        lstrcpynW(Reply->Session.Name, OtherDevice, AE_NAME_LENGTH);
+    }
+    if (Request->Session.Flow == AE_FLOW_CAPTURE && Headset)
+    {
+        Result = MMSYSERR_NOERROR;
+        lstrcpynW(Reply->Session.Name, OtherMicrophone, AE_NAME_LENGTH);
+    }
+
     LeaveCriticalSection(&EngineLock);
 
     Reply->Status = Result == MMSYSERR_NOERROR ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
@@ -1295,10 +1384,107 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     return Stream;
 }
 
+/* Called with the engine lock held */
+static VOID
+ChangeDevice(PSTREAM Stream, ULONG Delay)
+{
+    PLIST_ENTRY Entry;
+
+    TakenOver = Stream;
+    DelayPeriods = Delay;
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Other = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        memset(Other->InBuffer, 0, sizeof(Other->InBuffer));
+    }
+    SetEvent(EngineEvent);
+}
+
+/* Whether the program at the other end belongs to the system */
+static BOOL
+IsSystem(HANDLE Pipe)
+{
+    SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_NT_AUTHORITY };
+    BOOL System = FALSE;
+    PSID Sid;
+
+    if (AllocateAndInitializeSid(&Authority, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &Sid))
+    {
+        if (ImpersonateNamedPipeClient(Pipe))
+        {
+            if (!CheckTokenMembership(NULL, Sid, &System))
+                System = FALSE;
+            RevertToSelf();
+        }
+        FreeSid(Sid);
+    }
+    return System;
+}
+
+static HRESULT
+BringMicrophone(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Pipe)
+{
+    HRESULT Result = S_OK;
+
+    if (Stream->Recording || Stream->Channels != AE_CHANNELS)
+        return E_INVALIDARG;
+    if (!IsSystem(Pipe))
+        return E_ACCESSDENIED;
+
+    EnterCriticalSection(&EngineLock);
+    if (Headset && Headset != Stream)
+    {
+        Result = HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
+    else
+    {
+        lstrcpynW(OtherMicrophone, Request->Session.Name, AE_NAME_LENGTH);
+        Headset = Stream;
+        SetEvent(EngineEvent);
+    }
+    LeaveCriticalSection(&EngineLock);
+    return Result;
+}
+
+static HRESULT
+TakeOver(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Pipe)
+{
+    HRESULT Result = S_OK;
+
+    if (!Stream->Loopback)
+        return E_INVALIDARG;
+
+    /* Who gets this hears everything and can silence the PC */
+    if (!IsSystem(Pipe))
+        return E_ACCESSDENIED;
+
+    EnterCriticalSection(&EngineLock);
+    if (TakenOver && TakenOver != Stream)
+    {
+        Result = HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
+    else
+    {
+        lstrcpynW(OtherDevice, Request->Session.Name, AE_NAME_LENGTH);
+        ChangeDevice(Stream, min(Request->Index * ENGINE_RATE / 1000 / PERIOD_FRAMES, DELAY_PERIODS_MAX));
+    }
+    LeaveCriticalSection(&EngineLock);
+    return Result;
+}
+
 static VOID
 CloseStream(PSTREAM Stream)
 {
     EnterCriticalSection(&EngineLock);
+    if (TakenOver == Stream)
+        ChangeDevice(NULL, 0);
+    if (Headset == Stream)
+    {
+        Headset = NULL;
+        DevicesForget();
+        SetEvent(EngineEvent);
+    }
     RemoveEntryList(&Stream->Entry);
     Stream->Session->Streams--;
     LeaveCriticalSection(&EngineLock);
@@ -1407,7 +1593,7 @@ static VOID
 DoPeak(const AE_REQUEST *Request, PAE_REPLY Reply)
 {
     EnterCriticalSection(&EngineLock);
-    if (Request->Session.Flow == AE_FLOW_CAPTURE ? hWaveIn != NULL : AnyRunning(FALSE, FALSE))
+    if (Request->Session.Flow == AE_FLOW_CAPTURE ? hWaveIn || (Headset && Headset->Ring->Wanted) : AnyRunning(FALSE, FALSE))
         memcpy(Reply->Session.Peak, DevicePeak[Request->Session.Flow], sizeof(Reply->Session.Peak));
     LeaveCriticalSection(&EngineLock);
     Reply->Status = S_OK;
@@ -1762,6 +1948,22 @@ ConnectionThread(PVOID Parameter)
 
                 case AeGetPeak:
                     DoPeak(&Request, &Reply);
+                    break;
+
+                case AeTakeOver:
+                    if (Stream)
+                    {
+                        Request.Session.Name[AE_NAME_LENGTH - 1] = 0;
+                        Reply.Status = TakeOver(Stream, &Request, Pipe);
+                    }
+                    break;
+
+                case AeBringMicrophone:
+                    if (Stream)
+                    {
+                        Request.Session.Name[AE_NAME_LENGTH - 1] = 0;
+                        Reply.Status = BringMicrophone(Stream, &Request, Pipe);
+                    }
                     break;
 
                 case AeSetSurround:

@@ -2,6 +2,7 @@
 
 #if (NTDDI_VERSION >= NTDDI_WINXPSP2)
 
+#include <bthsdpdef.h>
 #include <bthdef.h>
 
 #include <pshpack1.h>

@@ -1,0 +1,7 @@
+# Linux's drivers for Bluetooth adapters: every brand is in the first one, the others know how to wake up one brand each
+drivers/bluetooth/btusb_main.c
+drivers/bluetooth/btusb_qcom.c
+drivers/bluetooth/btintel.c
+drivers/bluetooth/btrtl.c
+drivers/bluetooth/btbcm.c
+drivers/bluetooth/btmtk.c
