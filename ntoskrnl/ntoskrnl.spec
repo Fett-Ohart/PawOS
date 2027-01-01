@@ -1316,6 +1316,7 @@
 @ stdcall RtlIsGenericTableEmptyAvl(ptr)
 @ stdcall RtlIsNameLegalDOS8Dot3(ptr ptr ptr)
 @ stdcall RtlIsRangeAvailable(ptr long long long long long long ptr ptr ptr)
+@ stdcall RtlIsServicePackVersionInstalled(long)
 @ stdcall RtlIsValidOemCharacter(ptr)
 @ stdcall -arch=win32 RtlLargeIntegerAdd(long long long long)
 @ stdcall -arch=win32 RtlLargeIntegerArithmeticShift(long long long)
@@ -1841,6 +1842,11 @@
 @ stdcall -version=0x600+ PoClearPowerRequest(ptr long)
 @ stdcall -version=0x600+ PoCreatePowerRequest(ptr ptr ptr)
 @ stdcall -version=0x600+ PoDeletePowerRequest(ptr)
+@ stdcall -version=0x602+ PoCreateThermalRequest(ptr ptr ptr ptr long)
+@ stdcall -version=0x602+ PoDeleteThermalRequest(ptr)
+@ stdcall -version=0x602+ PoGetThermalRequestSupport(ptr long)
+@ stdcall -version=0x602+ PoSetThermalActiveCooling(ptr long)
+@ stdcall -version=0x602+ PoSetThermalPassiveCooling(ptr long)
 @ stdcall -version=0x600+ PoEndDeviceBusy(ptr)
 @ stdcall -version=0x600+ PoSetDeviceBusyEx(ptr)
 @ stdcall -version=0x600+ PoSetPowerRequest(ptr long)
@@ -1876,6 +1882,9 @@
 @ cdecl -version=0x600+ wcsncat_s(ptr long ptr long) drv_wcsncat_s
 @ varargs -version=0x600+ sprintf_s(ptr long) drv_sprintf_s
 @ varargs -version=0x600+ sscanf_s(str str)
+@ varargs -version=0x600+ swscanf_s(wstr wstr)
+@ cdecl -version=0x600+ _itoa_s(long ptr long long) drv_itoa_s
+@ cdecl -version=0x600+ strtok_s(str str ptr) drv_strtok_s
 @ varargs -version=0x600+ swprintf_s(ptr long) drv_swprintf_s
 @ varargs -version=0x600+ _snprintf_s(ptr long) drv_snprintf_s
 @ varargs -version=0x600+ _snwprintf_s(ptr long) drv_snwprintf_s
