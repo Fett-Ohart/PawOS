@@ -161,6 +161,10 @@ PersonWrite(PCWSTR user, PCWSTR password)
     LONG status;
     int i;
 
+    /* The name first: when saving fails, nothing has changed */
+    status = WriteText(ROOT, L"User", user);
+    if (status != ERROR_SUCCESS)
+        return status;
     if (SystemFunction007(&text, hash) < 0)
         return ERROR_GEN_FAILURE;
     for (i = 0; i < 16; i++)
@@ -177,7 +181,7 @@ PersonWrite(PCWSTR user, PCWSTR password)
     SecureZeroMemory(hex, sizeof(hex));
     if (status < 0)
         return LsaNtStatusToWinError(status);
-    return WriteText(ROOT, L"User", user);
+    return ERROR_SUCCESS;
 }
 
 LONG
