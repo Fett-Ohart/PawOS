@@ -47,12 +47,13 @@ typedef struct _BESIDE_INFO
     ULONG OtherUsb;         /* All drives on USB besides our own, also the ones that don't fit */
 } BESIDE_INFO, *PBESIDE_INFO;
 
-/* Read the start of a file on a partition, for which there may be no drive letter */
+/* Is there such a file on a partition, for which there may be no drive letter? And read its start, if Buffer isn't NULL.
+ * Don't read only to find out: on FAT that changes the day the file was last opened, and it's the other system's file. */
 static BOOL
 ReadPartitionFile(
     _In_ PPARTENTRY PartEntry,
     _In_ PCWSTR FileName,
-    _Out_writes_z_(Size) PSTR Buffer,
+    _Out_writes_opt_z_(Size) PSTR Buffer,
     _In_ ULONG Size)
 {
     WCHAR Path[MAX_PATH + 64];
@@ -66,11 +67,16 @@ ReadPartitionFile(
     StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s%s", PartEntry->DeviceName, FileName);
     RtlInitUnicodeString(&Name, Path);
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&hFile, FILE_GENERIC_READ, &ObjectAttributes, &IoStatusBlock,
+    Status = NtOpenFile(&hFile, Buffer ? FILE_GENERIC_READ : FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
     if (!NT_SUCCESS(Status))
         return FALSE;
+    if (!Buffer)
+    {
+        NtClose(hFile);
+        return TRUE;
+    }
 
     Offset.QuadPart = 0;
     IoStatusBlock.Information = 0;
@@ -151,15 +157,14 @@ LookForSystem(
     _In_ PPARTENTRY PartEntry)
 {
     WCHAR Name[48];
-    CHAR Text[8];
 
     /* A Linux partition may have no Volume here, but can be read all the same */
     if (PartEntry->New || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
         return;
 
-    if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
+    if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", NULL, 0))
         AddSystem(Info, PartEntry->DiskEntry, L"the other PawOS");
-    else if (ReadPartitionFile(PartEntry, L"\\Windows\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
+    else if (ReadPartitionFile(PartEntry, L"\\Windows\\system32\\ntoskrnl.exe", NULL, 0))
         AddSystem(Info, PartEntry->DiskEntry, L"Windows");
     else if (GetLinuxName(PartEntry, Name, ARRAYSIZE(Name)))
         AddSystem(Info, PartEntry->DiskEntry, Name);
@@ -190,7 +195,6 @@ LookForLoaders(
         L"steamcl.efi", L"shimx64.efi", L"grubx64.efi", L"systemd-bootx64.efi"
     };
     WCHAR Path[MAX_PATH];
-    CHAR Text[8];
     ULONG i, j;
 
     if (PartEntry->New || !IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
@@ -208,7 +212,7 @@ LookForLoaders(
         for (j = 0; j < ARRAYSIZE(Loaders); ++j)
         {
             StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\EFI\\%s\\%s", Known[i].Folder, Loaders[j]);
-            if (ReadPartitionFile(PartEntry, Path, Text, sizeof(Text)))
+            if (ReadPartitionFile(PartEntry, Path, NULL, 0))
             {
                 AddSystem(Info, PartEntry->DiskEntry, Known[i].Name);
                 break;
