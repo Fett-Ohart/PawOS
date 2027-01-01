@@ -70,6 +70,16 @@ real loading progress. Everything else falls back to the 16 color screen.
   1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
 - A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
 
+**Before it**, the loader (`boot/freeldr`) shows a small paw on black that fills up while it loads, at the screen's own size on UEFI
+computers, and a thin line on BIOS ones. Then it fades to black, and the animation builds its big paw around the same spot.
+
+- No text, except "Press a key for more choices" as long as a key helps. Any key shows the list, F8 the startup options, Enter starts at once.
+- Errors and questions always show their text. For everything else: the boot option `/SOS` lists each file, and `Quiet=No` in the
+  `[Display]` section of `freeldr.ini` brings back the menu and the text from the start.
+- `boot/make_start.py` makes the paw's outline and the small font, `boot/freeldr/freeldr/arch/uefi/uefipaint.c` draws them. The
+  question "What should this PC start?" (`uefistart.c`) uses the same.
+- If the screen's own mode can't be used, the loader goes back to a low one, and the question to the firmware's plain text.
+
 **Its sound** is `boot/bootsound.wav`, made in code except for one bark (Freesound 630648, public domain, CC0).
 `python3 boot/make_bootsound.py` packs it into `ntoskrnl/inbv/resources/bootsnd.bin`, and `ntoskrnl/inbv/bootsnd.c` plays it
 before there are any drivers. It knows Intel HD Audio, which most PCs have, and Intel's AC'97. On other sound chips, and on USB sound,

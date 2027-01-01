@@ -26,15 +26,33 @@ add_custom_command(
             native-bin2c
             ${REACTOS_SOURCE_DIR}/media/fonts/lucon.ttf)
 
+# PawOS: the font of the question what to start
+set(UEFILDR_START_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/uefi_start_font.c)
+set(UEFILDR_START_FONT_H ${CMAKE_CURRENT_BINARY_DIR}/uefi_start_font.h)
+
+add_custom_command(
+    OUTPUT ${UEFILDR_START_FONT_C} ${UEFILDR_START_FONT_H}
+    COMMAND native-bin2c
+            ${REACTOS_SOURCE_DIR}/media/pawos/boot/start.ttf
+            ${UEFILDR_START_FONT_C}
+            ${UEFILDR_START_FONT_H}
+            BIN
+            uefi_start_font_data
+    DEPENDS
+            native-bin2c
+            ${REACTOS_SOURCE_DIR}/media/pawos/boot/start.ttf)
+
 list(APPEND UEFILDR_ARC_SOURCE
     ${FREELDR_ARC_SOURCE}
     ${UEFILDR_FONT_C}
+    ${UEFILDR_START_FONT_C}
     arch/uefi/ftglue.c
     arch/uefi/stubs.c
     arch/uefi/ueficon.c
     arch/uefi/uefidisk.c
     arch/uefi/uefihw.c
     arch/uefi/uefimem.c
+    arch/uefi/uefipaint.c
     arch/uefi/uefireboot.c
     arch/uefi/uefisetup.c
     arch/uefi/uefistart.c

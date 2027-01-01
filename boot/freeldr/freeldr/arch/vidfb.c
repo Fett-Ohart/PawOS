@@ -25,7 +25,7 @@ DBG_DEFAULT_CHANNEL(UI);
 
 #define FBCONS_FONT_MIN_PIXELS         16
 #define FBCONS_FONT_MAX_PIXELS         32
-#define FBCONS_FONT_TARGET_ROWS        38
+#define FBCONS_FONT_TARGET_ROWS        48
 #define FBCONS_FONT_MIN_COLUMNS        80
 #define FBCONS_FONT_MIN_ROWS           25
 #define FBCONS_FONT_X_PADDING          0
@@ -750,6 +750,36 @@ VidFbFillRect(
     }
 
     FbConsMarkDirtyRect(X, Y + TOP_BOTTOM_LINES, Width, Height);
+}
+
+/* PawOS: a row of pixels, 0xRRGGBB. What is outside of the screen is left out. */
+VOID
+VidFbDrawPixels(
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width,
+    _In_ const ULONG* Colors)
+{
+    PUINT32 Pixel;
+    ULONG i;
+
+    if ((X >= framebufInfo.ScreenWidth) || (Y >= framebufInfo.ScreenHeight))
+        return;
+
+    Width = min(Width, framebufInfo.ScreenWidth - X);
+    Pixel = (PUINT32)((PUCHAR)framebufInfo.BaseAddress + Y * framebufInfo.Delta) + X;
+    for (i = 0; i < Width; ++i)
+        Pixel[i] = VidFbComposePixel((UCHAR)(Colors[i] >> 16), (UCHAR)(Colors[i] >> 8), (UCHAR)Colors[i]);
+
+    FbConsMarkDirtyRect(X, Y, Width, 1);
+}
+
+VOID
+VidFbFillBlack(
+    _In_ ULONG Y,
+    _In_ ULONG Height)
+{
+    VidFbFillRect(0, Y, framebufInfo.ScreenWidth, Height, VidFbComposePixel(0, 0, 0));
 }
 
 static
@@ -1574,6 +1604,16 @@ FbConsAttrToSingleColor(
     _In_ UCHAR Attr)
 {
     UCHAR Intensity = ((Attr & 0x08) == 0) ? 127 : 255;
+
+    /* PawOS: the common ones are in our colors */
+    switch (Attr & 0x0F)
+    {
+        case 1:  return VidFbComposePixel(0x2E, 0x26, 0x52); /* Blue: message boxes */
+        case 3:  return VidFbComposePixel(0x1F, 0xA3, 0xB4); /* Cyan */
+        case 7:  return VidFbComposePixel(0xB9, 0xAE, 0xE6); /* Gray: normal text */
+        case 8:  return VidFbComposePixel(0x6E, 0x62, 0x9C); /* Dark gray */
+        case 11: return VidFbComposePixel(0x8D, 0xF9, 0xE8); /* Light cyan */
+    }
 
     return VidFbComposePixel((Attr & 0x04) ? Intensity : 0,
                              (Attr & 0x02) ? Intensity : 0,

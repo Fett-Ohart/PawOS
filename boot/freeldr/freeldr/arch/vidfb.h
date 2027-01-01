@@ -76,6 +76,18 @@ VidFbClearScreenColor(
     _In_ BOOLEAN FullScreen);
 
 VOID
+VidFbDrawPixels(
+    _In_ ULONG X,
+    _In_ ULONG Y,
+    _In_ ULONG Width,
+    _In_ const ULONG* Colors);
+
+VOID
+VidFbFillBlack(
+    _In_ ULONG Y,
+    _In_ ULONG Height);
+
+VOID
 VidFbOutputChar(
     _In_ UCHAR Char,
     _In_ ULONG X,
