@@ -17,6 +17,11 @@ typedef struct _UACPINT_I2C_SEARCH
     uacpi_namespace_node   *Node;
     uacpi_namespace_node   *Controller;
     PPAWACPI_I2C_CONNECTION Connection;
+    uacpi_namespace_node   *Gpio;
+    USHORT                  Pin;
+    BOOLEAN                 PinLow;
+    ULONGLONG               Registers;
+    ULONG                   RegistersLength;
 } UACPINT_I2C_SEARCH, *PUACPINT_I2C_SEARCH;
 
 static
@@ -27,8 +32,20 @@ UacpiNtI2cResource(
 {
     PUACPINT_I2C_SEARCH Search = User;
     uacpi_resource_i2c_connection *I2c = &Resource->i2c_connection;
+    uacpi_resource_gpio_connection *Gpio = &Resource->gpio_connection;
 
-    if (Resource->type != UACPI_RESOURCE_TYPE_SERIAL_I2C_CONNECTION ||
+    /* The line it calls with */
+    if (Resource->type == UACPI_RESOURCE_TYPE_GPIO_CONNECTION && Gpio->type == UACPI_GPIO_CONNECTION_INTERRUPT &&
+        !Search->Gpio && Gpio->pin_table_length && Gpio->source.string && Gpio->source.length &&
+        Gpio->intr.polarity != UACPI_POLARITY_ACTIVE_BOTH)
+    {
+        uacpi_namespace_node_resolve_from_aml_namepath(Search->Node, Gpio->source.string, &Search->Gpio);
+        Search->Pin = Gpio->pin_table[0];
+        Search->PinLow = Gpio->intr.polarity == UACPI_POLARITY_ACTIVE_LOW;
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+
+    if (Search->Controller || Resource->type != UACPI_RESOURCE_TYPE_SERIAL_I2C_CONNECTION ||
         !I2c->common.source.string || !I2c->common.source.length)
     {
         return UACPI_ITERATION_DECISION_CONTINUE;
@@ -38,7 +55,53 @@ UacpiNtI2cResource(
     Search->Connection->Address = I2c->slave_address;
     Search->Connection->Speed = I2c->connection_speed;
     Search->Connection->TenBit = I2c->addressing_mode != 0;
-    return Search->Controller ? UACPI_ITERATION_DECISION_BREAK : UACPI_ITERATION_DECISION_CONTINUE;
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+static
+uacpi_iteration_decision
+UacpiNtGpioResource(
+    _In_ void *User,
+    _In_ uacpi_resource *Resource)
+{
+    PUACPINT_I2C_SEARCH Search = User;
+
+    if (Resource->type == UACPI_RESOURCE_TYPE_FIXED_MEMORY32)
+    {
+        Search->Registers = Resource->fixed_memory32.address;
+        Search->RegistersLength = Resource->fixed_memory32.length;
+    }
+    else if (Resource->type == UACPI_RESOURCE_TYPE_MEMORY32)
+    {
+        Search->Registers = Resource->memory32.minimum;
+        Search->RegistersLength = Resource->memory32.length;
+    }
+    else
+    {
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+
+    return UACPI_ITERATION_DECISION_BREAK;
+}
+
+/* AMD's pins have a register each, with the level in bit 16. Reading it changes nothing */
+static
+VOID
+UacpiNtI2cLine(
+    _Inout_ PUACPINT_I2C_SEARCH Search)
+{
+    static const uacpi_char *const Amd[] = { "AMDI0030", "AMDI0031", "AMD0030", NULL };
+
+    if (!Search->Gpio || !uacpi_device_matches_pnp_id(Search->Gpio, Amd))
+        return;
+
+    uacpi_for_each_device_resource(Search->Gpio, "_CRS", UacpiNtGpioResource, Search);
+    if (!Search->Registers || (Search->Pin + 1u) * sizeof(ULONG) > Search->RegistersLength)
+        return;
+
+    Search->Connection->LineRegister = Search->Registers + Search->Pin * sizeof(ULONG);
+    Search->Connection->LineMask = 1 << 16;
+    Search->Connection->LineLow = Search->PinLow;
 }
 
 /* _DSM 3CDFF6F7-4267-4555-AD05-B30A3D8938DE, revision 1, function 1 */
@@ -151,6 +214,7 @@ UacpiNtQueryI2cConnection(
         return STATUS_DEVICE_NOT_READY;
 
     UacpiNtI2cHidDescriptor(Node, Connection);
+    UacpiNtI2cLine(&Search);
     *Information = sizeof(*Connection);
     return STATUS_SUCCESS;
 }

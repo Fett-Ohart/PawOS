@@ -19,6 +19,11 @@ static const UCHAR Desc[] = {
  0x09,0x54,0x25,0x7F,0x95,1,0x75,8,0x81,2,0x05,9,0x09,1,0x25,1,0x75,1,0x95,1,0x81,2,0x95,7,0x81,3,0xC0,
  0x05,0x0D,0x09,0x0E,0xA1,1,0x85,3,0x09,0x22,0xA1,2,0x09,0x52,0x15,0,0x25,0x0A,0x75,8,0x95,1,0xB1,2,0xC0,0xC0 };
 
+/* One finger a report, as Elan's touchpads send them */
+static const UCHAR Single[] = { 0x05,0x0D,0x09,5,0xA1,1,0x85,4,FINGER,
+ 0x05,0x0D,0x55,0x0C,0x66,1,0x10,0x47,0xFF,0xFF,0,0,0x27,0xFF,0xFF,0,0,0x75,0x10,0x95,1,0x09,0x56,0x81,2,
+ 0x09,0x54,0x25,0x7F,0x95,1,0x75,8,0x81,2,0x05,9,0x09,1,0x25,1,0x75,1,0x95,1,0x81,2,0x95,7,0x81,3,0xC0 };
+
 static PAD_STATE Pad;
 static int Clicks[3], Ups[3], X, Y, Wheel, Last, Bad;
 static ULONGLONG Now = 1000;
@@ -47,6 +52,19 @@ static void Frame(int button, int n, const F *f)
     }
     Now += 8;
 }
+/* Lost: one report in so many never arrives. Zero: the same, but it comes without its number of fingers */
+static int Lost, Zero;
+static void Send(int button, int n, const F *f)
+{
+    for (int at = 0; at < n; at++) {
+        const F *g = &f[at]; int scan = Now * 10;
+        UCHAR r[10] = { 4, (!g->palm) | (!g->up) << 1 | g->id << 4, g->x, g->x >> 8, g->y, g->y >> 8, scan, scan >> 8, at ? 0 : n, button };
+        if (Lost && rand() % Lost == 0) continue;
+        if (Zero && rand() % Zero == 0) r[8] = 0;
+        PadReport(&Pad, r, sizeof(r), Now);
+    }
+    Now += 8;
+}
 static void Wait(int ms) { while (ms > 0) { PadTick(&Pad, Now); Now += 8; ms -= 8; } }
 static void Reset(void) { Wait(500); memset(Clicks, 0, sizeof(Clicks)); memset(Ups, 0, sizeof(Ups)); X = Y = Wheel = 0; }
 static void Touch(int n, int x, int y, int dx, int dy, int frames, int button)
@@ -55,6 +73,14 @@ static void Touch(int n, int x, int y, int dx, int dy, int frames, int button)
     for (int i = 0; i <= frames; i++) {
         for (int k = 0; k < n; k++) f[k] = (F){ k + 1, x + k * 300 + dx * i, y + dy * i, i == frames, 0 };
         Frame(button && i > 2 && i < frames - 2, n, f); PadTick(&Pad, Now);
+    }
+}
+static void Stroke(int n, int x, int y, int dx, int dy, int frames)
+{
+    F f[5];
+    for (int i = 0; i <= frames; i++) {
+        for (int k = 0; k < n; k++) f[k] = (F){ k, x + k * 300 + dx * i, y + dy * i, i == frames, 0 };
+        Send(0, n, f); PadTick(&Pad, Now);
     }
 }
 static void Check(const char *what, int ok)
@@ -82,9 +108,23 @@ int main(void)
     Touch(1, 2800, 1500, 0, 0, 20, 1); Check("press bottom right", Clicks[1] == 1 && Ups[1] == 1 && !Clicks[0]);
     Touch(2, 500, 500, 0, 0, 20, 1); Check("press with two", Clicks[1] == 1 && Ups[1] == 1);
     { F f = { 1, 500, 500, 0, 1 }; for (int i = 0; i < 40; i++) { f.x += 10; f.up = i == 39; Frame(0, 1, &f); } } Check("palm", !X && !Clicks[0]);
-    { F f = { 1, 500, 500, 0, 0 }; Frame(0, 1, &f); Frame(0, 0, &f); Wait(400); } Check("lift without a word", Clicks[0] == 1 && Ups[0] == 1);
+    { F f = { 1, 500, 500, 0, 0 }; for (int i = 0; i < 6; i++) Frame(0, 1, &f); Frame(0, 0, &f); Wait(400); } Check("lift without a word", Clicks[0] == 1 && Ups[0] == 1);
+    Touch(1, 500, 500, 0, 0, 8, 0); Wait(60); Touch(1, 1500, 1000, 10, 0, 60, 0); Wait(400); Check("tap, then elsewhere: no drag", Clicks[0] == 1 && Ups[0] == 1 && X > 100);
+    Touch(1, 500, 500, 0, 0, 8, 0); { F f = { 1, 500, 500, 0, 0 }; Frame(0, 1, &f); f.x = 3000; Frame(0, 1, &f); f.x = 500; Frame(0, 1, &f); f.up = 1; Frame(0, 1, &f); } Wait(400); Check("a finger doesn't fly", !X && !Y);
     { UCHAR r[] = { 1, 1, 5, 0xFB, 1 }; PadReport(&Pad, r, 5, Now); r[1] = 0; r[2] = r[3] = r[4] = 0; PadReport(&Pad, r, 5, Now); }
     Check("plain mouse report", X == 5 && Y == -5 && Wheel == 1 && Clicks[0] == 1 && Ups[0] == 1);
+    memset(&Pad, 0, sizeof(Pad)); Check("single descriptor", PadParse(&Pad.Layout, Single, sizeof(Single)) && PadInitialize(&Pad, Sink, 0) && Pad.IsPad);
+    for (int round = 0; round < 4; round++) {
+        static const char *How[] = { "all well", "reports lost", "no number of fingers", "both" }; char t[80]; int all, moved;
+        srand(7); Lost = round & 1 ? 6 : 0; Zero = round & 2 ? 6 : 0; printf("-- one finger a report, %s\n", How[round]);
+#define DO(what, ok) do { snprintf(t, sizeof(t), "%s", what); Check(t, ok); } while (0)
+        for (int i = 0; i < 50; i++) { Stroke(1, 500 + i * 10, 500, 2, 1, 120); Wait(80); } all = Clicks[0] + Clicks[1] + Clicks[2]; moved = X; DO("50 slow strokes, no click", !all && moved > 2800);
+        for (int i = 0; i < 50; i++) { Stroke(1, 300, 500, 20, 0, 50); Wait(80); } all = Clicks[0] + Clicks[1] + Clicks[2]; DO("50 fast strokes, no click", !all && X > 13000);
+        for (int i = 0; i < 50; i++) { Stroke(2, 500, 300, 0, 10, 60); Wait(80); } all = Clicks[0] + Clicks[1] + Clicks[2]; DO("50 scrolls, no click", !all && Wheel > 150 && abs(X) + abs(Y) < 200);
+        for (int i = 0; i < 50; i++) { Stroke(1, 500, 500, 0, 0, 10); Wait(400); } DO("50 taps", Clicks[0] >= 49 && Clicks[0] <= 50 && Ups[0] == Clicks[0] && !Clicks[1]);
+        Stroke(1, 500, 500, 0, 0, 8); Wait(60); Stroke(1, 500, 500, 10, 0, 60); Wait(400); DO("tap and drag", Clicks[0] == 1 && Ups[0] == 1 && X > 100);
+    }
+    Lost = Zero = 0;
     /* Nonsense must not hurt */
     srand(1);
     for (int i = 0; i < 300000; i++) {

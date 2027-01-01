@@ -1,7 +1,7 @@
 # PawOS on laptops
 
 What laptops need beyond a desktop PC, where it lives, and how it was tested.
-Nothing here has run on a real laptop yet (2026-12-31).
+Nearly all of it has only run in virtual laptops. Real ones so far: the touchpad, see below (2027-01-01).
 
 | Part | State | Where |
 |---|---|---|
@@ -45,8 +45,15 @@ Nothing here has run on a real laptop yet (2026-12-31).
   turns fingers into an ordinary mouse, so nothing above it had to change.
 - The ACPI driver answers `IOCTL_PAWACPI_I2C_CONNECTION` (`drivers/i2c/pawi2c.h`): which controller, which address,
   and where the HID descriptor starts.
-- There is no GPIO driver, so the touchpad's interrupt can't be used. It is asked for news instead, often while a
-  finger is down and seldom when idle.
+- There is no GPIO driver, so the touchpad's interrupt can't be used. On AMD laptops (`AMDI0030`) the level of its line
+  can be read, though, and the touchpad is only asked when it calls. Elsewhere, or if the line turns out to be dead, it
+  is asked for news all the time, often while a finger is down and rarely otherwise.
+- Why that matters: the first real AMD laptop (Elan 04f3:30ba) had clicks and selection boxes nobody asked for. Linux
+  saw the same with this family: read while it has nothing to say, it loses reports and forgets how many fingers are
+  down. The old `touchpad.c` took that for a lifted finger, and a finger down again for a tap and a drag. Now a finger
+  that isn't mentioned stays for a moment, a finger back at the same place within 25 ms never left, and a drag has to
+  start where the tap was. `drivers/i2c/i2chid/tests` has such broken reports. Not yet tried on that laptop.
+- The log gets the first 24 reports as they came and now and then a count of the odd ones (`i2chid:`).
 - The finger logic has a test that runs on any Linux PC:
   in `drivers/i2c/i2chid/tests`: `gcc -DPAD_TEST -I.. -fsanitize=address,undefined touchtest.c ../touchpad.c && ./a.out`
 

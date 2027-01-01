@@ -233,6 +233,14 @@ static NTSTATUS DwTransfer(PPAWI2C_EXTENSION Ext, PPAWI2C_TRANSFER Transfer)
         if (Sent == Total && Received == Transfer->ReadLength && (Raw & RAW_STOP))
             break;
 
+        /* It did run dry. The rest would be read from the start again, and make no sense */
+        if (Sent < Total && (Raw & RAW_STOP))
+        {
+            DPRINT("pawi2c: address 0x%x was cut off after %lu of %lu\n", Transfer->Address, Sent, Total);
+            Status = STATUS_IO_DEVICE_ERROR;
+            break;
+        }
+
         if ((LONGLONG)KeQueryInterruptTime() > Deadline)
         {
             DPRINT1("pawi2c: address 0x%x is silent, %lu of %lu sent, %lu read, state 0x%lx\n",

@@ -23,6 +23,11 @@ typedef struct _PAWACPI_I2C_CONNECTION
     USHORT         HidDescriptor;   /* register */
     BOOLEAN        TenBit;
     BOOLEAN        HasHidDescriptor;
+
+    /* The line the device pulls while it has something to say, if its level can be read */
+    BOOLEAN        LineLow;         /* pulled means low */
+    ULONG          LineMask;        /* bit of the level, 0 if there is no such line */
+    ULONGLONG      LineRegister;    /* physical address, 32 bits wide */
 } PAWACPI_I2C_CONNECTION, *PPAWACPI_I2C_CONNECTION;
 
 /*

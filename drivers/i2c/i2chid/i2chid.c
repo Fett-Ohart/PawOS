@@ -4,8 +4,9 @@
  * PURPOSE:     HID over I2C: the touchpad of a modern laptop
  *
  * Written after Microsoft's published "HID over I2C protocol" 1.0 and its precision
- * touchpad guide. The device is asked for news instead of waiting for its interrupt,
- * because that one goes through a GPIO controller PawOS has no driver for.
+ * touchpad guide. Its interrupt goes through a GPIO controller PawOS has no driver for.
+ * On AMD's the level of that line can be read, so the device is asked when it calls.
+ * Elsewhere it is asked for news all the time.
  *
  * Touchpads are switched to full reports, and touchpad.c makes a mouse out of them.
  * Any other device (touch screen, keyboard) passes through as it is.
@@ -13,6 +14,7 @@
 
 #include <ntifs.h>
 #include <hidport.h>
+#include <stdio.h>
 #include "../pawi2c.h"
 #include "touchpad.h"
 #define NDEBUG
@@ -80,6 +82,9 @@ typedef struct _I2CHID_EXTENSION
     PUCHAR              ReportDescriptor;
     ULONG               MaxInput;
     PUCHAR              Input;
+    PULONG              Line;           /* register with the level of its line, or NULL */
+    ULONG               Logged;
+    ULONG               NextCount;
 
     BOOLEAN             Synthetic;      /* a made-up mouse stands in for the device */
     PAD_STATE           Pad;
@@ -340,14 +345,56 @@ static ULONGLONG NowMs(VOID)
     return KeQueryInterruptTime() / 10000;
 }
 
+/* Does the device say it has news? */
+static BOOLEAN Calls(PI2CHID_EXTENSION Ext)
+{
+    BOOLEAN High = (READ_REGISTER_ULONG(Ext->Line) & Ext->Connection.LineMask) != 0;
+
+    return High != Ext->Connection.LineLow;
+}
+
+static VOID ForgetLine(PI2CHID_EXTENSION Ext, PCSTR Why)
+{
+    DPRINT1("i2chid: %s, asking without the line from now on\n", Why);
+    MmUnmapIoSpace(Ext->Line, sizeof(ULONG));
+    Ext->Line = NULL;
+}
+
+/* What a touchpad really says can only be seen on a real one, so leave a sample in the log */
+static VOID LogReport(PI2CHID_EXTENSION Ext, ULONG Length)
+{
+    CHAR Text[3 * 24 + 1];
+    ULONG Index;
+
+    if (Ext->Logged < 24)
+    {
+        Ext->Logged++;
+        Text[0] = 0;
+        for (Index = 0; Index < min(Length, 24); Index++)
+            sprintf(Text + 3 * Index, "%02x ", Ext->Input[Index]);
+        DPRINT1("i2chid: says %s\n", Text);
+    }
+    else if (Ext->Pad.Reports >= Ext->NextCount)
+    {
+        Ext->NextCount = Ext->Pad.Reports * 4;
+        DPRINT1("i2chid: %lu reports, %lu broken, %lu without a number of fingers, %lu moments unfinished\n",
+                Ext->Pad.Reports, Ext->Pad.Broken, Ext->Pad.Headless, Ext->Pad.Unfinished);
+    }
+}
+
+/*
+ * There is no driver for interrupts from GPIO pins yet, so somebody has to look.
+ * Elan's touchpads lose reports and mix them up when they are read while they have
+ * nothing to say. So where the level of their line can be seen, look at that first.
+ */
 static KSTART_ROUTINE PollThread;
 static VOID NTAPI PollThread(PVOID Context)
 {
     PI2CHID_EXTENSION Ext = Context;
-    ULONGLONG LastNews = 0, Now;
-    ULONG Failures = 0, Length, Round;
+    ULONGLONG LastNews = 0, LastLook = 0, Now;
+    ULONG Failures = 0, Length, Round, Unannounced = 0, Empty = 0;
     LARGE_INTEGER Delay;
-    BOOLEAN Awake;
+    BOOLEAN Awake, Called, FineClock = FALSE;
     NTSTATUS Status;
 
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
@@ -357,13 +404,29 @@ static VOID NTAPI PollThread(PVOID Context)
         Now = NowMs();
         Awake = LastNews && Now - LastNews < 1000;
 
+        /* The usual clock only ticks every 16 ms, twice as slow as touchpads talk */
+        if (Awake != FineClock)
+        {
+            ExSetTimerResolution(20000, Awake);
+            FineClock = Awake;
+        }
+
         /* Fast while a finger is on the pad, otherwise a look every now and then */
-        Delay.QuadPart = Failures > 20 ? -10000000LL : Awake ? -80000LL : -200000LL;
+        Delay.QuadPart = Failures > 20 ? -10000000LL : !Awake ? -200000LL : Ext->Line ? -40000LL : -80000LL;
         if (KeWaitForSingleObject(&Ext->Stop, Executive, KernelMode, FALSE, &Delay) != STATUS_TIMEOUT)
             break;
 
         for (Round = 0; Round < 8; Round++)
         {
+            Called = Ext->Line && Calls(Ext);
+            if (Ext->Line && !Called)
+            {
+                /* Is the line dead? Look without being called once a second, and only while nobody touches the pad */
+                if (Round || (!Unannounced && (Awake || NowMs() - LastLook < 1000)))
+                    break;
+            }
+
+            LastLook = NowMs();
             Status = Transfer(Ext, NULL, 0, Ext->Input, Ext->MaxInput, Awake ? 0 : PAWI2C_RELAXED);
             if (!NT_SUCCESS(Status))
             {
@@ -376,10 +439,24 @@ static VOID NTAPI PollThread(PVOID Context)
             /* Length 0 or nonsense: nothing new */
             Length = Ext->Input[0] | Ext->Input[1] << 8;
             if (Length <= 2 || Length > Ext->MaxInput)
+            {
+                Unannounced = 0;
+                if (Called && ++Empty == 100)
+                    ForgetLine(Ext, "the touchpad calls without end");
                 break;
+            }
+
+            Empty = 0;
+            if (Ext->Line)
+            {
+                Unannounced = Called ? 0 : Unannounced + 1;
+                if (Unannounced == 5)
+                    ForgetLine(Ext, "the touchpad has news but doesn't call");
+            }
 
             Now = LastNews = NowMs();
             Awake = TRUE;
+            LogReport(Ext, Length);
             if (Ext->Synthetic)
                 PadReport(&Ext->Pad, Ext->Input + 2, Length - 2, Now);
             else
@@ -390,6 +467,8 @@ static VOID NTAPI PollThread(PVOID Context)
             PadTick(&Ext->Pad, NowMs());
     }
 
+    if (FineClock)
+        ExSetTimerResolution(0, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -527,6 +606,9 @@ static VOID TearDown(PI2CHID_EXTENSION Ext)
     while (Ext->Csq.CsqInsertIrp && (Irp = IoCsqRemoveNextIrp(&Ext->Csq, NULL)) != NULL)
         CompleteReader(Irp, STATUS_DEVICE_NOT_CONNECTED, 0);
 
+    if (Ext->Line)
+        MmUnmapIoSpace(Ext->Line, sizeof(ULONG));
+    Ext->Line = NULL;
     if (Ext->Controller)
         ObDereferenceObject(Ext->Controller);
     if (Ext->ReportDescriptor)
@@ -617,6 +699,16 @@ static NTSTATUS StartDevice(PDEVICE_OBJECT DeviceObject)
     Status = BringUp(Ext);
     if (NT_SUCCESS(Status))
     {
+        if (Ext->Connection.LineMask)
+        {
+            PHYSICAL_ADDRESS Address;
+
+            Address.QuadPart = Ext->Connection.LineRegister;
+            Ext->Line = MmMapIoSpace(Address, sizeof(ULONG), MmNonCached);
+        }
+        Ext->NextCount = 1000;
+        DPRINT1("i2chid: %s\n", Ext->Line ? "reading when its line calls" : "reading without a line to call");
+
         Status = PsCreateSystemThread(&Handle, THREAD_ALL_ACCESS, NULL, NULL, NULL, PollThread, Ext);
         if (NT_SUCCESS(Status))
         {

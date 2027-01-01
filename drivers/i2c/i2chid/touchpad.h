@@ -32,6 +32,7 @@ typedef struct _PAD_LAYOUT
     BOOLEAN   ReportNumbers;        /* reports start with their number */
     PAD_FIELD Fields[PAD_MAX_FIELDS];
     USHORT    FeatureBits[256];
+    USHORT    InputBits[256];
 } PAD_LAYOUT, *PPAD_LAYOUT;
 
 typedef struct _PAD_CONTACT
@@ -44,6 +45,7 @@ typedef struct _PAD_CONTACT
     LONG    X, Y;                   /* 1/100 mm */
     LONG    StartX, StartY;
     LONG    DeltaX, DeltaY;         /* since the last frame */
+    ULONGLONG SeenAt;               /* ms */
 } PAD_CONTACT, *PPAD_CONTACT;
 
 /* What the made-up mouse says, sent as is after report number */
@@ -65,6 +67,11 @@ typedef struct _PAD_STATE
 
     PAD_CONTACT Contacts[PAD_MAX_CONTACTS];
     ULONG       Expected, Gathered; /* fingers of a frame split over several reports */
+    ULONG       Reports, Broken, Headless, Unfinished;  /* for the log */
+    ULONG       GatheredIds;        /* one bit each */
+    LONG        ScanTime;           /* the touchpad's own clock, 1/10 ms */
+    ULONG       Elapsed;            /* ms between the last two frames */
+    ULONGLONG   FrameAt;            /* ms */
     BOOLEAN     Button;
 
     UCHAR       Buttons;            /* what the sink was last told */
@@ -75,6 +82,10 @@ typedef struct _PAD_STATE
 
     ULONG       Fingers;            /* down now */
     ULONG       MostFingers;        /* since the first one came down */
+    ULONG       Frames;             /* since then */
+    PAD_CONTACT Last;               /* the finger that lifted last */
+    BOOLEAN     Leaving;            /* all fingers are gone, but perhaps only a report got lost */
+    LONG        TapX, TapY;         /* 1/100 mm */
     BOOLEAN     Moved;              /* too far for a tap */
     ULONGLONG   DownAt;             /* ms */
     ULONGLONG   SettledAt;          /* ms, no pointer movement before */
