@@ -1,0 +1,29 @@
+/*
+ * PROJECT:     PawOS WMI
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Carries the one call to unsecapp.exe between two programs
+ * COPYRIGHT:   Copyright 2027 Rune Paw Games
+ */
+
+#pragma makedep proxy
+#pragma makedep register
+
+import "unknwn.idl";
+
+/* The same as in wbemcli.idl. widl only writes a carrier for what it reads here. */
+[
+    object,
+    uuid(1cfaba8c-1523-11d1-ad79-00c04fd8fdff)
+]
+interface IUnsecuredApartment : IUnknown
+{
+    HRESULT CreateObjectStub(
+        [in] IUnknown *object,
+        [out] IUnknown **stub);
+}
+
+[
+    threading(both),
+    uuid(1cfaba8c-1523-11d1-ad79-00c04fd8fdff)  /* IUnsecuredApartment */
+]
+coclass PSFactoryBuffer { interface IPSFactoryBuffer; }

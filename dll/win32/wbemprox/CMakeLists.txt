@@ -2,7 +2,10 @@
 remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
 
+add_definitions(-DENTRY_PREFIX=UNSECAPP_)
+
 spec2def(wbemprox.dll wbemprox.spec)
+add_rpcproxy_files(wbemprox_unsecapp.idl)
 
 list(APPEND SOURCE
     builtin.c
@@ -23,6 +26,9 @@ BISON_TARGET(wql wql.y ${CMAKE_CURRENT_BINARY_DIR}/wql.tab.c)
 
 list(APPEND PCH_SKIP_SOURCE
     guid.c
+    registry.rc
+    ${CMAKE_CURRENT_BINARY_DIR}/proxy.dlldata.c
+    ${CMAKE_CURRENT_BINARY_DIR}/wbemprox_unsecapp_p.c
     ${BISON_wql_OUTPUTS})
 
 add_library(wbemprox MODULE
@@ -31,7 +37,7 @@ add_library(wbemprox MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/wbemprox.def)
 
 set_module_type(wbemprox win32dll)
-add_idl_reg_scripts(wbemprox registry wbemprox.idl)
+add_idl_reg_scripts(wbemprox registry wbemprox.idl wbemprox_unsecapp.idl)
 target_link_libraries(wbemprox uuid wine wine_dll_register wine_dll_canunload oldnames)
 add_importlibs(wbemprox iphlpapi oleaut32 ole32 advapi32 advapi32_vista user32 gdi32 version winspool ws2_32 rpcrt4 setupapi msvcrt kernel32 kernel32_vista ntdll)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)

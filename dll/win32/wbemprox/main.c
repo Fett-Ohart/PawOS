@@ -121,6 +121,11 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* Carries calls to unsecapp.exe, see wbemprox_unsecapp.idl */
+HRESULT WINAPI UNSECAPP_DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv );
+#endif
+
 HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv )
 {
     IClassFactory *cf = NULL;
@@ -136,6 +141,10 @@ HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv )
     {
        cf = &wbem_context_cf.IClassFactory_iface;
     }
+#ifdef __REACTOS__
+    if (!cf) return UNSECAPP_DllGetClassObject( rclsid, iid, ppv );
+#else
     if (!cf) return CLASS_E_CLASSNOTAVAILABLE;
+#endif
     return IClassFactory_QueryInterface( cf, iid, ppv );
 }
