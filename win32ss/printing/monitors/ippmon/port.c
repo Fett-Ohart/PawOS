@@ -196,7 +196,7 @@ IppEnumPorts(HANDLE hMonitor, LPWSTR pName, DWORD Level, LPBYTE pPorts, DWORD cb
             pjStrings -= sizeof(wszDescription);
             CopyMemory(pjStrings, wszDescription, sizeof(wszDescription));
             pInfo2->pDescription = (PWSTR)pjStrings;
-            pInfo2->fPortType = PORT_TYPE_WRITE | PORT_TYPE_NET_ATTACHED;
+            pInfo2->fPortType = PORT_TYPE_WRITE | (wcscmp(pPort->Endpoint.wszHost, L"usb") ? PORT_TYPE_NET_ATTACHED : PORT_TYPE_READ);
             pInfo2->Reserved = 0;
         }
 

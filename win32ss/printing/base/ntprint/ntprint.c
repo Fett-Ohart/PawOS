@@ -176,6 +176,7 @@ BOOL WINAPI PSetupEnumMonitor(HANDLE monitorinfo, DWORD index, LPWSTR buffer, LP
 
 DWORD WINAPI ClassInstall32(DI_FUNCTION InstallFunction, HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
 {
+    BOOL bParams = FALSE;
     DWORD dwResult;
     PWSTR pwszArguments;
     PSP_DRVINFO_DETAIL_DATA_W pDetail;
@@ -203,8 +204,17 @@ DWORD WINAPI ClassInstall32(DI_FUNCTION InstallFunction, HDEVINFO DeviceInfoSet,
         if (SetupDiGetDriverInfoDetailW(DeviceInfoSet, DeviceInfoData, &Driver, pDetail, cbDetail, NULL) ||
             GetLastError() == ERROR_INSUFFICIENT_BUFFER)
         {
+            /* Our own INF for printers without a maker's driver */
+            if (!wcsicmp(pDetail->SectionName, L"PawOS_Printer"))
+            {
+                HeapFree(GetProcessHeap(), 0, pwszArguments);
+                HeapFree(GetProcessHeap(), 0, pDetail);
+                return ERROR_DI_DO_DEFAULT;
+            }
+
             Params.cbSize = sizeof(Params);
-            if (!SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params))
+            bParams = SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params);
+            if (!bParams)
                 Params.hwndParent = NULL;
 
             wcscpy(pwszArguments, L"install \"");
@@ -219,6 +229,15 @@ DWORD WINAPI ClassInstall32(DI_FUNCTION InstallFunction, HDEVINFO DeviceInfoSet,
     HeapFree(GetProcessHeap(), 0, pDetail);
 
     /* A printer that isn't plugged in yet gets the driver later */
-    return (dwResult == MAKER_OK || dwResult == MAKER_NOT_CONNECTED) ? NO_ERROR : ERROR_INSTALL_FAILURE;
+    if (dwResult != MAKER_OK && dwResult != MAKER_NOT_CONNECTED)
+        return ERROR_INSTALL_FAILURE;
+
+    /* The files are where they belong. What is left is to write down that the device has a driver */
+    if (bParams)
+    {
+        Params.Flags |= DI_NOFILECOPY;
+        SetupDiSetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params);
+    }
+    return ERROR_DI_DO_DEFAULT;
 }
 #endif

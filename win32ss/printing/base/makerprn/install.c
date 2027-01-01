@@ -79,17 +79,40 @@ Underline(PWSTR pwsz)
     }
 }
 
+/** The same as in usbprint.sys: a CRC-16, except for one number in its table. */
+static USHORT
+Checksum(PCWSTR pwsz)
+{
+    /* Two halves of a byte at a time. The last number of ausHigh should be 0x4400. In Windows it isn't, so the names of
+       all printers in the world come from the wrong one */
+    static const USHORT ausLow[16] = {
+        0x0000, 0xC0C1, 0xC181, 0x0140, 0xC301, 0x03C0, 0x0280, 0xC241, 0xC601, 0x06C0, 0x0780, 0xC741, 0x0500, 0xC5C1, 0xC481, 0x0440 };
+    static const USHORT ausHigh[16] = {
+        0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4600 };
+    BYTE bByte;
+    USHORT us = 0;
+
+    for (; *pwsz; pwsz++)
+    {
+        bByte = (BYTE)(*pwsz ^ us);
+        us = (us >> 8) ^ ausLow[bByte & 15] ^ ausHigh[bByte >> 4];
+    }
+    return us;
+}
+
 /**
  * Whether a hardware ID of an INF means the printer that calls itself pwszId.
  * Windows builds such IDs from the maker and the model: the first 20 letters and a checksum, or the whole without one.
- * The checksum only tells apart models that have the first 20 letters in common.
+ * The checksum tells apart models that have the first 20 letters in common, as all LaserJets of HP do.
  */
 static BOOL
 IsPrinter(PCWSTR pwszHardwareId, PCWSTR pwszId)
 {
     WCHAR wszMaker[128], wszModel[256], wszName[400], wszCommand[128];
     PCWSTR p = wcsrchr(pwszHardwareId, L'\\');
-    SIZE_T cch, i;
+    PWSTR pEnd;
+    SIZE_T cch;
+    USHORT usSum;
 
     if (!wcsncmp(pwszHardwareId, L"WSDPRINT", 8))
         return FALSE;
@@ -107,6 +130,7 @@ IsPrinter(PCWSTR pwszHardwareId, PCWSTR pwszId)
         return FALSE;
     wcscpy(wszName, wszMaker);
     wcscat(wszName, wszModel);
+    usSum = Checksum(wszName);
     Underline(wszName);
     if (!_wcsicmp(p, wszName))
         return TRUE;
@@ -114,12 +138,7 @@ IsPrinter(PCWSTR pwszHardwareId, PCWSTR pwszId)
     cch = min(wcslen(wszName), 20);
     if (wcslen(p) != cch + 4 || _wcsnicmp(p, wszName, cch))
         return FALSE;
-    for (i = cch; i < cch + 4; i++)
-    {
-        if (!iswxdigit(p[i]))
-            return FALSE;
-    }
-    return TRUE;
+    return wcstoul(p + cch, &pEnd, 16) == usSum && !*pEnd;
 }
 
 static BOOL
@@ -698,6 +717,35 @@ FindInStore(PWSTR pwszInf)
 }
 
 /**
+ * Puts a driver from elsewhere into the driver store, as Windows does. That unpacks its cabinets all at once, and the
+ * driver is still there when the download is long gone. pwszOem gets the name that it has in the Inf folder.
+ */
+static BOOL
+PutIntoStore(PWSTR pwszInf, PWSTR pwszOem)
+{
+    PWSTR pwszName;
+    WCHAR wszDir[MAX_PATH], wszNew[MAX_PATH];
+
+    pwszOem[0] = 0;
+    GetSystemDirectoryW(wszDir, ARRAYSIZE(wszDir) - 20);
+    wcscat(wszDir, L"\\DriverStore\\");
+    if (!_wcsnicmp(pwszInf, wszDir, wcslen(wszDir)))
+        return TRUE;
+
+    wcscpy(wszDir, pwszInf);
+    *wcsrchr(wszDir, L'\\') = 0;
+    if (!SetupCopyOEMInfW(pwszInf, wszDir, SPOST_PATH, 0, wszNew, ARRAYSIZE(wszNew), NULL, &pwszName))
+    {
+        Say("%S doesn't get into the driver store, error %lu", pwszInf, GetLastError());
+        return FALSE;
+    }
+    wcscpy(pwszOem, pwszName);
+    wcscpy(pwszInf, wszNew);
+    FindInStore(pwszInf);
+    return TRUE;
+}
+
+/**
  * Installs the driver from an INF. Without a model it takes the one on the cable, or the only one.
  * @param pwszPort where the printer is. Without one it is looked for on the cable, with "-" only the driver is installed
  */
@@ -708,7 +756,7 @@ InstallFromInf(PCWSTR pwszInf, PCWSTR pwszModel, PCWSTR pwszHardwareId, PCWSTR p
     int iResult;
     MODEL Model;
     WANTED Wanted;
-    WCHAR wszInf[MAX_PATH];
+    WCHAR wszInf[MAX_PATH], wszOem[MAX_PATH], wszStored[MAX_PATH];
 
     if (!GetFullPathNameW(pwszInf, ARRAYSIZE(wszInf), wszInf, NULL))
         return MAKER_FAILED;
@@ -732,8 +780,11 @@ InstallFromInf(PCWSTR pwszInf, PCWSTR pwszModel, PCWSTR pwszHardwareId, PCWSTR p
         return Wanted.cModels ? MAKER_NOT_CONNECTED : MAKER_NEEDS_WINDOWS;
     }
 
-    iResult = InstallDriver(hInf, wszInf, &Model);
+    wcscpy(wszStored, wszInf);
+    iResult = InstallDriver(hInf, PutIntoStore(wszStored, wszOem) ? wszStored : wszInf, &Model);
     SetupCloseInfFile(hInf);
+    if (iResult != MAKER_OK && wszOem[0])
+        SetupUninstallOEMInfW(wszOem, SUOI_FORCEDELETE, NULL);
     Say("Driver %S: %d, its printer is at \"%S\"", Model.wszName, iResult, Wanted.wszPort);
     if (iResult != MAKER_OK || (pwszPort && !wcscmp(pwszPort, L"-")))
         return iResult;

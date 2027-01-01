@@ -1131,6 +1131,17 @@ FindArgument(int argc, wchar_t **argv, PCWSTR pwszName)
     return NULL;
 }
 
+/** A new printer is found in two ways, by the spooler and as a device. One after the other, or it would be there twice. */
+static VOID
+WaitForOthers(VOID)
+{
+    HANDLE hMutex = CreateMutexW(NULL, FALSE, L"Global\\PawOSMakerPrinterSetup");
+
+    /* It is released when this program ends */
+    if (hMutex)
+        WaitForSingleObject(hMutex, 120000);
+}
+
 int
 wmain(int argc, wchar_t **argv)
 {
@@ -1143,6 +1154,8 @@ wmain(int argc, wchar_t **argv)
         argc--;
     }
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (argc > 1 && (!wcscmp(argv[1], L"attach") || !wcscmp(argv[1], L"install")))
+        WaitForOthers();
     if (argc > 1 && !wcscmp(argv[1], L"attach"))
         return AttachPrinters(argc > 2 ? argv[2] : NULL);
     if (argc < 3)

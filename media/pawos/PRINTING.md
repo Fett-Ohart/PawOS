@@ -59,12 +59,17 @@ cable goes away. Nobody but `makerprn.exe` ever loads the maker's code, so if th
 
 - **Installing.** Setup programs call Windows functions (`UpdateDriverForPlugAndPlayDevices` in newdev, `PrintUIEntry`
   with `/if` and `/ia` in printui); those run `makerprn install driver.inf`. Without a setup program there is the button
-  "Maker's Driver..." in Add a Printer. `install.c` copies what the INF lists, tells the spooler, and looks for the
+  "Maker's Driver..." in Add a Printer. `install.c` puts the driver into the driver store, which unpacks its cabinets
+  once instead of for each file, copies what the INF lists, tells the spooler, and looks for the
   printer by its IEEE 1284 ID. If it isn't plugged in yet, ippmon runs `makerprn attach` when it is.
 - **The makers' Setup programs** ask setupapi a lot before they do anything, and give up without a word if an answer is
   odd. It mattered that the driver store unpacks files that the package keeps in cabinets, that sections such as
   `NTamd64.10.0...16299` are understood and the best one is picked, and that service accounts have a profile folder.
   Tried from start to end with Canon's TS3300 package. To see what such a program asks: `set DEBUGCHANNEL=+setupapi`.
+- **"Connect the cable" windows** wait for a device with the name that Windows gives a printer, such as
+  `USBPRINT\CanonTS3300_seriesA06B`: 20 letters of maker and model, and a checksum of the whole. `usbprint.sys` reports
+  that device below the cable. Without a maker's driver it gets our `pawprn.inf`, which does nothing, and stays quiet.
+  With one, `ntprint.dll` installs the driver. The printer's port is called USB001, as such programs expect.
 - **Printing.** Programs draw as always. For a printer with such a driver, winprint (`maker.c`) hands the finished pages
   to `makerprn print`. That shows them to the driver as one big picture, band by band, and the driver turns them into
   the printer's language. `eng.c` has the drawing functions of Windows that drivers call for it.
@@ -74,7 +79,8 @@ cable goes away. Nobody but `makerprn.exe` ever loads the maker's code, so if th
 - **Newer printers** that speak IPP over USB listen to their maker's language as well, on another setting of the same
   interface. They get a second port; while a document goes there, `usbprint.sys` keeps the IPP side waiting.
 
-Limits: drivers that are only an addition to Microsoft's UNIDRV or PSCRIPT5 can't work, because those are Microsoft's;
+Limits: the maker's scanner driver doesn't run (there is no `sti_ci.dll` and no `usbscan.sys`); scanning works with printers
+that do eSCL. Drivers that are only an addition to Microsoft's UNIDRV or PSCRIPT5 can't work, because those are Microsoft's;
 the installer says so. The makers' extra programs may want .NET, which PawOS doesn't have; the drivers go in without. Extras that the maker does outside the driver (several pages on one sheet, posters, booklets)
 have no effect. `makerprn -v ...` tells what goes on; so does the debug log.
 
@@ -84,5 +90,7 @@ have no effect. `makerprn -v ...` tells what goes on; so does the debug log.
 - In QEMU, mDNS needs a network that lets multicast through, so use a tap device, not `-net user`.
 - USB: a small usbredir program that offers a class 7, subclass 1, protocol 4 interface and passes it on to
   `ippeveprinter`.
+- A maker's Setup: the pretend printer needs the maker's own vendor and product number, and a scanner next to the printer
+  if the real one has it, or the program doesn't take it for its own.
 - Older printers: the same program with protocol 2 and the ID of a real printer (the Linux printer database and
   Gutenprint list many). What it receives can be looked at with foo2zjs' `zjsdecode` and its brothers.

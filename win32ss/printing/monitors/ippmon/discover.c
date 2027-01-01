@@ -66,6 +66,35 @@ CleanName(PWSTR pwszName)
         *--p = 0;
 }
 
+/** Printers on the cable are at USB001, USB002 and so on. That is where programs of printer makers look for them. */
+static VOID
+NameCablePort(PCWSTR pwszUuid, PWSTR pwszPort, DWORD cchPort)
+{
+    DWORD i;
+    PIPPMON_PORT pPort;
+    PLIST_ENTRY pEntry;
+
+    EnterCriticalSection(&PortLock);
+    for (pEntry = PortList.Flink; pEntry != &PortList; pEntry = pEntry->Flink)
+    {
+        pPort = CONTAINING_RECORD(pEntry, IPPMON_PORT, Entry);
+        if (!_wcsicmp(pPort->wszUuid, pwszUuid))
+        {
+            /* It had one before */
+            StringCchCopyW(pwszPort, cchPort, pPort->wszName);
+            LeaveCriticalSection(&PortLock);
+            return;
+        }
+    }
+    i = 1;
+    do
+    {
+        StringCchPrintfW(pwszPort, cchPort, L"USB%03lu", i++);
+    }
+    while (FindIppPort(pwszPort));
+    LeaveCriticalSection(&PortLock);
+}
+
 /** The port is named after something that stays the same when the address changes. */
 static VOID
 NamePort(const ENDPOINT *pEndpoint, PCWSTR pwszUuid, PWSTR pwszPort, DWORD cchPort)
@@ -73,6 +102,12 @@ NamePort(const ENDPOINT *pEndpoint, PCWSTR pwszUuid, PWSTR pwszPort, DWORD cchPo
     PBYTE pj;
     ULONG ulHash = 0x811C9DC5;
     WCHAR wszIdentity[320];
+
+    if (pwszUuid[0] && !wcscmp(pEndpoint->wszHost, L"usb"))
+    {
+        NameCablePort(pwszUuid, pwszPort, cchPort);
+        return;
+    }
 
     if (pwszUuid[0])
         StringCchCopyW(wszIdentity, _countof(wszIdentity), pwszUuid);

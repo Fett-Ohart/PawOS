@@ -1,0 +1,24 @@
+; PAWPRN.INF
+; Printers on the USB cable, as the devices that usbprint.sys reports below the cable. They need no driver here, the
+; spooler and its port monitor do the work. An INF from the printer's maker fits better and wins over this one.
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Printer
+ClassGUID  = {4D36E979-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00.0.0
+
+[Manufacturer]
+%PawOS% = PawOS_Printers
+
+[PawOS_Printers]
+%Printer.DeviceDesc% = PawOS_Printer,USBPRINT\PawOS_Printer
+
+; ntprint.dll knows this name: nothing to do for the spooler
+[PawOS_Printer.NT]
+
+[Strings]
+PawOS = "PawOS"
+Printer.DeviceDesc = "Printer on the USB cable"
