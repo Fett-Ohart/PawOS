@@ -1129,6 +1129,7 @@
 @ stdcall RtlQueryTimeZoneInformation(ptr)
 @ stdcall -arch=i386,x86_64,arm64 RtlQueueApcWow64Thread(ptr ptr ptr ptr ptr)
 @ stdcall RtlQueueWorkItem(ptr ptr long)
+@ stdcall -version=0xA00+ RtlRaiseCustomSystemEventTrigger(ptr)
 @ stdcall -register RtlRaiseException(ptr)
 @ stdcall RtlRaiseStatus(long)
 @ stdcall RtlRandom(ptr)

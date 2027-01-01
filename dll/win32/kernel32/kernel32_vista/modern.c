@@ -660,6 +660,125 @@ GetPackageFamilyName(
     return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
 }
 
+/* Is the person's first setup done? It is part of PawOS's Setup, so after that always. */
+BOOL
+WINAPI
+OOBEComplete(
+    _Out_ PBOOL IsOOBEComplete)
+{
+    DWORD InProgress = 0;
+    RTL_QUERY_REGISTRY_TABLE Table[2] = { { 0 } };
+
+    if (!IsOOBEComplete)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[0].Name = L"SystemSetupInProgress";
+    Table[0].EntryContext = &InProgress;
+    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\Setup", Table, NULL, NULL);
+
+    *IsOOBEComplete = !InProgress;
+    return TRUE;
+}
+
+/* There is nothing to wait for any more, callers ask OOBEComplete() first */
+BOOL
+WINAPI
+RegisterWaitUntilOOBECompleted(
+    _In_ PVOID OOBECompletedCallback,
+    _In_opt_ PVOID CallbackContext,
+    _Out_ PVOID *WaitHandle)
+{
+    if (WaitHandle)
+        *WaitHandle = NULL;
+    SetLastError((OOBECompletedCallback && WaitHandle) ? ERROR_INVALID_STATE : ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+BOOL
+WINAPI
+UnregisterWaitUntilOOBECompleted(
+    _In_ PVOID WaitHandle)
+{
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/* No package from the Store is installed, so none can be found by its name */
+LONG
+WINAPI
+OpenPackageInfoByFullName(
+    _In_ PCWSTR packageFullName,
+    _Reserved_ UINT32 reserved,
+    _Out_ PVOID *packageInfoReference)
+{
+    if (!packageFullName || reserved || !packageInfoReference)
+        return ERROR_INVALID_PARAMETER;
+
+    *packageInfoReference = NULL;
+    return ERROR_NOT_FOUND;
+}
+
+LONG
+WINAPI
+GetPackageInfo(
+    _In_ PVOID packageInfoReference,
+    _In_ UINT32 flags,
+    _Inout_ UINT32 *bufferLength,
+    _Out_opt_ PBYTE buffer,
+    _Out_opt_ UINT32 *count)
+{
+    return ERROR_INVALID_PARAMETER;
+}
+
+LONG
+WINAPI
+ClosePackageInfo(
+    _In_ PVOID packageInfoReference)
+{
+    return ERROR_INVALID_PARAMETER;
+}
+
+LONG
+WINAPI
+GetStagedPackageOrigin(
+    _In_ PCWSTR packageFullName,
+    _Out_ INT *origin)
+{
+    if (!packageFullName || !origin)
+        return ERROR_INVALID_PARAMETER;
+
+    *origin = 0; /* PackageOrigin_Unknown */
+    return ERROR_NOT_FOUND;
+}
+
+LONG
+WINAPI
+GetPackageFullNameFromToken(
+    _In_ HANDLE token,
+    _Inout_ UINT32 *packageFullNameLength,
+    _Out_opt_ PWSTR packageFullName)
+{
+    if (!token || !packageFullNameLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *packageFullNameLength = 0;
+    return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
+}
+
+LONG
+WINAPI
+GetPackageFamilyNameFromToken(
+    _In_ HANDLE token,
+    _Inout_ UINT32 *packageFamilyNameLength,
+    _Out_opt_ PWSTR packageFamilyName)
+{
+    return GetPackageFullNameFromToken(token, packageFamilyNameLength, packageFamilyName);
+}
+
 LONG
 WINAPI
 GetPackageFullName(

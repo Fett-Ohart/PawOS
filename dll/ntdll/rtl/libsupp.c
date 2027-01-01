@@ -1521,3 +1521,13 @@ RtlIsEcCode(
 #endif
 
 /* EOF */
+
+/* The Task Scheduler takes no custom events from programs yet */
+NTSTATUS
+NTAPI
+RtlRaiseCustomSystemEventTrigger(
+    _In_ PVOID TriggerConfig)
+{
+    UNREFERENCED_PARAMETER(TriggerConfig);
+    return STATUS_NOT_SUPPORTED;
+}
