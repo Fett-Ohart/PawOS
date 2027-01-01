@@ -13,6 +13,7 @@ list(APPEND SOURCE
     pretend.c
     driver.c
     maker.c
+    rules.c
     makerapp.c
     link.c
     overpaw.h)

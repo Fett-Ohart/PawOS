@@ -53,6 +53,33 @@ void maker_stop(void);
 BOOL maker_told(int vendor, int bus, TOLD *t); /* FALSE while there is no answer yet */
 const char *maker_state(int vendor);           /* why there is no answer, in plain words, or "" */
 
+/* ---- rules.c: the 3D settings of NVIDIA's own driver, for every game ---- */
+
+enum { ALSO_SAME = 1, ALSO_ONE }; /* a second setting that goes along: the same number, or 1 for "on" */
+
+typedef struct RULE
+{
+    const char *name, *what;
+    UINT id, also;
+    int also_how;
+    UINT stock; /* without a choice of the person */
+    int n;      /* choices, or 0: a number from lo to hi, and 0 for none */
+    const char *const *names;
+    const UINT *values;
+    int lo, hi;
+} RULE;
+
+#define RULE_COUNT 11
+extern const RULE Rules[RULE_COUNT];
+
+void rules_work(void *(*query)(UINT)); /* in the thread that talks to the driver */
+void rules_gone(void);
+BOOL rules_there(void);
+UINT rule_now(int i);
+void rule_set(int i, UINT v);
+void rules_normal(void);
+const char *rules_trouble(void); /* why the last change failed, or NULL */
+
 /* ---- makerapp.c: the app that comes with the maker's driver ---- */
 
 typedef struct MAKERAPP
