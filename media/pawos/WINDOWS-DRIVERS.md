@@ -13,6 +13,7 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | --- | --- | --- | --- |
 | Intel network, e1q63x64 (PRO/1000 pack) | not used, `pnputil` | yes | works: address and pings on a 82574L. On a 82576 it gets an address, but pings stay unanswered |
 | Intel network 31.3 | runs, says rightly that there is no card for it | | |
+| OpenVPN's network adapter, tap-windows6 9.27.0 | not used, `pnputil` | yes | works: a small test program opened it like a VPN does and answered pings through it; restarts and taking it out are fine. OpenVPN itself wasn't tried |
 | NVIDIA graphics 621.47 | finishes (its progress page needs Wine Gecko, PawOS offers to fetch it) | yes | not running, see below |
 | AMD chipset software, from a common ASUS board's page | finishes, "installed successfully" | yes, 7 drivers | the security chip's driver loads; GPIO needs GPIOClx, a part of Windows we don't have |
 | ASUS FX505DT network cable (Realtek) | finishes | yes | loads, says there is no real chip, quits cleanly |
