@@ -771,9 +771,15 @@ static BOOL invoke_appwiz(void)
     LONG len;
     BOOL ret;
 
+#ifdef __REACTOS__
+    /* Not control.exe: it doesn't wait for the answer. And two commas, like Windows wants them */
+    static const WCHAR controlW[] = L"\\rundll32.exe";
+    static const WCHAR argsW[] = L" shell32.dll,Control_RunDLL appwiz.cpl,,install_mono";
+#else
     static const WCHAR controlW[] = {'\\','c','o','n','t','r','o','l','.','e','x','e',0};
     static const WCHAR argsW[] =
         {' ','a','p','p','w','i','z','.','c','p','l',' ','i','n','s','t','a','l','l','_','m','o','n','o',0};
+#endif
 
     len = GetSystemDirectoryW(app, MAX_PATH - ARRAY_SIZE(controlW));
     memcpy(app+len, controlW, sizeof(controlW));
@@ -846,6 +852,38 @@ static BOOL get_support_msi(LPCWSTR mono_path, LPWSTR msi_path)
 
     return ret;
 }
+
+#ifdef __REACTOS__
+/* A .NET program starts and there is no .NET: ask the person whether to fetch it.
+ * Not for programs that nobody can see, such as services. */
+BOOL offer_wine_mono(void)
+{
+    WCHAR mono_path[MAX_PATH];
+    USEROBJECTFLAGS flags;
+    HANDLE mutex;
+    BOOL ret;
+
+    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), NULL) ||
+        !(flags.dwFlags & WSF_VISIBLE))
+        return FALSE;
+
+    /* One question at a time, also when several programs start together */
+    mutex = CreateMutexW(NULL, FALSE, L"PawOSOfferMono");
+    if (mutex)
+        WaitForSingleObject(mutex, INFINITE);
+
+    ret = get_mono_path(mono_path, FALSE);
+    if (!ret && invoke_appwiz())
+        ret = get_mono_path(mono_path, FALSE);
+
+    if (mutex)
+    {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+    return ret;
+}
+#endif
 
 static BOOL install_wine_mono(void)
 {
