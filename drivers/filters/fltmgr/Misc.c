@@ -111,3 +111,69 @@ FltReleaseFileNameInformation(
 {
     UNREFERENCED_PARAMETER(FileNameInformation);
 }
+
+/* Splits "\folder\name.ext:stream:type" into pieces. Nothing is copied, the pieces point into FileName. */
+NTSTATUS
+FLTAPI
+FltParseFileName(
+    _In_ PCUNICODE_STRING FileName,
+    _Inout_opt_ PUNICODE_STRING Extension,
+    _Inout_opt_ PUNICODE_STRING Stream,
+    _Inout_opt_ PUNICODE_STRING FinalComponent
+)
+{
+    USHORT Length, Start, End, Dot, i;
+
+    PAGED_CODE();
+
+    if (Extension)
+        RtlInitEmptyUnicodeString(Extension, NULL, 0);
+    if (Stream)
+        RtlInitEmptyUnicodeString(Stream, NULL, 0);
+    if (FinalComponent)
+        RtlInitEmptyUnicodeString(FinalComponent, NULL, 0);
+
+    if (!FileName || (FileName->Length && !FileName->Buffer))
+        return STATUS_INVALID_PARAMETER;
+
+    Length = FileName->Length / sizeof(WCHAR);
+
+    for (Start = Length; Start > 0; Start--)
+    {
+        if (FileName->Buffer[Start - 1] == L'\\')
+            break;
+    }
+
+    for (End = Start; End < Length; End++)
+    {
+        if (FileName->Buffer[End] == L':')
+            break;
+    }
+
+    Dot = End;
+    for (i = Start; i < End; i++)
+    {
+        if (FileName->Buffer[i] == L'.')
+            Dot = i;
+    }
+
+    if (Extension && Dot + 1 < End)
+    {
+        Extension->Buffer = &FileName->Buffer[Dot + 1];
+        Extension->Length = Extension->MaximumLength = (End - Dot - 1) * sizeof(WCHAR);
+    }
+
+    if (Stream && End < Length)
+    {
+        Stream->Buffer = &FileName->Buffer[End];
+        Stream->Length = Stream->MaximumLength = (Length - End) * sizeof(WCHAR);
+    }
+
+    if (FinalComponent && Start < End)
+    {
+        FinalComponent->Buffer = &FileName->Buffer[Start];
+        FinalComponent->Length = FinalComponent->MaximumLength = (End - Start) * sizeof(WCHAR);
+    }
+
+    return STATUS_SUCCESS;
+}

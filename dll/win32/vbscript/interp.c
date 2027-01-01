@@ -1946,6 +1946,51 @@ static HRESULT var_cmp(exec_ctx_t *ctx, VARIANT *l, VARIANT *r)
     return VarCmp(l, r, ctx->script->lcid, 0);
  }
 
+static BOOL is_number_type(VARTYPE vt)
+{
+    switch(vt) {
+    case VT_I1: case VT_I2: case VT_I4: case VT_I8: case VT_INT:
+    case VT_UI1: case VT_UI2: case VT_UI4: case VT_UI8: case VT_UINT:
+    case VT_R4: case VT_R8: case VT_CY: case VT_DECIMAL: case VT_BOOL:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static HRESULT interp_cmpliteral(exec_ctx_t *ctx)
+{
+    const unsigned literals = ctx->instr->arg1.uint;
+    VARIANT *l, *r, *change, v;
+    HRESULT hres;
+
+    TRACE("%u\n", literals);
+
+    hres = stack_assume_val(ctx, 0);
+    if(SUCCEEDED(hres))
+        hres = stack_assume_val(ctx, 1);
+    if(FAILED(hres))
+        return hres;
+
+    l = stack_top(ctx, 1);
+    r = stack_top(ctx, 0);
+    if(!(V_VT(l) == VT_BSTR && is_number_type(V_VT(r))) &&
+       !(V_VT(r) == VT_BSTR && is_number_type(V_VT(l))))
+        return S_OK;
+
+    /* The literal number wins when both are literals */
+    change = ((V_VT(l) == VT_BSTR) == !!(literals & CMP_NUMBER_LITERAL)) ? l : r;
+    V_VT(&v) = VT_EMPTY;
+    hres = VariantChangeTypeEx(&v, change, ctx->script->lcid, VARIANT_LOCALBOOL,
+                               V_VT(change) == VT_BSTR ? VT_R8 : VT_BSTR);
+    if(FAILED(hres))
+        return hres;
+
+    VariantClear(change);
+    *change = v;
+    return S_OK;
+}
+
 static HRESULT cmp_oper(exec_ctx_t *ctx)
 {
     variant_val_t l, r;

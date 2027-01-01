@@ -6039,7 +6039,7 @@ SetupDiInstallDevice(
         RebootRequired = TRUE;
 
     /* Open device registry key */
-    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_SET_VALUE);
+    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_QUERY_VALUE | KEY_SET_VALUE);
     if (hKey == INVALID_HANDLE_VALUE)
         goto cleanup;
 
@@ -6073,6 +6073,18 @@ SetupDiInstallDevice(
     {
        SetLastError(rc);
        goto cleanup;
+    }
+
+    /* The device has its driver now. Without this, one that had none before keeps its yellow sign */
+    {
+        DWORD ConfigFlags, Size = sizeof(ConfigFlags), Type;
+
+        if (RegQueryValueExW(hKey, REGSTR_VAL_CONFIGFLAGS, NULL, &Type, (BYTE *)&ConfigFlags, &Size) == ERROR_SUCCESS &&
+            Type == REG_DWORD && (ConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL)))
+        {
+            ConfigFlags &= ~(CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL);
+            RegSetValueExW(hKey, REGSTR_VAL_CONFIGFLAGS, 0, REG_DWORD, (const BYTE *)&ConfigFlags, sizeof(ConfigFlags));
+        }
     }
 
     /* Start the device */
