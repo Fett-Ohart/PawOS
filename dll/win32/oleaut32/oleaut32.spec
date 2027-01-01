@@ -417,3 +417,16 @@
 @ stdcall -private DllGetClassObject(ptr ptr ptr)
 @ stdcall -private DllRegisterServer()
 @ stdcall -private DllUnregisterServer()
+# only for NDR64, which connections never agree on here
+@ stub -arch=win64 BSTR_UserFree64
+@ stub -arch=win64 BSTR_UserMarshal64
+@ stub -arch=win64 BSTR_UserSize64
+@ stub -arch=win64 BSTR_UserUnmarshal64
+@ stub -arch=win64 LPSAFEARRAY_UserFree64
+@ stub -arch=win64 LPSAFEARRAY_UserMarshal64
+@ stub -arch=win64 LPSAFEARRAY_UserSize64
+@ stub -arch=win64 LPSAFEARRAY_UserUnmarshal64
+@ stub -arch=win64 VARIANT_UserFree64
+@ stub -arch=win64 VARIANT_UserMarshal64
+@ stub -arch=win64 VARIANT_UserSize64
+@ stub -arch=win64 VARIANT_UserUnmarshal64

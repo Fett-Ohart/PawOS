@@ -497,6 +497,93 @@ PowerWriteDescription(HKEY RootPowerKey, const GUID *SchemeGuid, const GUID *Sub
     return WriteText(SchemeGuid, SubGroup, Setting, L"Description", Buffer, BufferSize);
 }
 
+/* What is known about a setting itself, whatever the plan */
+static LONG
+OpenSetting(const GUID *SubGroup, const GUID *Setting, const ULONG *Choice, BOOL Write, PHKEY Part)
+{
+    WCHAR Path[KEY_CHARS], Names[2 * GUID_CHARS + 1], Number[12] = L"";
+
+    if (!Setting)
+        return ERROR_INVALID_PARAMETER;
+    SettingPath(SubGroup, Setting, Names);
+    if (Choice)
+        swprintf(Number, L"\\%lu", *Choice);
+    swprintf(Path, L"%s\\%s%s", SETTINGS_KEY, Names, Number);
+    if (Write)
+        return RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_SET_VALUE, NULL, Part, NULL);
+    return RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, Part);
+}
+
+DWORD WINAPI
+PowerWriteSettingAttributes(const GUID *SubGroup, const GUID *Setting, DWORD Attributes)
+{
+    HKEY Key = NULL;
+    LONG Error = OpenSetting(SubGroup, Setting, NULL, TRUE, &Key);
+
+    return WriteIndex(Error, Key, L"Attributes", Attributes);
+}
+
+DWORD WINAPI
+PowerReadSettingAttributes(const GUID *SubGroup, const GUID *Setting)
+{
+    DWORD Attributes = 0;
+    HKEY Key;
+
+    if (OpenSetting(SubGroup, Setting, NULL, FALSE, &Key) == ERROR_SUCCESS)
+    {
+        if (ReadIndex(Key, L"Attributes", &Attributes) != ERROR_SUCCESS)
+            Attributes = 0;
+        RegCloseKey(Key);
+    }
+    return Attributes;
+}
+
+DWORD WINAPI
+PowerReadPossibleFriendlyName(HKEY RootPowerKey, const GUID *SubGroup, const GUID *Setting, ULONG Choice,
+                              PUCHAR Buffer, LPDWORD BufferSize)
+{
+    HKEY Key;
+    LONG Error;
+
+    if (!BufferSize)
+        return ERROR_INVALID_PARAMETER;
+    Error = OpenSetting(SubGroup, Setting, &Choice, FALSE, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegQueryValueExW(Key, L"FriendlyName", NULL, NULL, Buffer, BufferSize);
+    RegCloseKey(Key);
+    return Error;
+}
+
+DWORD WINAPI
+PowerWritePossibleFriendlyName(HKEY RootPowerKey, const GUID *SubGroup, const GUID *Setting, ULONG Choice,
+                               PUCHAR Buffer, DWORD BufferSize)
+{
+    HKEY Key;
+    LONG Error;
+
+    if (!Buffer)
+        return ERROR_INVALID_PARAMETER;
+    Error = OpenSetting(SubGroup, Setting, &Choice, TRUE, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegSetValueExW(Key, L"FriendlyName", 0, REG_SZ, Buffer, BufferSize);
+    RegCloseKey(Key);
+    return Error;
+}
+
+DWORD WINAPI
+PowerRemovePowerSetting(const GUID *SubGroup, const GUID *Setting)
+{
+    WCHAR Path[KEY_CHARS], Names[2 * GUID_CHARS + 1];
+
+    if (!Setting)
+        return ERROR_INVALID_PARAMETER;
+    SettingPath(SubGroup, Setting, Names);
+    swprintf(Path, L"%s\\%s", SETTINGS_KEY, Names);
+    return RegDeleteTreeW(HKEY_LOCAL_MACHINE, Path);
+}
+
 /* The same four functions for "plugged in" (AC) and "on battery" (DC) */
 #define INDEX_FUNCTIONS(Kind, Value) \
 DWORD WINAPI \

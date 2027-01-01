@@ -394,6 +394,60 @@ IsEnclaveTypeSupported(
     return FALSE;
 }
 
+LPVOID
+WINAPI
+CreateEnclave(
+    _In_ HANDLE hProcess,
+    _In_opt_ LPVOID lpAddress,
+    _In_ SIZE_T dwSize,
+    _In_ SIZE_T dwInitialCommitment,
+    _In_ DWORD flEnclaveType,
+    _In_ LPCVOID lpEnclaveInformation,
+    _In_ DWORD dwInfoLength,
+    _Out_opt_ LPDWORD lpEnclaveError)
+{
+    if (lpEnclaveError)
+        *lpEnclaveError = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return NULL;
+}
+
+BOOL
+WINAPI
+LoadEnclaveData(
+    _In_ HANDLE hProcess,
+    _In_ LPVOID lpAddress,
+    _In_ LPCVOID lpBuffer,
+    _In_ SIZE_T nSize,
+    _In_ DWORD flProtect,
+    _In_ LPCVOID lpPageInformation,
+    _In_ DWORD dwInfoLength,
+    _Out_ PSIZE_T lpNumberOfBytesWritten,
+    _Out_opt_ LPDWORD lpEnclaveError)
+{
+    if (lpNumberOfBytesWritten)
+        *lpNumberOfBytesWritten = 0;
+    if (lpEnclaveError)
+        *lpEnclaveError = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+BOOL
+WINAPI
+InitializeEnclave(
+    _In_ HANDLE hProcess,
+    _In_ LPVOID lpAddress,
+    _In_ LPCVOID lpEnclaveInformation,
+    _In_ DWORD dwInfoLength,
+    _Out_opt_ LPDWORD lpEnclaveError)
+{
+    if (lpEnclaveError)
+        *lpEnclaveError = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
 /* One entry per processor. Shared caches aren't looked up: every processor
  * of a node counts as sharing the last one. */
 BOOL
@@ -607,19 +661,6 @@ GetAppContainerNamedObjectPath(
 {
     if (ReturnLength)
         *ReturnLength = 0;
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
-}
-
-BOOL
-WINAPI
-DeriveCapabilitySidsFromName(
-    _In_ LPCWSTR CapName,
-    _Out_ PSID **CapabilityGroupSids,
-    _Out_ DWORD *CapabilityGroupSidCount,
-    _Out_ PSID **CapabilitySids,
-    _Out_ DWORD *CapabilitySidCount)
-{
     SetLastError(ERROR_NOT_SUPPORTED);
     return FALSE;
 }
