@@ -65,6 +65,8 @@ SeclCreateProcessWithLogonW(
     PROFILEINFOW ProfileInfo;
     HANDLE hToken = NULL;
     HANDLE hTargetProcessHandle = NULL;
+    PVOID Environment = NULL;
+    DWORD dwCreationFlags;
 
     ULONG dwError = ERROR_SUCCESS;
     BOOL rc;
@@ -84,6 +86,9 @@ SeclCreateProcessWithLogonW(
         TRACE("ProcessId: %lu\n", pRequest->dwProcessId);
     }
 
+    ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
+    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+
     hTargetProcessHandle = OpenProcess(PROCESS_DUP_HANDLE,
                                        FALSE,
                                        pRequest->dwProcessId);
@@ -93,8 +98,6 @@ SeclCreateProcessWithLogonW(
         WARN("OpenProcess() failed with Error %lu\n", dwError);
         goto done;
     }
-
-    ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
 
     /* Logon */
     rc = LogonUser(pRequest->Username,
@@ -132,8 +135,13 @@ SeclCreateProcessWithLogonW(
 
     /* FIXME: Get startup info from the caller */
 
-    /* Initialize the process information */
-    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+    /* Without an environment from the caller, it gets the one of the new user and not ours */
+    dwCreationFlags = pRequest->dwCreationFlags;
+    if (pRequest->Environment == NULL &&
+        CreateEnvironmentBlock(&Environment, hToken, FALSE))
+    {
+        dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
+    }
 
     /* Create Process */
     rc = CreateProcessAsUserW(hToken,
@@ -142,8 +150,8 @@ SeclCreateProcessWithLogonW(
                               NULL,  // lpProcessAttributes,
                               NULL,  // lpThreadAttributes,
                               FALSE, // bInheritHandles,
-                              pRequest->dwCreationFlags,
-                              pRequest->Environment,  // lpEnvironment,
+                              dwCreationFlags,
+                              Environment ? Environment : pRequest->Environment,  // lpEnvironment,
                               pRequest->CurrentDirectory,
                               &StartupInfo,
                               &ProcessInfo);
@@ -178,6 +186,9 @@ SeclCreateProcessWithLogonW(
     }
 
 done:
+    if (Environment)
+        DestroyEnvironmentBlock(Environment);
+
     if (hTargetProcessHandle)
         CloseHandle(hTargetProcessHandle);
 
