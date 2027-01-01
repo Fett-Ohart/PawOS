@@ -1465,7 +1465,9 @@ BOOLEAN CDefView::LV_DeleteItem(PCUITEMID_CHILD pidl)
 
     _DoFolderViewCB(SFVM_REMOVINGOBJECT, 0, (LPARAM)pidl);
 
-    return m_ListView.DeleteItem(nIndex);
+    BOOLEAN bDeleted = m_ListView.DeleteItem(nIndex);
+    m_Tiles.Rearrange(); // PawOS: close the gap, the headings in My Computer move along
+    return bDeleted;
 }
 
 BOOLEAN CDefView::LV_RenameItem(PCUITEMID_CHILD pidlOld, PCUITEMID_CHILD pidlNew)
@@ -3077,12 +3079,14 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
                 LV_AddItem(child0);
             else
                 LV_UpdateItem(child0);
+            UpdateStatusbar(); // PawOS: how many there are now
             break;
         case SHCNE_RMDIR:
         case SHCNE_DELETE:
         case SHCNE_DRIVEREMOVED:
             if (child0)
                 LV_DeleteItem(child0);
+            UpdateStatusbar();
             break;
         case SHCNE_RENAMEFOLDER:
         case SHCNE_RENAMEITEM:

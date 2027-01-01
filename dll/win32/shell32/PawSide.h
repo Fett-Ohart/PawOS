@@ -136,6 +136,7 @@ public:
     BOOL On() const { return m_On; }
     void Forget();              /* something changed: read the lines and pictures again */
     void LookChanged();
+    void Rearrange() { if (m_On) Apply(); }
     LRESULT OnCustomDraw(NMLVCUSTOMDRAW *draw, BOOL picture, BOOL tags);
 
 private:
