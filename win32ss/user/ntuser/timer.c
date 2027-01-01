@@ -115,6 +115,18 @@ RemoveTimer(PTIMER pTmr)
   if (pTmr)
   {
      RemoveEntryList(&pTmr->ptmrList);
+
+     /* It had run out and was waiting to be picked up. Nobody will do that
+        now, so take the notice back. Left behind, it told the thread forever
+        that a timer waits: GetQueueStatus and MWMO_INPUTAVAILABLE waits came
+        back at once, and Firefox kept a whole core busy with looking. */
+     if (pTmr->flags & TMRF_READY)
+     {
+        pTmr->flags &= ~TMRF_READY;
+        if (pTmr->pti && pTmr->pti->pcti)
+           ClearMsgBitsMask(pTmr->pti, QS_TIMER);
+     }
+
      if ((pTmr->pWnd == NULL) && (!(pTmr->flags & TMRF_SYSTEM))) // System timers are reusable.
      {
         FreeWindowLessTimerId(pTmr->nID);
