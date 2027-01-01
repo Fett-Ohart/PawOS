@@ -101,6 +101,13 @@ The first check against `claude/pawos-clean` (77b59c6b) found 24 functions missi
 
 Still missing as whole DLLs: `mf`, `mfplat`, `mfreadwrite` (only for the video helper `winh264.dll`), `msvcr120` (only for `gldriverquery64.exe`).
 
+### AMD's questions reached Linux without their direction (repaired 2027-01-01)
+
+Found by the NVIDIA thread. libdrm's `drmCommandWrite`, `drmCommandRead` and `drmCommandWriteRead` give `_IOC` a direction that is already in its place, and `pawdrm/include/sys/ioccom.h`
+shifted it once more, so it fell out. Linux then copies nothing in or out. On a real AMD chip every question of RADV and `amdcheck` would have failed. GameKit, 2, 3 and 4 have this mistake, GameKit-5 doesn't.
+The pretend chip never noticed because it only looked at the call's number. Now it refuses a call that has a size but no direction: the old build fails four checks of `amdcheck`, the new one passes,
+and the Vulkan and DirectX 11 cubes run on the pretend Raven and Navi 21 in PawOS. Intel's driver doesn't use these three functions for its work.
+
 ### A false alarm: QEMU's AVX2
 
 With a processor that has AVX2 (`-cpu EPYC`), Steam's drawing helper crashed in PawOS again and again. It's QEMU 8.2.2's fault: Chromium for Linux, run by the same QEMU without PawOS, drew

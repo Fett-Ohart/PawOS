@@ -92,6 +92,12 @@ static void submit(union drm_amdgpu_cs *cs)
 static int call(uint32_t request, void *arg)
 {
     uint32_t nr = request & 0xff;
+    /* Linux copies nothing in or out when the direction bits are missing, so the real driver would see zeros */
+    if ((request >> 16 & 0x3fff) && !(request >> 30))
+    {
+        fprintf(stderr, "pretend: call %08x has a size but no direction\n", request);
+        return -22;
+    }
     switch (nr)
     {
         case 0x00:
