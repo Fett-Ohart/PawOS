@@ -6,6 +6,7 @@ list(APPEND INF_FILES
     bth.inf
     c_image.inf
     camera.inf
+    chipset.inf
     display.inf
     fdc.inf
     flpydisk.inf
