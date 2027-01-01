@@ -86,6 +86,11 @@ VOID
 NTAPI
 InbvAcquireDisplayOwnership(VOID);
 
+VOID
+NTAPI
+InbvNotifyDisplayOwnershipLost(
+    _In_opt_ PVOID Callback);
+
 /* ========================================================================
  * POST (boot) display ownership
  *
@@ -2614,6 +2619,14 @@ DxgkCbAcquirePostDisplayOwnership(
     if (!InbvHasValidGopFrameBuffer())
     {
         PDXGKRNL_ADAPTER Adapter = (PDXGKRNL_ADAPTER)DeviceHandle;
+
+        /*
+         * Started by a BIOS: the boot picture is drawn through the old VGA
+         * window at 0xA0000, which is the start of the card's own memory.
+         * From here on that memory is the driver's (page tables may well be
+         * the first thing in it), so nobody may draw there any more.
+         */
+        InbvNotifyDisplayOwnershipLost(NULL);
 
         DXGKRNL_ERR("DxgkCbAcquirePostDisplayOwnership: "
                      "no GOP framebuffer, trying VBE DISPI fallback\n");

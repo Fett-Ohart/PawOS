@@ -403,8 +403,10 @@ static BOOL Reopen(ENGINE *E)
 
 static void TestBase(void)
 {
-    D3DKMT_HANDLE V = 0, W = 0;
-    VA Va = 0, Wa = 0, Half = 0, Chosen;
+    D3DKMT_HANDLE V = 0, W = 0, L = 0;
+    VA Va = 0, Wa = 0, La = 0, Half = 0, Chosen;
+    volatile UINT64 *Look;
+    CARD_DIARY D;
     ENGINE E;
     NTSTATUS Status;
     DWORD Time;
@@ -440,6 +442,35 @@ static void TestBase(void)
     Status = Go(&E);
     Wait(&E);
     Ok(Wrong(&E, 0, 0, MB / 8, 0, 0x1122334455667788ull) == 0, "the card fills", Status);
+
+    /* The CPU looks into the card's memory: what one writes the other reads. */
+    Ok(Lock(&E, V, &Status) == NULL, "a look into what the CPU can't see: refused", Status);
+    Status = Make(&E, MB, ALLOC_VISIBLE, &L);
+    if (NT_SUCCESS(Status))
+        Status = Resident(&E, L);
+    if (NT_SUCCESS(Status))
+        Status = Map(&E, L, 0, MB, PROT_WRITE, &La);
+    Look = NT_SUCCESS(Status) ? Lock(&E, L, &Status) : NULL;
+    Diary(&D);
+    if (D.Config == 3 || D.Config == 5) /* the kinds whose memory the CPU can't reach */
+        Ok(Look == NULL, "no look into hidden memory", Status);
+    else if (Ok(Look != NULL, "a look into the card's memory", Status))
+    {
+        for (i = 0; i < MB / 8; ++i)
+            Look[i] = Pattern(77, i);
+        Put(&E, CMD_COPY, E.OutVa, La, MB);
+        Status = Go(&E);
+        Wait(&E);
+        r = Wrong(&E, 0, 0, MB / 8, 77, 0);
+        Ok(r == 0, "the card sees what the CPU wrote", r);
+        Put(&E, CMD_FILL, La, MB, 0x5566778811223344ull);
+        Status = Go(&E);
+        Wait(&E);
+        for (i = 0, r = 0; i < MB / 8; ++i)
+            r += (Look[i] != 0x5566778811223344ull);
+        Ok(r == 0, "the CPU sees what the card wrote", r);
+        Unlock(&E, L);
+    }
 
     /* An address of our own choice, across the border of a leaf table. */
     Status = Make(&E, MB, 0, &W);
@@ -1036,7 +1067,7 @@ static void TestFence(void)
 /* More than fits. */
 static void TestFull(void)
 {
-    enum { MANY = 60 };
+    enum { MANY = 120 };
     D3DKMT_HANDLE H[MANY];
     VA Va[MANY];
     CARD_DIARY D;
@@ -1363,6 +1394,8 @@ static int Card(const char *What, UINT Seed)
     Ok(D.BadMemory == 0, "no entry led out of memory", D.BadMemory);
     Ok(D.BadCalls == 0, "the graphics core kept the rules", D.BadCalls);
     Ok(D.PagingFaults == 0, "paging never missed", D.PagingFaults);
+    if (D.Presents != 0)
+        Say("pictures drawn for the desktop: %u\n", D.Presents);
     Say("jobs %u, paging %u, faults %u, flushes %u, entries %u, resets %u + %u\n", D.Jobs, D.PagingJobs,
         D.Faults, D.Flushes, D.EntriesWritten, D.EngineResets, D.CardResets);
     return 0;

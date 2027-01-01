@@ -17,6 +17,8 @@
                                  * C: first entry, D: how many; entries follow */
 #define CMD_REPEAT      6       /* the same with one entry for all */
 #define CMD_FLUSH       7       /* paging only. A: from, B: to (0: all), C: root's offset, D: segment */
+#define CMD_BLIT        8       /* A: where to, B: from, C: bytes per line, lines << 32,
+                                 * D: from one line to the next there, and here << 32 */
 
 #define BY_ADDRESS      (~0ULL)
 
@@ -39,12 +41,13 @@ typedef struct _CARD_JOB_DATA
 /* Comes with each allocation. */
 #define ALLOC_VISIBLE   1       /* the CPU may look into it */
 #define ALLOC_SYSTEM    2       /* stays in system memory */
+#define ALLOC_SCREEN    4       /* the screen shows it, by its physical address */
 
 typedef struct _CARD_ALLOC_DATA
 {
     UINT64  Size;
     UINT32  Flags;
-    UINT32  Reserved;
+    UINT32  Pitch;              /* pictures: bytes from one line to the next */
 } CARD_ALLOC_DATA;
 
 /* The card's own diary (D3DKMTEscape). */
@@ -67,6 +70,7 @@ typedef struct _CARD_DIARY
     UINT32  CardResets;
     UINT32  EntriesWritten;
     UINT32  Processes;          /* alive now */
+    UINT32  Presents;           /* pictures copied for the graphics core, in jobs */
     /* Everything below must stay 0. */
     UINT32  Stale;              /* an old address was used: a FLUSH_TLB is missing */
     UINT32  BadEntries;         /* page table entries that make no sense */

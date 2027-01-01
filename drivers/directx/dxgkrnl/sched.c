@@ -122,6 +122,8 @@ DxgkpFreeDma(_In_ PDXGKRNL_SCHED Sched, _In_opt_ PDXGKRNL_DMA Dma)
     if (Dma == NULL)
         return;
 
+    if (Dma->Mapped)
+        DxgkMmuUnmapKernelBuffer(Sched->Adapter, Dma->VirtualAddress, Dma->Size);
     if (Dma->Backing != NULL)
         DxgkVidMmFreeBufferInAperture(Sched->Adapter, Dma->Backing);
     else if (Dma->Buffer != NULL)
@@ -963,6 +965,8 @@ DxgkpPageInDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
             Status = DxgkVidMmPageIn(Sched->Adapter, Dma->Allocations[i]);
             if (!NT_SUCCESS(Status))
                 break;
+            if (Dma->Mapped)
+                continue;
             Dma->List[i].SegmentId = Dma->Allocations[i]->SegmentId;
             Dma->List[i].PhysicalAddress = Dma->Allocations[i]->PhysicalAddress;
         }
@@ -1253,7 +1257,7 @@ DxgkpSchedThread(_In_ PVOID Parameter)
             }
             if (Dma->Context->Lost)
                 Status = Dma->Context->LostStatus;
-            else if (Dma->Context->Virtual)
+            else if (Dma->Context->Virtual && !Dma->Mapped)
                 Status = Dma->Context->Generation == Sched->Generation ? STATUS_SUCCESS : STATUS_DEVICE_REMOVED;
             else
                 Status = DxgkpPageInDma(Sched, Dma);
@@ -1445,7 +1449,8 @@ DxgkSchedAttachContext(
         return STATUS_SUCCESS;
 
     Context->Info = *Info;
-    if ((Context->Info.DmaBufferSize == 0 && !Context->Virtual) ||
+    if ((Context->Info.DmaBufferSize == 0 && (!Context->Virtual || Context->Device->Process == NULL) &&
+         Context->Device != (Sched->Mmu != NULL ? Sched->Mmu->Device : NULL)) ||
         Context->Info.DmaBufferPrivateDataSize > 1024 * 1024 ||
         Context->Info.DmaBufferSize > 64 * 1024 * 1024 ||
         Context->Info.AllocationListSize > 0x10000 ||
@@ -1518,6 +1523,32 @@ DxgkSchedDetachContext(_In_ PDXGKRNL_CONTEXT Context)
     DxgkpFreeUserBuffers(Context);
 }
 
+/* For our own drawing on a card with page tables: a buffer the GDI process can see. */
+static PDXGKRNL_DMA
+DxgkpAllocateKernelDma(_In_ PDXGKRNL_CONTEXT Context)
+{
+    PDXGKRNL_SCHED Sched = Context->Device->Adapter->Sched;
+    PDXGKRNL_DMA Dma;
+    UINT64 Address;
+
+    Dma = DxgkpAllocateDma(Sched,
+                           Context->Info.DmaBufferSize,
+                           0,
+                           Context->Info.DmaBufferPrivateDataSize,
+                           max(Context->Info.AllocationListSize, DXGK_PRESENT_DESTINATION_INDEX + 1),
+                           max(Context->Info.PatchLocationListSize, 1));
+    if (Dma == NULL)
+        return NULL;
+    if (!NT_SUCCESS(DxgkMmuMapKernelBuffer(Sched->Adapter, Dma->Address, Dma->Size, &Address)))
+    {
+        DxgkpFreeDma(Sched, Dma);
+        return NULL;
+    }
+    Dma->VirtualAddress = Address;
+    Dma->Mapped = TRUE;
+    return Dma;
+}
+
 static PDXGKRNL_DMA
 DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
 {
@@ -1535,9 +1566,11 @@ DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
         if (Dma != NULL)
             break;
 
-        if (Context->DmaCount < (Context->Virtual ? DXGK_SCHED_CONTEXT_RECORDS : DXGK_SCHED_CONTEXT_DMAS))
+        if (Context->DmaCount < (Context->Virtual && Context->Device->Process != NULL ? DXGK_SCHED_CONTEXT_RECORDS : DXGK_SCHED_CONTEXT_DMAS))
         {
-            if (Context->Virtual)
+            if (Context->Virtual && Context->Device->Process == NULL)
+                Dma = DxgkpAllocateKernelDma(Context);
+            else if (Context->Virtual)
                 Dma = DxgkpAllocateDma(Sched, 0, 0, Context->Info.DmaBufferPrivateDataSize, 0, 0);
             else
                 Dma = DxgkpAllocateDma(Sched,
@@ -1621,7 +1654,8 @@ DxgkpFillList(
     for (i = 0; i < Count; ++i)
     {
         Dma->List[i] = Template[i];
-        if (Allocations[i] != NULL && Allocations[i]->Resident)
+        /* With virtual addresses the template has them already, and they stay. */
+        if (Allocations[i] != NULL && Allocations[i]->Resident && !Dma->Mapped)
         {
             Dma->List[i].SegmentId = Allocations[i]->SegmentId;
             Dma->List[i].PhysicalAddress = Allocations[i]->PhysicalAddress;
@@ -1928,11 +1962,30 @@ DxgkSchedPresent(
     DXGK_ALLOCATIONLIST Template[DXGK_PRESENT_DESTINATION_INDEX + 1];
     DXGKARG_PRESENT Args;
     PDXGKRNL_DMA Dma;
-    UINT Offset = 0;
+    UINT Offset = 0, i;
+    BOOLEAN ForProgram = FALSE;
     NTSTATUS Status, More;
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiPresent) == NULL || !Context->Scheduled)
         return STATUS_NOT_SUPPORTED;
+
+    /*
+     * With virtual addresses a program's context only sees what the program
+     * mapped, and our commands have no business in there. We draw for it, once
+     * it's done with what it queued before.
+     */
+    if (Context->Virtual && Context->Device->Process != NULL)
+    {
+        if (DxgkpIsContextLost(Context))
+            return STATUS_DEVICE_REMOVED;
+        DxgkSchedWaitContext(Context);
+        if (DxgkpIsContextLost(Context))
+            return STATUS_DEVICE_REMOVED;
+        Context = DxgkSchedDesktopContext(Adapter);
+        if (Context == NULL)
+            return STATUS_DEVICE_NOT_READY;
+        ForProgram = TRUE;
+    }
 
     RtlZeroMemory(Template, sizeof(Template));
     Allocations[DXGK_PRESENT_SOURCE_INDEX] = Present->Source;
@@ -1952,6 +2005,17 @@ DxgkSchedPresent(
         if (!NT_SUCCESS(Status))
             return Status;
         Template[DXGK_PRESENT_DESTINATION_INDEX].WriteOperation = 1;
+    }
+    for (i = 0; Context->Virtual && i < RTL_NUMBER_OF(Allocations); ++i)
+    {
+        UINT64 Address;
+
+        if (Allocations[i] == NULL)
+            continue;
+        Status = DxgkMmuMapForKernel(Allocations[i], &Address);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Template[i].VirtualAddress = Address;
     }
 
     DxgkpLock(&Context->RenderMutex);
@@ -1990,6 +2054,7 @@ DxgkSchedPresent(
         Args.Flags = Present->Flags;
         Args.DmaBufferSegmentId = Dma->SegmentId;
         Args.DmaBufferPhysicalAddress = Dma->Address;
+        Args.DmaBufferGpuVirtualAddress = Dma->VirtualAddress;
         Args.NumSrcAllocations = Present->Source != NULL ? 1 : 0;
         Args.NumDstAllocations = Present->Destination != NULL ? 1 : 0;
 
@@ -2031,6 +2096,9 @@ DxgkSchedPresent(
 
 Done:
     KeReleaseMutex(&Context->RenderMutex, FALSE);
+    /* The program's next job may write to the same picture, and stands in another row. */
+    if (ForProgram)
+        DxgkSchedWaitContext(Context);
     return Status;
 }
 
@@ -2042,8 +2110,7 @@ DxgkSchedDesktopContext(_In_ PDXGKRNL_ADAPTER Adapter)
     PDXGKRNL_CONTEXT Context;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    /* Cards with their own addresses don't draw the desktop yet, they only do jobs. */
-    if (Sched == NULL || Sched->Mmu != NULL)
+    if (Sched == NULL)
         return NULL;
 
     DxgkpLock(&Sched->MemoryMutex);

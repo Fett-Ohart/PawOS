@@ -33,7 +33,7 @@ typedef enum _DXGKRNL_GPURANGE_KIND
     GpuRangeZero,           /* reserved, reads as zero */
     GpuRangeAllocation,     /* an allocation is mapped here */
     GpuRangeDriver,         /* the miniport reserved it for itself */
-    GpuRangeSystemPage,     /* one page of ours, its physical address is Offset */
+    GpuRangeSystemPage,     /* memory of ours, in one piece, its physical address is Offset */
 } DXGKRNL_GPURANGE_KIND;
 
 typedef struct _DXGKRNL_GPURANGE
@@ -57,7 +57,7 @@ typedef struct _DXGKRNL_GPUSPACE
 {
     LIST_ENTRY                      Entry;
     PDXGKRNL_ADAPTER                Adapter;
-    PEPROCESS                       Process;        /* compared, never followed; NULL: paging */
+    PEPROCESS                       Process;        /* compared, never followed; NULL: ours */
     HANDLE                          hKmdProcess;
     BOOLEAN                         HasKmdProcess;
     BOOLEAN                         Creating;       /* the miniport may reserve addresses */
@@ -75,6 +75,8 @@ typedef struct _DXGKRNL_MMU
     UINT64                          Limit;          /* first address there is no table for */
 
     LIST_ENTRY                      Spaces;
+
+    PDXGKRNL_GPUSPACE               Gdi;            /* the one we draw the desktop in; also in Spaces */
 
     /* The paging process: the one who moves memory and writes page tables. */
     PDXGKRNL_GPUSPACE               System;
@@ -97,8 +99,11 @@ typedef struct _DXGKRNL_MMU
 NTSTATUS DxgkMmuStart(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkMmuStop(_In_ PDXGKRNL_ADAPTER Adapter);
 
-/* Before a miniport's device is made. *KmdProcess: what it calls this process. */
-NTSTATUS DxgkMmuOpenProcess(_In_ PDXGKRNL_ADAPTER Adapter, _In_opt_ PEPROCESS Process, _Out_ PHANDLE KmdProcess);
+/* Before a miniport's device is made. Gdi: ours for drawing. *KmdProcess: what it calls this process. */
+NTSTATUS DxgkMmuOpenProcess(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_opt_ PEPROCESS Process, _In_ BOOLEAN Gdi,
+    _Out_ PHANDLE KmdProcess);
 HANDLE DxgkMmuQueryProcess(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkMmuCloseProcess(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PEPROCESS Process);
 
@@ -124,6 +129,14 @@ NTSTATUS DxgkMmuUpdate(_In_ PDXGKRNL_DEVICE Device, _In_ const D3DDDI_UPDATEGPUV
 NTSTATUS DxgkMmuMapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PHYSICAL_ADDRESS Page, _Out_ UINT64 *Address);
 /* Once the process's jobs are done. */
 VOID DxgkMmuUnmapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PEPROCESS Process, _In_ UINT64 Address);
+
+/* What the jobs of the desktop context use: they run in the GDI process. */
+NTSTATUS DxgkMmuMapKernelBuffer(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PHYSICAL_ADDRESS Memory, _In_ UINT64 Size,
+    _Out_ UINT64 *Address);
+VOID DxgkMmuUnmapKernelBuffer(_In_ PDXGKRNL_ADAPTER Adapter, _In_ UINT64 Address, _In_ UINT64 Size);
+NTSTATUS DxgkMmuMapForKernel(_In_ PDXGKVMM_ALLOCATION Allocation, _Out_ UINT64 *Address);
 
 /* From the memory manager, memory mutex held. */
 NTSTATUS DxgkMmuTransfer(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ BOOLEAN ToSegment);
