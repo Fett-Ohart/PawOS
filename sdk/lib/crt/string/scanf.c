@@ -87,6 +87,13 @@ static int wchar2digit(wchar_t c, int base) {
 #define STRING 1
 #define SECURE 1
 #include "scanf.h"
+
+/* vswscanf_s_l */
+#define WIDE_SCANF 1
+#undef CONSOLE
+#define STRING 1
+#define SECURE 1
+#include "scanf.h"
 #endif /* _LIBCNT_ */
 
 /* vswscanf_l */
@@ -181,7 +188,7 @@ int CDECL wscanf(const wchar_t *format, ...)
 
 
 #ifdef _LIBCNT_
-/* sscanf_s: ntoskrnl exports it to drivers */
+/* sscanf_s and swscanf_s: ntoskrnl exports them to drivers */
 int CDECL sscanf_s(const char *str, const char *format, ...)
 {
     __ms_va_list valist;
@@ -189,6 +196,17 @@ int CDECL sscanf_s(const char *str, const char *format, ...)
 
     __ms_va_start(valist, format);
     res = vsscanf_s_l(str, format, NULL, valist);
+    __ms_va_end(valist);
+    return res;
+}
+
+int CDECL swscanf_s(const wchar_t *str, const wchar_t *format, ...)
+{
+    __ms_va_list valist;
+    int res;
+
+    __ms_va_start(valist, format);
+    res = vswscanf_s_l(str, format, NULL, valist);
     __ms_va_end(valist);
     return res;
 }

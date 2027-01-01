@@ -132,17 +132,24 @@ ConStreamInitEx(
     IN  CON_WRITE_FUNC WriteFunc OPTIONAL)
 {
     /* Parameters validation */
-    if (!Stream || !Handle || (Mode > UTF8Text))
+    if (!Stream || (Mode > UTF8Text))
         return FALSE;
 
 #ifdef USE_CRT
+
+    if (!Handle)
+        return FALSE;
 
     Stream->fStream = (FILE*)Handle;
 
 #else
 
-    if ((HANDLE)Handle == INVALID_HANDLE_VALUE)
-        return FALSE;
+    /*
+     * A program can be started without any standard handles, .NET programs start
+     * others that way. The stream must work then too: what is written goes
+     * nowhere. Leaving here instead left the critical section below
+     * uninitialized, and the first output waited in it forever.
+     */
 
     /*
      * As the user calls us by giving us an existing handle to attach on,

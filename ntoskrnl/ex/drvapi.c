@@ -26,6 +26,7 @@
 #include <ntoskrnl.h>
 #undef ExAllocateTimer
 #undef RtlIsNtDdiVersionAvailable /* the headers send this one to a library */
+#undef RtlIsServicePackVersionInstalled
 #undef ExSetTimer
 #undef ExCancelTimer
 #undef ExDeleteTimer
@@ -928,6 +929,60 @@ PoClearPowerRequest(_Inout_ PVOID PowerRequest, _In_ ULONG Type)
     return STATUS_SUCCESS;
 }
 
+/*
+ * Thermal requests ask another device to slow down or its fan to start. No
+ * driver in PawOS offers that, and a driver learns so from these answers.
+ */
+NTSTATUS
+NTAPI
+PoCreateThermalRequest(
+    _Outptr_ PVOID *ThermalRequest,
+    _In_ PDEVICE_OBJECT TargetDeviceObject,
+    _In_ PDEVICE_OBJECT PolicyDeviceObject,
+    _In_ PVOID Context,
+    _In_ ULONG Flags)
+{
+    UNREFERENCED_PARAMETER(TargetDeviceObject);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Flags);
+
+    return PoCreatePowerRequest(ThermalRequest, PolicyDeviceObject, NULL);
+}
+
+VOID
+NTAPI
+PoDeleteThermalRequest(_Inout_ PVOID ThermalRequest)
+{
+    PoDeletePowerRequest(ThermalRequest);
+}
+
+BOOLEAN
+NTAPI
+PoGetThermalRequestSupport(_In_ PVOID ThermalRequest, _In_ ULONG Type)
+{
+    UNREFERENCED_PARAMETER(ThermalRequest);
+    UNREFERENCED_PARAMETER(Type);
+    return FALSE;
+}
+
+NTSTATUS
+NTAPI
+PoSetThermalPassiveCooling(_Inout_ PVOID ThermalRequest, _In_ UCHAR Throttle)
+{
+    UNREFERENCED_PARAMETER(ThermalRequest);
+    UNREFERENCED_PARAMETER(Throttle);
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+NTAPI
+PoSetThermalActiveCooling(_Inout_ PVOID ThermalRequest, _In_ BOOLEAN Engaged)
+{
+    UNREFERENCED_PARAMETER(ThermalRequest);
+    UNREFERENCED_PARAMETER(Engaged);
+    return STATUS_NOT_SUPPORTED;
+}
+
 VOID
 NTAPI
 PoSetDeviceBusyEx(_Inout_ PULONG IdlePointer)
@@ -1325,6 +1380,76 @@ drv_memcpy_s(void *Dest, size_t Size, const void *Source, size_t Count)
     }
     memcpy(Dest, Source, Count);
     return 0;
+}
+
+drv_errno_t __cdecl
+drv_itoa_s(int Value, char *Dest, size_t Size, int Radix)
+{
+    char Digits[33];
+    ULONG Number = (ULONG)Value, Count = 0;
+    BOOLEAN Minus = FALSE;
+
+    if (!Dest || !Size)
+        return DRV_EINVAL;
+    Dest[0] = 0;
+    if (Radix < 2 || Radix > 36)
+        return DRV_EINVAL;
+
+    if (Radix == 10 && Value < 0)
+    {
+        Minus = TRUE;
+        Number = 0 - Number;
+    }
+    do
+    {
+        Digits[Count++] = "0123456789abcdefghijklmnopqrstuvwxyz"[Number % Radix];
+        Number /= Radix;
+    } while (Number);
+
+    if (Size < (size_t)Count + Minus + 1)
+        return DRV_ERANGE;
+    if (Minus)
+        *Dest++ = '-';
+    while (Count)
+        *Dest++ = Digits[--Count];
+    *Dest = 0;
+    return 0;
+}
+
+char * __cdecl
+drv_strtok_s(char *String, const char *Delimiters, char **Next)
+{
+    char *Start;
+
+    if (!Delimiters || !Next || (!String && !*Next))
+        return NULL;
+
+    Start = String ? String : *Next;
+    while (*Start && strchr(Delimiters, *Start))
+        Start++;
+    String = Start;
+    while (*String && !strchr(Delimiters, *String))
+        String++;
+    if (*String)
+        *String++ = 0;
+    *Next = String;
+    return *Start ? Start : NULL;
+}
+
+/* Version is an NTDDI number, e.g. 0x0A000000: same Windows, this service pack or a later one */
+BOOLEAN
+NTAPI
+RtlIsServicePackVersionInstalled(_In_ ULONG Version)
+{
+    RTL_OSVERSIONINFOEXW Info;
+
+    RtlZeroMemory(&Info, sizeof(Info));
+    Info.dwOSVersionInfoSize = sizeof(Info);
+    if (!NT_SUCCESS(RtlGetVersion((PRTL_OSVERSIONINFOW)&Info)))
+        return FALSE;
+
+    return (Version >> 16) == ((Info.dwMajorVersion << 8) | Info.dwMinorVersion) &&
+           ((Version >> 8) & 0xFF) <= Info.wServicePackMajor;
 }
 
 /* DRIVER PATH, RESOURCES, CLOCK *********************************************/

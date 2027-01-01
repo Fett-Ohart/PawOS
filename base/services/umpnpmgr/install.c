@@ -393,7 +393,7 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
      * desktop while granting the privileges the installation requires. This
      * matches the SYSTEM context already used for boot-time and 2nd-stage
      * setup installs. */
-    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, CREATE_DEFAULT_ERROR_MODE, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
         DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
         goto cleanup;
@@ -964,7 +964,7 @@ CheckDrivers(VOID)
 
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
-    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, CREATE_DEFAULT_ERROR_MODE, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
         DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
         return;

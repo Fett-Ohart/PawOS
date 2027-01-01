@@ -12,6 +12,14 @@ HKLM,"SOFTWARE\Wow6432Node\Classes","SymbolicLinkValue",0x00060000,"\Registry\Ma
 ; Newer (WinRT) classes, by name
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.UISettings","DllPath",0x00020000,"%SystemRoot%\system32\windows.ui.dll"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.UISettings","DllPath",0x00020000,"%SystemRoot%\system32\windows.ui.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonArray","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonObject","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonValue","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonArray","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonObject","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonValue","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.dll"
 
 ; Applications
 HKLM,"SOFTWARE\Classes\Applications\notepad.exe\shell\open\command","",0x00020000,"%SystemRoot%\system32\notepad.exe ""%1"""

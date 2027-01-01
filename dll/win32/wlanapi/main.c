@@ -359,6 +359,20 @@ DWORD WINAPI WlanRegisterNotification(IN HANDLE hClientHandle,
                                         pdwPrevNotifSource);
 }
 
+/* "Virtual stations" are extra Wi-Fi connections on one card. There are none, so nobody hears of one */
+DWORD
+WINAPI
+WlanRegisterVirtualStationNotification(IN HANDLE hClientHandle,
+                                       IN BOOL bRegister,
+                                       IN PVOID pReserved)
+{
+    UNREFERENCED_PARAMETER(bRegister);
+
+    if ((pReserved != NULL) || (hClientHandle == NULL))
+        return ERROR_INVALID_PARAMETER;
+    return ERROR_SUCCESS;
+}
+
 DWORD
 WINAPI
 WlanReasonCodeToString(IN DWORD dwReasonCode,

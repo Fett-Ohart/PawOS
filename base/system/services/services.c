@@ -310,6 +310,10 @@ wWinMain(HINSTANCE hInstance,
         goto done;
     }
 
+    /* Every service inherits this. One that can't start or crashes says so in its error code
+       and the log; a box on the screen of whoever signs in next helps nobody */
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+
     /* Make us critical */
     RtlSetProcessIsCritical(TRUE, NULL, TRUE);
 

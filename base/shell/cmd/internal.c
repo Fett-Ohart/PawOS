@@ -640,6 +640,9 @@ INT CommandExit(LPTSTR param)
          */
         if (bc)
         {
+            /* This counts as the exit code of "cmd /c file.cmd", see _tmain() */
+            bBatchExited = TRUE;
+
             /* Windows' CMD compatibility: Use GOTO :EOF */
             TCHAR EofLabel[] = _T(":EOF");
 
@@ -680,7 +683,7 @@ INT CommandExit(LPTSTR param)
         ++param;
 
     /* Set the errorlevel to the exit code */
-    if (_istdigit(*param))
+    if (_istdigit(*param) || ((*param == _T('-') || *param == _T('+')) && _istdigit(param[1])))
     {
         nErrorLevel = _ttoi(param);
         // if (fSingleCommand == 1) return nErrorLevel;

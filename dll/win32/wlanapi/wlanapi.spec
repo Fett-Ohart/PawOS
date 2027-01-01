@@ -20,6 +20,7 @@
 @ stdcall WlanQueryInterface (ptr ptr ptr ptr ptr ptr ptr)
 @ stdcall WlanReasonCodeToString (long long ptr ptr)
 @ stdcall WlanRegisterNotification (ptr long long ptr ptr ptr ptr)
+@ stdcall WlanRegisterVirtualStationNotification (ptr long ptr)
 @ stdcall WlanRenameProfile (ptr ptr ptr ptr ptr)
 @ stub WlanSaveTemporaryProfile
 @ stdcall WlanScan (ptr ptr ptr ptr ptr)
