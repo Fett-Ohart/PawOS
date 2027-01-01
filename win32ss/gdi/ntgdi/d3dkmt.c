@@ -281,7 +281,6 @@ NtGdiDdDDIGetProcessSchedulingPriorityClass(_In_  HANDLE unnamedParam1,
 {
     UNREFERENCED_PARAMETER(unnamedParam1);
     RETURN_STATUS_IF_NULL(unnamedParam2);
-    RtlZeroMemory(unnamedParam2, sizeof(*unnamedParam2));
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -780,9 +779,8 @@ CapturedDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedP
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetVidPnSourceOwner, unnamedParam1);
 }
 
-NTSTATUS
-WINAPI
-NtGdiDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -960,7 +958,6 @@ NtGdiDdDDIGetPresentQueueEvent(_In_ D3DKMT_HANDLE hAdapter,
     if (!unnamedParam2)
         return STATUS_INVALID_PARAMETER;
     D3DKMT_REQUIRE_HANDLE(hAdapter);
-    *unnamedParam2 = NULL;
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -1726,6 +1723,7 @@ D3DKMT_SYSCALL_INOUT(DdDDIGetScanLine, D3DKMT_GETSCANLINE)
 D3DKMT_SYSCALL_INOUT(DdDDIGetSharedPrimaryHandle, D3DKMT_GETSHAREDPRIMARYHANDLE)
 D3DKMT_SYSCALL_IN(DdDDIInvalidateActiveVidPn, D3DKMT_INVALIDATEACTIVEVIDPN)
 D3DKMT_SYSCALL_INOUT(DdDDILock, D3DKMT_LOCK)
+D3DKMT_SYSCALL_IN(DdDDIUnlock, D3DKMT_UNLOCK)
 D3DKMT_SYSCALL_INOUT(DdDDIOpenResource, D3DKMT_OPENRESOURCE)
 D3DKMT_SYSCALL_IN(DdDDIPollDisplayChildren, D3DKMT_POLLDISPLAYCHILDREN)
 D3DKMT_SYSCALL_INOUT(DdDDIPresent, D3DKMT_PRESENT)
