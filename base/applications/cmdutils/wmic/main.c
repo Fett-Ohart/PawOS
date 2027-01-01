@@ -1,332 +1,576 @@
 /*
- * Copyright 2010 Louis Lenders
- * Copyright 2012 Hans Leidekker for CodeWeavers
- *
- * This library is free software; you can redistribute it and/or
- * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation; either
- * version 2.1 of the License, or (at your option) any later version.
- *
- * This library is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
- * Lesser General Public License for more details.
- *
- * You should have received a copy of the GNU Lesser General Public
- * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+ * PROJECT:     PawOS
+ * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
+ * PURPOSE:     Asks WMI from the command line. Installers and their scripts read its answers.
+ * COPYRIGHT:   Copyright 2010 Louis Lenders
+ *              Copyright 2012 Hans Leidekker for CodeWeavers
  */
 
 #define COBJMACROS
 
 #include <stdio.h>
-#include "windows.h"
-#include "ocidl.h"
-#include "initguid.h"
-#include "objidl.h"
-#include "wbemcli.h"
+#include <wchar.h>
+#include <windows.h>
+#include <ocidl.h>
+#include <initguid.h>
+#include <objidl.h>
+#include <wbemcli.h>
 #include "wmic.h"
 
-#include "wine/debug.h"
-#include "wine/unicode.h"
+#define MAX_TOKENS  256
+#define MAX_PROPS   200
 
-WINE_DEFAULT_DEBUG_CHANNEL(wmic);
-
-static const WCHAR biosW[] =
-    {'b','i','o','s',0};
-static const WCHAR computersystemW[] =
-    {'c','o','m','p','u','t','e','r','s','y','s','t','e','m',0};
-static const WCHAR cpuW[] =
-    {'c','p','u',0};
-static const WCHAR logicaldiskW[] =
-    {'L','o','g','i','c','a','l','D','i','s','k',0};
-static const WCHAR nicW[] =
-    {'n','i','c',0};
-static const WCHAR osW[] =
-    {'o','s',0};
-static const WCHAR processW[] =
-    {'p','r','o','c','e','s','s',0};
-
-static const WCHAR win32_biosW[] =
-    {'W','i','n','3','2','_','B','I','O','S',0};
-static const WCHAR win32_computersystemW[] =
-    {'W','i','n','3','2','_','C','o','m','p','u','t','e','r','S','y','s','t','e','m',0};
-static const WCHAR win32_logicaldiskW[] =
-    {'W','i','n','3','2','_','L','o','g','i','c','a','l','D','i','s','k',0};
-static const WCHAR win32_networkadapterW[] =
-    {'W','i','n','3','2','_','N','e','t','w','o','r','k','A','d','a','p','t','e','r',0};
-static const WCHAR win32_operatingsystemW[] =
-    {'W','i','n','3','2','_','O','p','e','r','a','t','i','n','g','S','y','s','t','e','m',0};
-static const WCHAR win32_processW[] =
-    {'W','i','n','3','2','_','P','r','o','c','e','s','s',0};
-static const WCHAR win32_processorW[] =
-    {'W','i','n','3','2','_','P','r','o','c','e','s','s','o','r',0};
-
-static const struct
+static const struct { PCWSTR alias, class; } alias_map[] =
 {
-    const WCHAR *alias;
-    const WCHAR *class;
-}
-alias_map[] =
-{
-    { biosW, win32_biosW },
-    { computersystemW, win32_computersystemW },
-    { cpuW, win32_processorW },
-    { logicaldiskW, win32_logicaldiskW },
-    { nicW, win32_networkadapterW },
-    { osW, win32_operatingsystemW },
-    { processW, win32_processW }
+    { L"baseboard", L"Win32_BaseBoard" },
+    { L"bios", L"Win32_BIOS" },
+    { L"cdrom", L"Win32_CDROMDrive" },
+    { L"computersystem", L"Win32_ComputerSystem" },
+    { L"cpu", L"Win32_Processor" },
+    { L"csproduct", L"Win32_ComputerSystemProduct" },
+    { L"datafile", L"CIM_DataFile" },
+    { L"desktopmonitor", L"Win32_DesktopMonitor" },
+    { L"diskdrive", L"Win32_DiskDrive" },
+    { L"fsdir", L"Win32_Directory" },
+    { L"logicaldisk", L"Win32_LogicalDisk" },
+    { L"memorychip", L"Win32_PhysicalMemory" },
+    { L"nic", L"Win32_NetworkAdapter" },
+    { L"nicconfig", L"Win32_NetworkAdapterConfiguration" },
+    { L"os", L"Win32_OperatingSystem" },
+    { L"pagefile", L"Win32_PageFileUsage" },
+    { L"partition", L"Win32_DiskPartition" },
+    { L"printer", L"Win32_Printer" },
+    { L"process", L"Win32_Process" },
+    { L"product", L"Win32_Product" },
+    { L"qfe", L"Win32_QuickFixEngineering" },
+    { L"service", L"Win32_Service" },
+    { L"sounddev", L"Win32_SoundDevice" },
+    { L"startup", L"Win32_StartupCommand" },
+    { L"sysaccount", L"Win32_SystemAccount" },
+    { L"sysdriver", L"Win32_SystemDriver" },
+    { L"systemenclosure", L"Win32_SystemEnclosure" },
+    { L"timezone", L"Win32_TimeZone" },
+    { L"useraccount", L"Win32_UserAccount" },
+    { L"volume", L"Win32_Volume" },
 };
 
-static const WCHAR *find_class( const WCHAR *alias )
-{
-    unsigned int i;
+typedef enum { FORMAT_TABLE, FORMAT_LIST, FORMAT_CSV } FORMAT;
 
-    for (i = 0; i < ARRAY_SIZE(alias_map); i++)
-    {
-        if (!strcmpiW( alias, alias_map[i].alias )) return alias_map[i].class;
-    }
-    return NULL;
+typedef struct
+{
+    PWSTR *cells;
+} ROW;
+
+static PWSTR tokens[MAX_TOKENS + 1];
+static BOOL quoted[MAX_TOKENS + 1];
+static int token_count;
+static HANDLE out_file;
+
+static void *alloc(size_t size)
+{
+    void *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+
+    if (!p) ExitProcess(ERROR_NOT_ENOUGH_MEMORY);
+    return p;
 }
 
-static inline WCHAR *strdupW( const WCHAR *src )
+static PWSTR dup_len(PCWSTR src, size_t len)
 {
-    WCHAR *dst;
-    if (!src) return NULL;
-    if (!(dst = HeapAlloc( GetProcessHeap(), 0, (strlenW( src ) + 1) * sizeof(WCHAR) ))) return NULL;
-    strcpyW( dst, src );
+    PWSTR dst = alloc((len + 1) * sizeof(WCHAR));
+
+    memcpy(dst, src, len * sizeof(WCHAR));
     return dst;
 }
 
-static WCHAR *find_prop( IWbemClassObject *class, const WCHAR *prop )
+/*
+ * A console gets the text as it is. A file gets Unicode, as on Windows. A pipe gets
+ * the console's code page: "for /f" and "find" read it, and they can't read Unicode.
+ */
+static void output(HANDLE handle, PCWSTR text)
 {
-    SAFEARRAY *sa;
-    WCHAR *ret = NULL;
-    LONG i, last_index = 0;
-    BSTR str;
+    DWORD count, len = wcslen(text);
 
-    if (IWbemClassObject_GetNames( class, NULL, WBEM_FLAG_ALWAYS, NULL, &sa ) != S_OK) return NULL;
+    if (!len || WriteConsoleW(handle, text, len, &count, NULL)) return;
 
-    SafeArrayGetUBound( sa, 1, &last_index );
-    for (i = 0; i <= last_index; i++)
+    if (GetFileType(handle) == FILE_TYPE_DISK)
     {
-        SafeArrayGetElement( sa, &i, &str );
-        if (!strcmpiW( str, prop ))
-        {
-            ret = strdupW( str );
-            break;
-        }
+        if (!SetFilePointer(handle, 0, NULL, FILE_CURRENT))
+            WriteFile(handle, L"\xfeff", sizeof(WCHAR), &count, NULL);
+        WriteFile(handle, text, len * sizeof(WCHAR), &count, NULL);
     }
-    SafeArrayDestroy( sa );
+    else
+    {
+        UINT cp = GetConsoleOutputCP();
+        int size;
+        char *buf;
+
+        if (!cp) cp = GetOEMCP();
+        size = WideCharToMultiByte(cp, 0, text, len, NULL, 0, NULL, NULL);
+        buf = alloc(size + 1);
+        WideCharToMultiByte(cp, 0, text, len, buf, size, NULL, NULL);
+        WriteFile(handle, buf, size, &count, NULL);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+}
+
+static void print(PCWSTR text)
+{
+    output(out_file, text);
+}
+
+static void print_padded(PCWSTR text, size_t width)
+{
+    size_t len = wcslen(text), i;
+    PWSTR buf = alloc((max(len, width) + 1) * sizeof(WCHAR));
+
+    wcscpy(buf, text);
+    for (i = len; i < width; i++) buf[i] = ' ';
+    print(buf);
+    HeapFree(GetProcessHeap(), 0, buf);
+}
+
+static int fail(int msg)
+{
+    WCHAR buffer[512];
+
+    LoadStringW(GetModuleHandleW(NULL), msg, buffer, ARRAYSIZE(buffer));
+    output(GetStdHandle(STD_ERROR_HANDLE), buffer);
+    return 1;
+}
+
+/* wmic reads its command line by itself: (name="a b") is one word, and so is name="a b" */
+static void split_command_line(PCWSTR p)
+{
+    PCWSTR start;
+    WCHAR quote;
+    int depth;
+
+    /* Our own name */
+    if (*p == '"') { for (p++; *p && *p != '"'; p++) ; if (*p) p++; }
+    else while (*p && !iswspace(*p)) p++;
+
+    while (token_count < MAX_TOKENS)
+    {
+        while (iswspace(*p)) p++;
+        if (!*p) break;
+
+        if (*p == ',') { tokens[token_count++] = dup_len(p++, 1); continue; }
+
+        if (*p == '"')
+        {
+            PWSTR dst = tokens[token_count] = dup_len(p, wcslen(p));
+
+            for (p++; *p && *p != '"'; p++)
+            {
+                if (p[0] == '\\' && p[1] == '"') p++;
+                *dst++ = *p;
+            }
+            *dst = 0;
+            if (*p) p++;
+            quoted[token_count++] = TRUE;
+            continue;
+        }
+
+        start = p;
+        for (quote = 0, depth = 0; *p; p++)
+        {
+            if (quote) { if (*p == quote) quote = 0; continue; }
+            if (*p == '"' || *p == '\'') quote = *p;
+            else if (*p == '(') depth++;
+            else if (*p == ')') depth--;
+            else if (depth <= 0 && (iswspace(*p) || *p == ',')) break;
+        }
+        tokens[token_count++] = dup_len(start, p - start);
+    }
+}
+
+static PWSTR variant_to_text(VARIANT *v)
+{
+    PWSTR ret;
+    VARIANT text;
+
+    if (V_VT(v) == VT_NULL || V_VT(v) == VT_EMPTY) return dup_len(L"", 0);
+    if (V_VT(v) == VT_BOOL) return V_BOOL(v) ? dup_len(L"TRUE", 4) : dup_len(L"FALSE", 5);
+
+    if (V_VT(v) & VT_ARRAY)
+    {
+        VARTYPE type = V_VT(v) & VT_TYPEMASK;
+        LONG i, low = 0, high = -1;
+        size_t len = 1;
+
+        SafeArrayGetLBound(V_ARRAY(v), 1, &low);
+        SafeArrayGetUBound(V_ARRAY(v), 1, &high);
+        ret = dup_len(L"{", 1);
+        for (i = low; i <= high; i++)
+        {
+            VARIANT item;
+            PWSTR part, next;
+            PCWSTR mark = (type == VT_BSTR) ? L"\"" : L"";
+
+            VariantInit(&item);
+            if (type == VT_VARIANT) SafeArrayGetElement(V_ARRAY(v), &i, &item);
+            else
+            {
+                V_VT(&item) = type;
+                SafeArrayGetElement(V_ARRAY(v), &i, &V_UI1(&item));
+            }
+            part = variant_to_text(&item);
+            VariantClear(&item);
+            next = alloc((len + wcslen(part) + 8) * sizeof(WCHAR));
+            _snwprintf(next, len + wcslen(part) + 8, L"%s%s%s%s%s", ret, i > low ? L"," : L"", mark, part, mark);
+            HeapFree(GetProcessHeap(), 0, ret);
+            HeapFree(GetProcessHeap(), 0, part);
+            ret = next;
+            len = wcslen(ret);
+        }
+        { PWSTR all = alloc((len + 2) * sizeof(WCHAR)); _snwprintf(all, len + 2, L"%s}", ret); HeapFree(GetProcessHeap(), 0, ret); ret = all; }
+        return ret;
+    }
+
+    VariantInit(&text);
+    if (VariantChangeType(&text, v, 0, VT_BSTR) != S_OK || !V_BSTR(&text)) return dup_len(L"", 0);
+    ret = dup_len(V_BSTR(&text), SysStringLen(V_BSTR(&text)));
+    VariantClear(&text);
     return ret;
 }
 
-static int output_string( HANDLE handle, const WCHAR *msg, ... )
+static int __cdecl compare_names(const void *a, const void *b)
 {
-    va_list va_args;
-    int len;
-    DWORD count;
-    WCHAR buffer[8192];
-
-    va_start( va_args, msg );
-    len = vsnprintfW( buffer, ARRAY_SIZE(buffer), msg, va_args );
-    va_end( va_args );
-
-    if (!WriteConsoleW( handle, buffer, len, &count, NULL ))
-        WriteFile( handle, buffer, len * sizeof(WCHAR), &count, FALSE );
-
-    return count;
+    return _wcsicmp(*(PWSTR *)a, *(PWSTR *)b);
 }
 
-static int output_error( int msg )
+/* The properties to show, by the names the class gives them, in the order of the alphabet */
+static int select_props(IWbemClassObject *obj, PWSTR *wanted, int wanted_count, BOOL must_exist, PWSTR *props)
 {
-    static const WCHAR fmtW[] = {'%','s',0};
-    WCHAR buffer[8192];
+    SAFEARRAY *names;
+    LONG i, last = -1;
+    int count = 0, found = 0, j;
 
-    LoadStringW( GetModuleHandleW(NULL), msg, buffer, ARRAY_SIZE(buffer));
-    return output_string( GetStdHandle(STD_ERROR_HANDLE), fmtW, buffer );
-}
-
-static int output_header( const WCHAR *prop, ULONG column_width )
-{
-    static const WCHAR bomW[] = {0xfeff}, fmtW[] = {'%','-','*','s','\r','\n',0};
-    int len;
-    DWORD count;
-    WCHAR buffer[8192];
-
-    len = snprintfW( buffer, ARRAY_SIZE(buffer), fmtW, column_width, prop );
-
-    if (!WriteConsoleW( GetStdHandle(STD_OUTPUT_HANDLE), buffer, len, &count, NULL )) /* redirected */
+    if (IWbemClassObject_GetNames(obj, NULL, WBEM_FLAG_NONSYSTEM_ONLY, NULL, &names) != S_OK &&
+        IWbemClassObject_GetNames(obj, NULL, WBEM_FLAG_ALWAYS, NULL, &names) != S_OK)
     {
-        WriteFile( GetStdHandle(STD_OUTPUT_HANDLE), bomW, sizeof(bomW), &count, FALSE );
-        WriteFile( GetStdHandle(STD_OUTPUT_HANDLE), buffer, len * sizeof(WCHAR), &count, FALSE );
-        count += sizeof(bomW);
+        return -1;
     }
+    SafeArrayGetUBound(names, 1, &last);
+    for (i = 0; i <= last && count < MAX_PROPS; i++)
+    {
+        BSTR name;
+        BOOL use = !wanted_count;
 
+        if (SafeArrayGetElement(names, &i, &name) != S_OK) continue;
+        for (j = 0; j < wanted_count; j++)
+            if (!_wcsicmp(wanted[j], name)) { use = TRUE; found++; break; }
+        if (use && (wanted_count || wcsncmp(name, L"__", 2))) props[count++] = dup_len(name, wcslen(name));
+        SysFreeString(name);
+    }
+    SafeArrayDestroy(names);
+    if (must_exist && found < wanted_count) return -1;
+    qsort(props, count, sizeof(*props), compare_names);
     return count;
 }
 
-static int output_line( const WCHAR *str, ULONG column_width )
+static void show(FORMAT format, PWSTR *props, int prop_count, ROW *rows, int row_count)
 {
-    static const WCHAR fmtW[] = {'%','-','*','s','\r','\n',0};
-    return output_string( GetStdHandle(STD_OUTPUT_HANDLE), fmtW, column_width, str );
+    int i, j;
+
+    if (format == FORMAT_LIST)
+    {
+        for (i = 0; i < row_count; i++)
+        {
+            print(L"\r\n\r\n");
+            for (j = 0; j < prop_count; j++)
+            {
+                print(props[j]);
+                print(L"=");
+                print(rows[i].cells[j]);
+                print(L"\r\n");
+            }
+        }
+        print(L"\r\n\r\n");
+    }
+    else if (format == FORMAT_CSV)
+    {
+        WCHAR node[MAX_COMPUTERNAME_LENGTH + 1] = L"";
+        DWORD size = ARRAYSIZE(node);
+
+        GetComputerNameW(node, &size);
+        print(L"\r\nNode");
+        for (j = 0; j < prop_count; j++) { print(L","); print(props[j]); }
+        print(L"\r\n");
+        for (i = 0; i < row_count; i++)
+        {
+            print(node);
+            for (j = 0; j < prop_count; j++) { print(L","); print(rows[i].cells[j]); }
+            print(L"\r\n");
+        }
+    }
+    else
+    {
+        size_t *widths = alloc(prop_count * sizeof(*widths));
+
+        for (j = 0; j < prop_count; j++)
+        {
+            widths[j] = wcslen(props[j]);
+            for (i = 0; i < row_count; i++) widths[j] = max(widths[j], wcslen(rows[i].cells[j]));
+            widths[j] += 2;
+        }
+        for (j = 0; j < prop_count; j++) print_padded(props[j], widths[j]);
+        print(L"\r\n");
+        for (i = 0; i < row_count; i++)
+        {
+            for (j = 0; j < prop_count; j++) print_padded(rows[i].cells[j], widths[j]);
+            print(L"\r\n");
+        }
+        print(L"\r\n");
+    }
 }
 
-static int query_prop( const WCHAR *class, const WCHAR *propname )
+static IWbemServices *open_namespace(PCWSTR namespace)
 {
-    static const WCHAR select_allW[] = {'S','E','L','E','C','T',' ','*',' ','F','R','O','M',' ',0};
-    static const WCHAR cimv2W[] = {'R','O','O','T','\\','C','I','M','V','2',0};
-    static const WCHAR wqlW[] = {'W','Q','L',0};
-    HRESULT hr;
-    IWbemLocator *locator = NULL;
+    IWbemLocator *locator;
     IWbemServices *services = NULL;
+    BSTR path;
+
+    CoInitialize(NULL);
+    CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
+                         RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL);
+    if (CoCreateInstance(&CLSID_WbemLocator, NULL, CLSCTX_INPROC_SERVER, &IID_IWbemLocator,
+                         (void **)&locator) != S_OK)
+    {
+        return NULL;
+    }
+    path = SysAllocString(namespace);
+    if (IWbemLocator_ConnectServer(locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services) != S_OK)
+        services = NULL;
+    SysFreeString(path);
+    IWbemLocator_Release(locator);
+    return services;
+}
+
+static int query(IWbemServices *services, PCWSTR class, PCWSTR where, PWSTR *wanted, int wanted_count,
+                 BOOL must_exist, FORMAT format)
+{
     IEnumWbemClassObject *result = NULL;
-    LONG flags = WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY;
-    BSTR path = NULL, wql = NULL, query = NULL;
-    WCHAR *prop = NULL;
-    BOOL first = TRUE;
-    int len, ret = -1;
     IWbemClassObject *obj;
-    ULONG count, width = 0;
-    VARIANT v;
+    PWSTR props[MAX_PROPS], text;
+    ROW *rows = NULL;
+    int prop_count = -1, row_count = 0, space = 0, j;
+    BSTR wql, sql;
+    ULONG count;
+    HRESULT hr;
 
-    WINE_TRACE("%s, %s\n", debugstr_w(class), debugstr_w(propname));
+    text = alloc((wcslen(class) + (where ? wcslen(where) : 0) + 32) * sizeof(WCHAR));
+    _snwprintf(text, wcslen(class) + (where ? wcslen(where) : 0) + 32, where ? L"SELECT * FROM %s WHERE %s" : L"SELECT * FROM %s", class, where);
+    wql = SysAllocString(L"WQL");
+    sql = SysAllocString(text);
+    hr = IWbemServices_ExecQuery(services, wql, sql, WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY,
+                                 NULL, &result);
+    SysFreeString(wql);
+    SysFreeString(sql);
+    HeapFree(GetProcessHeap(), 0, text);
+    if (hr != S_OK || !result) return fail(STRING_INVALID_QUERY);
 
-    CoInitialize( NULL );
-    CoInitializeSecurity( NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
-                          RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL );
-
-    hr = CoCreateInstance( &CLSID_WbemLocator, NULL, CLSCTX_INPROC_SERVER, &IID_IWbemLocator,
-                           (void **)&locator );
-    if (hr != S_OK) goto done;
-
-    if (!(path = SysAllocString( cimv2W ))) goto done;
-    hr = IWbemLocator_ConnectServer( locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services );
-    if (hr != S_OK) goto done;
-
-    len = strlenW( class ) + ARRAY_SIZE(select_allW);
-    if (!(query = SysAllocStringLen( NULL, len ))) goto done;
-    strcpyW( query, select_allW );
-    strcatW( query, class );
-
-    if (!(wql = SysAllocString( wqlW ))) goto done;
-    hr = IWbemServices_ExecQuery( services, wql, query, flags, NULL, &result );
-    if (hr != S_OK) goto done;
-
-    for (;;) /* get column width */
+    while (IEnumWbemClassObject_Next(result, WBEM_INFINITE, 1, &obj, &count) == S_OK && count)
     {
-        IEnumWbemClassObject_Next( result, WBEM_INFINITE, 1, &obj, &count );
-        if (!count) break;
+        if (prop_count < 0 && (prop_count = select_props(obj, wanted, wanted_count, must_exist, props)) < 0)
+        {
+            IWbemClassObject_Release(obj);
+            IEnumWbemClassObject_Release(result);
+            return fail(STRING_INVALID_QUERY);
+        }
+        if (row_count == space)
+        {
+            ROW *more = alloc((space + 64) * sizeof(*rows));
 
-        if (!prop && !(prop = find_prop( obj, propname )))
-        {
-            output_error( STRING_INVALID_QUERY );
-            goto done;
+            if (rows) memcpy(more, rows, space * sizeof(*rows));
+            HeapFree(GetProcessHeap(), 0, rows);
+            rows = more;
+            space += 64;
         }
-        if (IWbemClassObject_Get( obj, prop, 0, &v, NULL, NULL ) == WBEM_S_NO_ERROR)
+        rows[row_count].cells = alloc((prop_count + 1) * sizeof(PWSTR));
+        for (j = 0; j < prop_count; j++)
         {
-            VariantChangeType( &v, &v, 0, VT_BSTR );
-            width = max( strlenW( V_BSTR( &v ) ), width );
-            VariantClear( &v );
+            VARIANT v;
+
+            VariantInit(&v);
+            if (IWbemClassObject_Get(obj, props[j], 0, &v, NULL, NULL) == S_OK)
+                rows[row_count].cells[j] = variant_to_text(&v);
+            else
+                rows[row_count].cells[j] = dup_len(L"", 0);
+            VariantClear(&v);
         }
-        IWbemClassObject_Release( obj );
+        row_count++;
+        IWbemClassObject_Release(obj);
     }
-    width += 2;
+    IEnumWbemClassObject_Release(result);
 
-    IEnumWbemClassObject_Reset( result );
-    for (;;)
+    if (row_count)
+        show(format, props, prop_count, rows, row_count);
+    else
+        output(GetStdHandle(STD_ERROR_HANDLE), L"No Instance(s) Available.\r\n");
+    return 0;
+}
+
+/* process call create "program arguments": the way scripts start something that outlives them */
+static int create_process(PCWSTR command, PCWSTR directory)
+{
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION info;
+    PWSTR line = dup_len(command, wcslen(command));
+    WCHAR text[200];
+
+    if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, directory, &startup, &info))
     {
-        IEnumWbemClassObject_Next( result, WBEM_INFINITE, 1, &obj, &count );
-        if (!count) break;
-
-        if (first)
-        {
-            output_header( prop, width );
-            first = FALSE;
-        }
-        if (IWbemClassObject_Get( obj, prop, 0, &v, NULL, NULL ) == WBEM_S_NO_ERROR)
-        {
-            VariantChangeType( &v, &v, 0, VT_BSTR );
-            output_line( V_BSTR( &v ), width );
-            VariantClear( &v );
-        }
-        IWbemClassObject_Release( obj );
+        _snwprintf(text, ARRAYSIZE(text), L"Out Parameters:\r\ninstance of __PARAMETERS\r\n{\r\n\tReturnValue = %u;\r\n};\r\n",
+                 GetLastError() == ERROR_ACCESS_DENIED ? 2 : 9);
+        print(text);
+        return 0;
     }
-    ret = 0;
+    _snwprintf(text, ARRAYSIZE(text), L"Method execution successful.\r\nOut Parameters:\r\ninstance of __PARAMETERS\r\n{\r\n"
+                   L"\tProcessId = %lu;\r\n\tReturnValue = 0;\r\n};\r\n\r\n", info.dwProcessId);
+    print(text);
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return 0;
+}
 
-done:
-    if (result) IEnumWbemClassObject_Release( result );
-    if (services) IWbemServices_Release( services );
-    if (locator) IWbemLocator_Release( locator );
-    SysFreeString( path );
-    SysFreeString( query );
-    SysFreeString( wql );
-    HeapFree( GetProcessHeap(), 0, prop );
-    CoUninitialize();
-    return ret;
+/* /format:list, /value and so on */
+static BOOL read_format(PCWSTR option, FORMAT *format)
+{
+    if (!_wcsicmp(option, L"/value")) *format = FORMAT_LIST;
+    else if (!_wcsnicmp(option, L"/format:", 8))
+    {
+        option += 8;
+        if (*option == '"') option++;
+        if (!_wcsnicmp(option, L"list", 4) || !_wcsnicmp(option, L"value", 5) || !_wcsnicmp(option, L"textvaluelist", 13))
+            *format = FORMAT_LIST;
+        else if (!_wcsnicmp(option, L"csv", 3))
+            *format = FORMAT_CSV;
+        else if (!_wcsnicmp(option, L"table", 5) || !_wcsnicmp(option, L"texttable", 9))
+            *format = FORMAT_TABLE;
+        else
+            return FALSE;
+    }
+    else return FALSE;
+    return TRUE;
+}
+
+static BOOL is(int i, PCWSTR word)
+{
+    return i < token_count && !quoted[i] && !_wcsicmp(tokens[i], word);
 }
 
 int wmain(int argc, WCHAR *argv[])
 {
-    static const WCHAR getW[] = {'g','e','t',0};
-    static const WCHAR quitW[] = {'q','u','i','t',0};
-    static const WCHAR exitW[] = {'e','x','i','t',0};
-    static const WCHAR pathW[] = {'p','a','t','h',0};
-    static const WCHAR classW[] = {'c','l','a','s','s',0};
-    static const WCHAR contextW[] = {'c','o','n','t','e','x','t',0};
-    const WCHAR *class, *value;
-    int i;
+    static PWSTR brief[] = { (PWSTR)L"Caption", (PWSTR)L"Name", (PWSTR)L"DeviceID", (PWSTR)L"Manufacturer",
+                             (PWSTR)L"ProcessId", (PWSTR)L"State", (PWSTR)L"Size", (PWSTR)L"Version",
+                             (PWSTR)L"SerialNumber" };
+    PWSTR wanted[MAX_PROPS];
+    PCWSTR class = NULL, namespace = L"ROOT\\CIMV2", where = NULL;
+    FORMAT format = FORMAT_TABLE;
+    IWbemServices *services;
+    BOOL is_list = FALSE;
+    int i, j, count = 0;
 
-    for (i = 1; i < argc && argv[i][0] == '/'; i++)
-        WINE_FIXME( "command line switch %s not supported\n", debugstr_w(argv[i]) );
+    out_file = GetStdHandle(STD_OUTPUT_HANDLE);
+    split_command_line(GetCommandLineW());
 
-    if (i >= argc)
-        goto not_supported;
-
-    if (!strcmpiW( argv[i], quitW ) ||
-        !strcmpiW( argv[i], exitW ))
+    for (i = 0; i < token_count && tokens[i][0] == '/'; i++)
     {
-        return 0;
-    }
+        PWSTR value = wcschr(tokens[i], ':');
 
-    if (!strcmpiW( argv[i], classW) ||
-        !strcmpiW( argv[i], contextW ))
-    {
-        WINE_FIXME( "command %s not supported\n", debugstr_w(argv[i]) );
-        goto not_supported;
-    }
-
-    if (!strcmpiW( argv[i], pathW ))
-    {
-        if (++i >= argc)
+        if (!value) continue;
+        value++;
+        if (*value == '"') { value++; if (wcschr(value, '"')) *wcschr(value, '"') = 0; }
+        if (!_wcsnicmp(tokens[i], L"/namespace:", 11))
         {
-            output_error( STRING_INVALID_PATH );
-            return 1;
+            while (*value == '\\') value++;
+            namespace = value;
         }
-        class = argv[i];
+        else if (!_wcsnicmp(tokens[i], L"/output:", 8) || !_wcsnicmp(tokens[i], L"/append:", 8))
+        {
+            BOOL append = !_wcsnicmp(tokens[i], L"/append:", 8);
+
+            if (!_wcsicmp(value, L"stdout") || !_wcsicmp(value, L"clipboard")) continue;
+            out_file = CreateFileW(value, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                   append ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (out_file == INVALID_HANDLE_VALUE) return GetLastError();
+            SetFilePointer(out_file, 0, NULL, FILE_END);
+        }
+    }
+
+    if (i >= token_count) return fail(STRING_CMDLINE_NOT_SUPPORTED);
+    if (is(i, L"quit") || is(i, L"exit")) return 0;
+
+    if (is(i, L"path"))
+    {
+        if (++i >= token_count) return fail(STRING_INVALID_PATH);
+        class = tokens[i];
     }
     else
     {
-        class = find_class( argv[i] );
-        if (!class)
+        for (j = 0; j < ARRAYSIZE(alias_map); j++)
+            if (!_wcsicmp(tokens[i], alias_map[j].alias)) class = alias_map[j].class;
+        if (!class) return fail(STRING_ALIAS_NOT_FOUND);
+    }
+    i++;
+
+    if (is(i, L"where"))
+    {
+        if (++i >= token_count) return fail(STRING_INVALID_QUERY);
+        where = tokens[i++];
+    }
+
+    if (is(i, L"call"))
+    {
+        /* "create" is the one scripts use. The rest would need WMI to change things: say that we can't */
+        if (_wcsicmp(class, L"Win32_Process") || !is(i + 1, L"create") || i + 2 >= token_count)
+            return fail(STRING_CMDLINE_NOT_SUPPORTED);
+        return create_process(tokens[i + 2], i + 4 < token_count && is(i + 3, L",") ? tokens[i + 4] : NULL);
+    }
+
+    if (is(i, L"get"))
+    {
+        for (i++; i < token_count; i++)
         {
-            output_error( STRING_ALIAS_NOT_FOUND );
-            return 1;
+            if (!quoted[i] && !wcscmp(tokens[i], L",")) continue;
+            if (!quoted[i] && tokens[i][0] == '/')
+            {
+                if (!read_format(tokens[i], &format)) return fail(STRING_CMDLINE_NOT_SUPPORTED);
+            }
+            else
+            {
+                /* "a,b" in quotes, and Version/value without a space */
+                PWSTR p = tokens[i], end;
+
+                while (*p && count < MAX_PROPS)
+                {
+                    while (*p == ',' || *p == ' ') p++;
+                    for (end = p; *end && *end != ',' && *end != ' ' && *end != '/'; end++) ;
+                    if (*end == '/' && !read_format(end, &format)) return fail(STRING_CMDLINE_NOT_SUPPORTED);
+                    if (end > p && _wcsnicmp(p, L"*", 1)) wanted[count++] = dup_len(p, end - p);
+                    if (*end == '/') break;
+                    p = end;
+                }
+            }
         }
     }
-
-    if (++i >= argc)
-        goto not_supported;
-
-    if (!strcmpiW( argv[i], getW ))
+    else if (is(i, L"list") || i >= token_count)
     {
-        if (++i >= argc)
-            goto not_supported;
-        value = argv[i];
-        return query_prop( class, value );
+        is_list = TRUE;
+        for (i++; i < token_count; i++)
+        {
+            if (is(i, L"full")) format = FORMAT_LIST, count = 0;
+            else if (is(i, L"brief")) for (count = 0; count < ARRAYSIZE(brief); count++) wanted[count] = brief[count];
+            else if (tokens[i][0] == '/' && !read_format(tokens[i], &format)) return fail(STRING_CMDLINE_NOT_SUPPORTED);
+        }
     }
+    else return fail(STRING_CMDLINE_NOT_SUPPORTED);
 
-not_supported:
-    output_error( STRING_CMDLINE_NOT_SUPPORTED );
-    return 1;
+    services = open_namespace(namespace);
+    if (!services) return fail(STRING_INVALID_QUERY);
+    j = query(services, class, where, wanted, count, !is_list, format);
+    IWbemServices_Release(services);
+    CoUninitialize();
+    return j;
 }
