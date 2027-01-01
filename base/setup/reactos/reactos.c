@@ -2222,6 +2222,11 @@ PrepareAndDoCopyThread(
                                  RegistryStatus,
                                  NULL /* SubstSettings */);
     DBG_UNREFERENCED_PARAMETER(ErrorNumber);
+
+    /* The folders "Drivers" and "Extra Files" of the stick. PawOS works without them, so go on in any case. */
+    if (!pSetupData->RepairUpdateFlag && !TakeStickExtras(&pSetupData->USetupData))
+        DPRINT1("Not everything in the folders of the stick could be copied\n");
+
     SendMessageW(UiContext.hWndProgress, PBM_SETPOS, 100, 0);
 
     /*

@@ -68,6 +68,22 @@ cp --remove-destination "$HERE/freeldr.ini" "$W/files/freeldr.ini"
 # "Test this PC" knows the stick by a pawos.log in its root, and saves its report next to it.
 printf 'The start log of this stick is in the folder reactos, in the file debug.log.\r\n' > "$W/files/pawos.log"
 
+# For drivers PawOS doesn't have (media/pawos/WINDOWS-DRIVERS.md, "Giving Setup a driver")
+mkdir -p "$W/files/Drivers" "$W/files/Extra Files"
+cat > "$W/files/Drivers/READ ME.txt" <<'T'
+Does PawOS not know your drive or another part of your PC?
+
+1. Download its driver for Windows 10, 64-bit. If it's a setup program, unpack it first.
+2. Copy the folder with the .inf and .sys files in here.
+3. Start the PC from this stick. PawOS uses the driver right away and installs it.
+
+Only put drivers in here that come from the maker of your PC or of the part.
+T
+cat > "$W/files/Extra Files/READ ME.txt" <<'T'
+Everything you put in here is copied to drive C: when PawOS is installed. Folders stay as they are.
+T
+sed -i 's/$/\r/' "$W/files/Drivers/READ ME.txt" "$W/files/Extra Files/READ ME.txt"
+
 [ "$ADD" ] && cp -r --remove-destination "$ADD/." "$W/files/"
 
 MB=$(( $(du -smL "$W/files" | cut -f1) * 5 / 4 + ROOM ))

@@ -337,6 +337,11 @@ SetWindowResPrintfW(
     _In_ UINT uID,
     ...);
 
+/* stickextras.c */
+BOOL
+TakeStickExtras(
+    _In_ PUSETUP_DATA Setup);
+
 #endif /* _REACTOS_PCH_ */
 
 /* EOF */
