@@ -1277,6 +1277,8 @@ PreprocessUnattend(
 /*
  * Wi-Fi chips read their files when their driver starts, so what a stick has for them (the folder "PawOS Extras")
  * must be there before the devices are installed. Without such a stick this ends at once.
+ * Asked again afterwards: only then does PawOS know what is plugged in with USB, chips and sticks. Those chips get their
+ * files at the restart that ends Setup.
  */
 static VOID
 TakeWifiFilesFromStick(VOID)
@@ -2184,6 +2186,7 @@ InstallReactOS(VOID)
     TakeWifiFilesFromStick();
     if (!CommonInstall(TRUE))
         goto Quit;
+    TakeWifiFilesFromStick();
 
     /* Install the TCP/IP protocol driver */
     ret = InstallNetworkComponent(L"MS_TCPIP");
