@@ -542,3 +542,42 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
 
     return REGDB_E_CLASSNOTREG;
 }
+
+/***********************************************************************
+ *      RoTransformError (combase.@)
+ *
+ * The caller says that it turned one error into another. Nobody keeps track here.
+ */
+BOOL WINAPI RoTransformError(HRESULT old_error, HRESULT new_error, HSTRING message)
+{
+    TRACE("%#lx, %#lx, %s\n", old_error, new_error, debugstr_hstring(message));
+    return old_error != new_error && (FAILED(old_error) || FAILED(new_error));
+}
+
+/***********************************************************************
+ *      RoTransformErrorW (combase.@)
+ */
+BOOL WINAPI RoTransformErrorW(HRESULT old_error, HRESULT new_error, UINT max_len, const WCHAR *message)
+{
+    TRACE("%#lx, %#lx, %u, %p\n", old_error, new_error, max_len, message);
+    return old_error != new_error && (FAILED(old_error) || FAILED(new_error));
+}
+
+/***********************************************************************
+ *      RoRevokeActivationFactories (combase.@)
+ *
+ * RoRegisterActivationFactories keeps nothing either.
+ */
+void WINAPI RoRevokeActivationFactories(void *cookie)
+{
+    TRACE("%p\n", cookie);
+}
+
+/***********************************************************************
+ *      RoUnregisterForApartmentShutdown (combase.@)
+ */
+HRESULT WINAPI RoUnregisterForApartmentShutdown(APARTMENT_SHUTDOWN_REGISTRATION_COOKIE cookie)
+{
+    TRACE("%p\n", cookie);
+    return S_OK;
+}

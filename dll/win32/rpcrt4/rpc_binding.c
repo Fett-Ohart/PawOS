@@ -1984,6 +1984,141 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
     return connection->ops->inquire_client_pid(connection, ClientPID);
 }
 
+/* What a server can ask about the call it is serving. Versions 1 to 3 begin the same way. */
+typedef struct
+{
+    UINT Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    void *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    void *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+    /* version 2 */
+    BOOL KernelModeCaller;
+    ULONG ProtocolSequence;
+    ULONG IsClientLocal;
+    HANDLE ClientPID;
+    ULONG CallStatus;
+    ULONG CallType;
+    void *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+    /* version 3 */
+    ULONG ClientIdentifierBufferLength;
+    BYTE *ClientIdentifier;
+} CALL_ATTRIBUTES;
+
+#define QUERY_SERVER_NAME     0x02
+#define QUERY_CLIENT_NAME     0x04
+#define QUERY_LOCAL_ADDRESS   0x08
+#define QUERY_CLIENT_PID      0x10
+#define QUERY_NO_AUTH_NEEDED  0x40
+
+static RPC_STATUS call_attributes(RPC_BINDING_HANDLE ClientBinding, CALL_ATTRIBUTES *attr, BOOL wide)
+{
+    static const char * const protocols[] = { "ncacn_ip_tcp", "ncacn_np", "ncalrpc", "ncacn_http" };
+    ULONG level = RPC_C_AUTHN_LEVEL_NONE, service = RPC_C_AUTHN_NONE, pid, i;
+    RpcConnection *connection;
+    RpcBinding *binding;
+    RPC_STATUS status;
+
+    TRACE("%p %p\n", ClientBinding, attr);
+
+    if (!attr || !attr->Version || attr->Version > 3)
+        return ERROR_INVALID_PARAMETER;
+
+    binding = ClientBinding ? ClientBinding : RPCRT4_GetThreadCurrentCallHandle();
+    if (!binding)
+        return RPC_S_NO_CALL_ACTIVE;
+    connection = binding->FromConn;
+    if (!connection)
+        return RPC_S_INVALID_BINDING;
+
+    status = rpcrt4_conn_inquire_auth_client(connection, NULL, NULL, &level, &service, NULL, 0);
+    if (status != RPC_S_OK && !(attr->Flags & QUERY_NO_AUTH_NEEDED))
+        return status;
+    attr->AuthenticationLevel = level;
+    attr->AuthenticationService = service;
+    attr->NullSession = FALSE;
+
+    /* Names aren't kept with a connection: empty, as for a caller that gave none */
+    if (attr->Flags & QUERY_SERVER_NAME)
+    {
+        if (attr->ServerPrincipalName && attr->ServerPrincipalNameBufferLength)
+            memset(attr->ServerPrincipalName, 0, min(attr->ServerPrincipalNameBufferLength, wide ? 2 : 1));
+        attr->ServerPrincipalNameBufferLength = 0;
+    }
+    if (attr->Flags & QUERY_CLIENT_NAME)
+    {
+        if (attr->ClientPrincipalName && attr->ClientPrincipalNameBufferLength)
+            memset(attr->ClientPrincipalName, 0, min(attr->ClientPrincipalNameBufferLength, wide ? 2 : 1));
+        attr->ClientPrincipalNameBufferLength = 0;
+    }
+    if (attr->Version == 1)
+        return RPC_S_OK;
+
+    attr->KernelModeCaller = FALSE;
+    attr->ProtocolSequence = 0;
+    for (i = 0; i < ARRAY_SIZE(protocols); i++)
+        if (!strcmp(connection->ops->name, protocols[i]))
+            attr->ProtocolSequence = i + 1;
+    /* 1: from this PC, 3: can't say. A named pipe may come from another one. */
+    attr->IsClientLocal = attr->ProtocolSequence == 3 ? 1 : 3;
+    attr->CallStatus = RPC_S_OK;
+    attr->CallType = 1; /* rctNormal */
+    attr->OpNum = 0;
+    attr->InterfaceUuid = connection->ActiveInterface.SyntaxGUID;
+    attr->ClientPID = NULL;
+    if (attr->Flags & QUERY_CLIENT_PID)
+    {
+        if (!connection->ops->inquire_client_pid)
+            return RPC_S_INVALID_BINDING;
+        status = connection->ops->inquire_client_pid(connection, &pid);
+        if (status != RPC_S_OK)
+            return status;
+        attr->ClientPID = ULongToHandle(pid);
+    }
+    if (attr->Flags & QUERY_LOCAL_ADDRESS)
+    {
+        FIXME("no local address\n");
+        return RPC_S_CANNOT_SUPPORT;
+    }
+    if (attr->Version == 3)
+        attr->ClientIdentifierBufferLength = 0;
+    return RPC_S_OK;
+}
+
+/***********************************************************************
+ *             RpcServerInqCallAttributesA (RPCRT4.@)
+ */
+RPC_STATUS WINAPI RpcServerInqCallAttributesA(RPC_BINDING_HANDLE ClientBinding, void *attributes)
+{
+    return call_attributes(ClientBinding, attributes, FALSE);
+}
+
+/***********************************************************************
+ *             RpcServerInqCallAttributesW (RPCRT4.@)
+ */
+RPC_STATUS WINAPI RpcServerInqCallAttributesW(RPC_BINDING_HANDLE ClientBinding, void *attributes)
+{
+    return call_attributes(ClientBinding, attributes, TRUE);
+}
+
+/***********************************************************************
+ *             RpcServerTestCancel (RPCRT4.@)
+ *
+ * A server never hears that its caller gave up, so for it the call goes on.
+ */
+RPC_STATUS WINAPI RpcServerTestCancel(RPC_BINDING_HANDLE ClientBinding)
+{
+    if (!ClientBinding && !RPCRT4_GetThreadCurrentCallHandle())
+        return RPC_S_NO_CALL_ACTIVE;
+    return RPC_S_CALL_IN_PROGRESS;
+}
+
 /***********************************************************************
  *             I_RpcOpenClientProcess (RPCRT4.@)
  *
