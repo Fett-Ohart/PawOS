@@ -31,6 +31,10 @@ Nothing here has run on a real laptop yet (2026-12-31).
 - `sdk/include/reactos/drivers/pawlaptop.h` has all of it: two doors to the brightness (the graphics card's driver,
   the firmware) and one callback by which drivers report keys. win32k does the work, so the keys also work on the
   sign-in screen. Every window gets the registered message `PawBrightnessChanged` afterwards.
+- The taskbar (`base/shell/explorer/brightness.cpp`) then shows a small sign with a bar that can be dragged. The
+  battery's right-click menu opens it too, for laptops without such keys.
+- A grafted graphics driver offers `\Device\PawBacklight0` by itself when Linux' part registers a backlight. That way
+  has only been compiled so far; drivers joined before 2027-01-01 have to be joined again for it.
 - Known makers: the standard ACPI way, ASUS, HP. What the firmware reports and nobody knows is in the log
   ("Laptop: ..."). The keys for the touchpad, the radio and the keyboard's own light are recognized and do nothing yet.
 

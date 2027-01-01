@@ -45,3 +45,5 @@
 
 /* win32k tells all windows about a new brightness with this registered message. wParam: 0 to 100 */
 #define PAW_BRIGHTNESS_MESSAGE  L"PawBrightnessChanged"
+/* The same message to Shell_TrayWnd with this wParam: show the sign with the slider */
+#define PAW_BRIGHTNESS_ASK      0x1000

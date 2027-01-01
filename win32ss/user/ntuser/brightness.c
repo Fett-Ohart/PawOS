@@ -164,6 +164,30 @@ IntNextLevel(
     return Levels[First];
 }
 
+/* This thread has no desktop, so neither HWND_BROADCAST nor IntAddAtom knows where to go from here */
+static
+VOID
+IntTellNewBrightness(
+    _In_ UCHAR Level)
+{
+    PDESKTOP Desktop = IntGetActiveDesktop();
+    RTL_ATOM Message;
+    HWND *List, *Child;
+
+    if (!Desktop || !Desktop->pDeskInfo->spwnd ||
+        !NT_SUCCESS(RtlAddAtomToAtomTable(gAtomTable, PAW_BRIGHTNESS_MESSAGE, &Message)))
+    {
+        return;
+    }
+
+    List = IntWinListChildren(Desktop->pDeskInfo->spwnd);
+    if (!List)
+        return;
+    for (Child = List; *Child; Child++)
+        UserPostMessage(*Child, Message, Level, 0);
+    ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
 static
 VOID
 IntStepBrightness(
@@ -175,7 +199,6 @@ IntStepBrightness(
     UCHAR Now, New;
     ULONG i, Count;
     BOOL Done;
-    UINT Message;
 
     for (i = 0; i < RTL_NUMBER_OF(Doors); i++)
     {
@@ -195,9 +218,7 @@ IntStepBrightness(
         {
             /* The taskbar shows it, also at the end of the scale, so that the key isn't silent */
             UserEnterExclusive();
-            Message = IntAddAtom(PAW_BRIGHTNESS_MESSAGE);
-            if (Message)
-                UserPostMessage(HWND_BROADCAST, Message, New, 0);
+            IntTellNewBrightness(New);
             UserLeave();
             return;
         }
