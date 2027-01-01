@@ -1,5 +1,5 @@
 /* play.c : the GameKit's step 2. Lists the installed Steam games, puts the 3D parts next to the chosen one and starts it.
-   play.exe [GAME.EXE] plays, play.exe /undo takes the parts out again. GPL-2.0-or-later, Rune Paw.
+   play.exe [GAME.EXE] plays, play.exe /undo [GAME.EXE] takes the parts out again. GPL-2.0-or-later, Rune Paw.
    Build: x86_64-w64-mingw32-gcc -O2 -s -static play.c -o play.exe */
 #include <windows.h>
 #include <stdio.h>
@@ -54,8 +54,9 @@ static int undo(const char*dir){char f[MAX_PATH*2],l[MAX_PATH],t[MAX_PATH*3];snp
 int main(int c,char**v){int back=c>1&&!strcmp(v[1],"/undo"),id=0;char exe[MAX_PATH]="",dir[MAX_PATH],f[MAX_PATH*2],d[400];logf_=fopen(KIT"logs\\play.txt","a");SYSTEMTIME t;GetLocalTime(&t);
  if(logf_)fprintf(logf_,"\n---- %04d-%02d-%02d %02d:%02d\n",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute);
  find();
+ if(back&&c>2){if(!GetFullPathNameA(v[2],MAX_PATH,dir,0)||!there(dir)){both("I can't find %s\n",v[2]);return 1;}*strrchr(dir,'\\')=0;both("%d files taken out again.\n",undo(dir));return 0;}
  if(c>1&&!back){if(!GetFullPathNameA(v[1],MAX_PATH,exe,0)||!there(exe)){both("I can't find %s\n",v[1]);return 1;}for(int i=0;i<games;i++)if(!_strnicmp(exe,g[i].dir,strlen(g[i].dir))&&exe[strlen(g[i].dir)]=='\\')id=g[i].id;}
- else{if(!games){both("I can't find any Steam game. Install one in Steam first, or drag the game's .exe file onto 2-play.\n");return 1;}
+ else{if(!games){both("I can't find any Steam game. Install one in Steam first, or drag the game's .exe file onto %s.\n",back?"5-take-the-parts-out":"2-play");return 1;}
   both(back?"Which game should lose the kit's files?\n\n":"Which game?\n\n");for(int i=0;i<games;i++)both("  %d  %s\n",i+1,g[i].name);both("\n");int i=ask("Type the number and press Enter",games);if(i<0)return 1;both("%s\n",g[i].name);id=g[i].id;search(g[i].dir,0);
   if(back){int n=0;for(int k=0;k<progs;k++){strcpy(dir,p[k].path);*strrchr(dir,'\\')=0;n+=undo(dir);}both("%d files taken out again.\n",n);return 0;}
   if(!progs){both("There is no .exe file in %s. Is the download finished?\n",g[i].dir);return 1;}

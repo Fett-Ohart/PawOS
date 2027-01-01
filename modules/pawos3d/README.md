@@ -36,8 +36,8 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 ## Known problems
 
-- **Our own dxgi can't start on software drawing** ("Failed to initialise output"). Vulkan's loader asks it for the card before it reads the registry,
-  so our loader doesn't ask (`patches/vulkan-loader-no-dxgi.patch`). It finds drivers under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; environment variables don't count for administrators.
+- **The Vulkan loader must not ask our own dxgi for the card:** that runs in a circle through OpenGL and DXVK, and DirectX 11 programs freeze before the first picture. So our loader doesn't ask
+  (`patches/vulkan-loader-no-dxgi.patch`). It finds drivers under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; environment variables don't count for administrators.
 - **Red and blue swapped** with DXVK: a mistake in Mesa's Windows window code, not ours. `patches/mesa-win32-rgba.patch` is the fix for its source.
   The DLL used in the tests was not rebuilt; the same format was changed in the finished file (one byte), which gives the same result.
 - `GetProcessGroupAffinity` and `GetThreadGroupAffinity` are still empty shells. Nothing has failed because of them.
