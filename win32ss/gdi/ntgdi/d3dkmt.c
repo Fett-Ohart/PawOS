@@ -838,11 +838,9 @@ CapturedDdDDICreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOB
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
-    if (unnamedParam1->Info.Type <= 0 ||
-        unnamedParam1->Info.Type >= D3DDDI_SYNCHRONIZATION_TYPE_LIMIT)
-    {
+    /* There are newer kinds than our headers' limit. dxgkrnl knows which it can do. */
+    if (unnamedParam1->Info.Type <= 0)
         return STATUS_INVALID_PARAMETER;
-    }
 
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateSynchronizationObject2, unnamedParam1);
 }
@@ -1217,6 +1215,43 @@ CapturedDdDDISignalSynchronizationObjectFromCpu(_In_ const D3DKMT_SIGNALSYNCHRON
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSignalSynchronizationObjectFromCpu, unnamedParam1);
 }
 
+/* The values are checked in dxgkrnl, who knows which kind of fence it is. */
+static NTSTATUS
+CapturedDdDDIWaitForSynchronizationObjectFromGpu(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1)
+{
+    RETURN_STATUS_IF_NULL(unnamedParam1);
+    D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
+    D3DKMT_REQUIRE_SYNC_COUNT(unnamedParam1->ObjectCount, D3DDDI_MAX_OBJECT_WAITED_ON);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->ObjectHandleArray,
+                                    unnamedParam1->ObjectCount);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForSynchronizationObjectFromGpu, unnamedParam1);
+}
+
+static NTSTATUS
+CapturedDdDDISignalSynchronizationObjectFromGpu(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1)
+{
+    RETURN_STATUS_IF_NULL(unnamedParam1);
+    D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
+    D3DKMT_REQUIRE_SYNC_COUNT(unnamedParam1->ObjectCount, D3DDDI_MAX_OBJECT_SIGNALED);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->ObjectHandleArray,
+                                    unnamedParam1->ObjectCount);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnSignalSynchronizationObjectFromGpu, unnamedParam1);
+}
+
+static NTSTATUS
+CapturedDdDDISignalSynchronizationObjectFromGpu2(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2* unnamedParam1)
+{
+    RETURN_STATUS_IF_NULL(unnamedParam1);
+    D3DKMT_REQUIRE_SYNC_COUNT(unnamedParam1->BroadcastContextCount, D3DDDI_MAX_BROADCAST_CONTEXT);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->BroadcastContextArray,
+                                    unnamedParam1->BroadcastContextCount);
+    if (unnamedParam1->ObjectCount > D3DDDI_MAX_OBJECT_SIGNALED)
+        return STATUS_INVALID_PARAMETER;
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->ObjectHandleArray,
+                                    unnamedParam1->ObjectCount);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnSignalSynchronizationObjectFromGpu2, unnamedParam1);
+}
+
 /* ---- WDDM 2.x contract stubs (validate NULL; full impl pending dxgkrnl) ---- */
 
 NTSTATUS
@@ -1267,12 +1302,17 @@ NtGdiDdDDISubmitCommandToHwQueue(_In_ const struct _D3DKMT_SUBMITCOMMANDTOHWQUEU
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISubmitCommand(_In_ const struct _D3DKMT_SUBMITCOMMAND* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISubmitCommand(_In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
-    return STATUS_NOT_IMPLEMENTED;
+    D3DKMT_REQUIRE_SYNC_COUNT(unnamedParam1->BroadcastContextCount, D3DDDI_MAX_BROADCAST_CONTEXT);
+    D3DKMT_REQUIRE_HANDLE(unnamedParam1->BroadcastContext[0]);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pPrivateDriverData,
+                                    unnamedParam1->PrivateDriverDataSize);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->HistoryBufferArray,
+                                    unnamedParam1->NumHistoryBuffers);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnSubmitCommand, unnamedParam1);
 }
 
 NTSTATUS
@@ -1549,12 +1589,14 @@ NtGdiDdDDICancelPresents(_In_ const struct _D3DKMT_CANCEL_PRESENTS* unnamedParam
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateContextVirtual(_Inout_ struct _D3DKMT_CREATECONTEXTVIRTUAL* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateContextVirtual(_Inout_ D3DKMT_CREATECONTEXTVIRTUAL* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
-    return STATUS_NOT_IMPLEMENTED;
+    D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
+    D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pPrivateDriverData,
+                                    unnamedParam1->PrivateDriverDataSize);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateContextVirtual, unnamedParam1);
 }
 
 NTSTATUS
@@ -1592,14 +1634,6 @@ NtGdiDdDDISetSyncRefreshCountWaitTarget(_In_ const struct _D3DKMT_SETSYNCREFRESH
 NTSTATUS
 APIENTRY
 NtGdiDdDDISetVidPnSourceOwner2(_In_ const struct _D3DKMT_SETVIDPNSOURCEOWNER2* unnamedParam1)
-{
-    RETURN_STATUS_IF_NULL(unnamedParam1);
-    return STATUS_NOT_IMPLEMENTED;
-}
-
-NTSTATUS
-APIENTRY
-NtGdiDdDDISignalSynchronizationObjectFromGpu(_In_ const struct _D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
@@ -1775,5 +1809,10 @@ D3DKMT_SYSCALL_INOUT(DdDDIReserveGpuVirtualAddress, D3DDDI_RESERVEGPUVIRTUALADDR
 D3DKMT_SYSCALL_INOUT(DdDDIMapGpuVirtualAddress, D3DDDI_MAPGPUVIRTUALADDRESS)
 D3DKMT_SYSCALL_IN(DdDDIFreeGpuVirtualAddress, D3DKMT_FREEGPUVIRTUALADDRESS)
 D3DKMT_SYSCALL_IN(DdDDIUpdateGpuVirtualAddress, D3DKMT_UPDATEGPUVIRTUALADDRESS)
+D3DKMT_SYSCALL_IN(DdDDISubmitCommand, D3DKMT_SUBMITCOMMAND)
+D3DKMT_SYSCALL_INOUT(DdDDICreateContextVirtual, D3DKMT_CREATECONTEXTVIRTUAL)
 D3DKMT_SYSCALL_IN(DdDDIWaitForSynchronizationObjectFromCpu, D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU)
 D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObjectFromCpu, D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU)
+D3DKMT_SYSCALL_IN(DdDDIWaitForSynchronizationObjectFromGpu, D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU)
+D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObjectFromGpu, D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU)
+D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObjectFromGpu2, D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2)

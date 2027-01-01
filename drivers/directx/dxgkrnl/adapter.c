@@ -55,6 +55,7 @@
 #include "vidmm.h"
 #include "pnp.h"
 #include "context.h"
+#include "gpummu.h"
 
 #include <reactos/arc/arc.h>
 /*
@@ -1379,6 +1380,7 @@ DxgkpFillInterface(
     Interface->DxgkCbWriteDeviceSpace              = DxgkCbWriteDeviceSpace;      /* 0x58 */
     Interface->DxgkCbIsDevicePresent               = (PVOID)DxgkCbIsDevicePresent;   /* 0x60 */
     Interface->DxgkCbGetHandleData                 = (PVOID)DxgkCbGetHandleData;     /* 0x68 */
+    Interface->DxgkCbReserveGpuVirtualAddressRange = (PVOID)DxgkCbReserveGpuVirtualAddressRange;
     Interface->DxgkCbGetHandleParent               = (PVOID)DxgkCbGetHandleParent;   /* 0x70 */
     Interface->DxgkCbEnumHandleChildren            = (PVOID)DxgkCbEnumHandleChildren; /* 0x78 */
     Interface->DxgkCbNotifyInterrupt               = DxgkCbNotifyInterrupt;       /* 0x80 */

@@ -1,0 +1,33 @@
+; A pretend graphics card with its own page tables (WDDM 2) on QEMU's "edu"
+; device, for tests
+
+[Version]
+Signature  = "$Windows NT$"
+Class      = Display
+ClassGUID  = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider   = "PawOS"
+DriverVer  = 01/01/2027,1.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+"PawOS tests" = Cards,NTamd64
+
+[Cards.NTamd64]
+"Pretend graphics card (WDDM 2)" = Card,PCI\VEN_1234&DEV_11E8
+
+[Card.NT]
+CopyFiles = Card.Files
+
+[Card.Files]
+mmucard.sys
+
+[Card.NT.Services]
+AddService = mmucard, 0x00000002, Card.Service
+
+[Card.Service]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\mmucard.sys

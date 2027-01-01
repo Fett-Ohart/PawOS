@@ -1198,8 +1198,191 @@ typedef struct _DXGK_BUILDPAGINGBUFFER_PLACE
     };
 } DXGK_BUILDPAGINGBUFFER_PLACE;
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
 /*
- * The members for GPU page tables (WDDM 2.0) are still missing from the union.
+ * GPU page tables (WDDM 2.0).
+ *
+ * Members, their order and meaning follow Microsoft's public documentation
+ * (windows-driver-docs-ddi, d3dkmddi) and its open-source sample driver
+ * (graphics-driver-samples, compute-only-sample, MIT). The documentation shows
+ * no types. Inferred by us: counts, levels and indices are UINT, sizes, offsets
+ * and GPU addresses are 64 bits wide, enumerations count from 0 in the order of
+ * the documentation.
+ */
+typedef enum _DXGK_PAGETABLEUPDATEMODE
+{
+    DXGK_PAGETABLEUPDATE_CPU_VIRTUAL            = 0,
+    DXGK_PAGETABLEUPDATE_GPU_VIRTUAL            = 1,
+    DXGK_PAGETABLEUPDATE_GPU_PHYSICAL           = 2,
+} DXGK_PAGETABLEUPDATEMODE;
+
+typedef struct _DXGK_QUERYGPUMMUCAPSIN
+{
+    UINT                        PhysicalAdapterIndex;
+} DXGK_QUERYGPUMMUCAPSIN;
+
+typedef struct _DXGK_GPUMMUCAPS
+{
+    union
+    {
+        struct
+        {
+            UINT    ReadOnlyMemorySupported                 : 1;
+            UINT    NoExecuteMemorySupported                : 1;
+            UINT    ZeroInPteSupported                      : 1;
+            UINT    ExplicitPageTableInvalidation           : 1;
+            UINT    CacheCoherentMemorySupported            : 1;
+            UINT    PageTableUpdateRequireAddressSpaceIdle  : 1;
+            UINT    LargePageSupported                      : 1;
+            UINT    DualPteSupported                        : 1;
+            UINT    AllowNonAlignedLargePageAddress         : 1;
+            UINT    SysMem64KBPageSupported                 : 1;
+            UINT    InvalidTlbEntriesNotCached              : 1;
+            UINT    SysMemLargePageSupported                : 1;
+            UINT    CachedPageTables                        : 1;
+            UINT    Reserved                                : 19;
+        };
+        UINT    Value;
+    };
+    DXGK_PAGETABLEUPDATEMODE    PageTableUpdateMode;
+    UINT                        VirtualAddressBitCount;
+    UINT                        LeafPageTableSizeFor64KPagesInBytes;
+    UINT                        PageTableLevelCount;
+    struct
+    {
+        UINT                    SourcePageTableVaInTransfer : 1;
+        UINT                    Reserved                    : 31;
+    } LegacyBehaviors;
+} DXGK_GPUMMUCAPS;
+
+typedef struct _DXGK_QUERYPAGETABLELEVELDESCIN
+{
+    UINT                        LevelIndex;             /* 0: the leaf tables */
+    UINT                        PhysicalAdapterIndex;
+} DXGK_QUERYPAGETABLELEVELDESCIN;
+
+typedef struct _DXGK_PAGE_TABLE_LEVEL_DESC
+{
+    UINT                        PageTableIndexBitCount;
+    UINT                        PageTableSegmentId;
+    UINT                        PagingProcessPageTableSegmentId;
+    UINT                        PageTableSizeInBytes;
+    UINT                        PageTableAlignmentInBytes;
+} DXGK_PAGE_TABLE_LEVEL_DESC;
+
+typedef struct _DXGKARGCB_RESERVEGPUVIRTUALADDRESSRANGE
+{
+    HANDLE                      hDxgkProcess;           /* in  */
+    D3DGPU_SIZE_T               SizeInBytes;            /* in  */
+    D3DGPU_SIZE_T               Alignment;              /* in  */
+    D3DGPU_VIRTUAL_ADDRESS      StartVirtualAddress;    /* out */
+    D3DGPU_VIRTUAL_ADDRESS      BaseAddress;            /* in  */
+    union
+    {
+        struct
+        {
+            UINT                AllowUserModeMapping : 1;
+            UINT                Reserved             : 31;
+        };
+        UINT                    Flags;
+    };
+} DXGKARGCB_RESERVEGPUVIRTUALADDRESSRANGE;
+
+/* One of the three, by the update mode. */
+typedef union _DXGK_PAGETABLEUPDATEADDRESS
+{
+    VOID                       *CpuVirtual;
+    D3DGPU_PHYSICAL_ADDRESS     GpuPhysical;
+    D3DGPU_VIRTUAL_ADDRESS      GpuVirtual;
+} DXGK_PAGETABLEUPDATEADDRESS;
+
+typedef struct _DXGK_UPDATEPAGETABLEFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Repeat                                  : 1;
+            UINT    InitialUpdate                           : 1;
+            UINT    NotifyEviction                          : 1;
+            UINT    Use64KBPages                            : 1;
+            UINT    Reserved                                : 28;
+        };
+        UINT    Value;
+    };
+} DXGK_UPDATEPAGETABLEFLAGS;
+
+typedef enum _DXGK_MEMORY_TRANSFER_DIRECTION
+{
+    DXGK_MEMORY_TRANSFER_LOCAL_TO_SYSTEM        = 0,
+    DXGK_MEMORY_TRANSFER_SYSTEM_TO_LOCAL        = 1,
+    DXGK_MEMORY_TRANSFER_LOCAL_TO_LOCAL         = 2,
+} DXGK_MEMORY_TRANSFER_DIRECTION;
+
+typedef struct _DXGK_TRANSFERVIRTUALFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Src64KBPages                            : 1;
+            UINT    Dst64KBPages                            : 1;
+            UINT    Reserved                                : 30;
+        };
+        UINT    Value;
+    };
+} DXGK_TRANSFERVIRTUALFLAGS;
+
+typedef struct _DXGK_BUILDPAGINGBUFFER_TRANSFERVIRTUAL
+{
+    HANDLE                          hAllocation;
+    UINT64                          AllocationOffsetInBytes;
+    UINT64                          TransferSizeInBytes;
+    D3DGPU_VIRTUAL_ADDRESS          SourceVirtualAddress;
+    D3DGPU_VIRTUAL_ADDRESS          DestinationVirtualAddress;
+    D3DGPU_VIRTUAL_ADDRESS          SourcePageTable;
+    DXGK_MEMORY_TRANSFER_DIRECTION  TransferDirection;
+    DXGK_TRANSFERVIRTUALFLAGS       Flags;
+    D3DGPU_VIRTUAL_ADDRESS          DestinationPageTable;
+} DXGK_BUILDPAGINGBUFFER_TRANSFERVIRTUAL;
+
+typedef struct _DXGK_BUILDPAGINGBUFFER_FILLVIRTUAL
+{
+    HANDLE                          hAllocation;
+    UINT64                          AllocationOffsetInBytes;
+    UINT64                          FillSizeInBytes;
+    UINT                            FillPattern;
+    D3DGPU_VIRTUAL_ADDRESS          DestinationVirtualAddress;
+} DXGK_BUILDPAGINGBUFFER_FILLVIRTUAL;
+
+typedef struct _DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE
+{
+    UINT                            PageTableLevel;
+    HANDLE                          hAllocation;
+    DXGK_PAGETABLEUPDATEADDRESS     PageTableAddress;
+    DXGK_PTE                       *pPageTableEntries;
+    UINT                            StartIndex;
+    UINT                            NumPageTableEntries;
+    UINT                            Reserved0;
+    DXGK_UPDATEPAGETABLEFLAGS       Flags;
+    UINT64                          DriverProtection;
+    UINT64                          AllocationOffsetInBytes;
+    HANDLE                          hProcess;
+    DXGK_PAGETABLEUPDATEMODE        UpdateMode;
+    DXGK_PTE                       *pPageTableEntries64KB;
+    D3DGPU_VIRTUAL_ADDRESS          FirstPteVirtualAddress;
+} DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE;
+
+typedef struct _DXGK_BUILDPAGINGBUFFER_FLUSHTLB
+{
+    D3DGPU_PHYSICAL_ADDRESS         RootPageTableAddress;
+    HANDLE                          hProcess;
+    D3DGPU_VIRTUAL_ADDRESS          StartVirtualAddress;
+    D3DGPU_VIRTUAL_ADDRESS          EndVirtualAddress;      /* both 0: everything */
+} DXGK_BUILDPAGINGBUFFER_FLUSHTLB;
+#endif /* WDDM 2.0 */
+
+/*
  * The documentation gives no size for the union, so where hSystemContext and
  * what follows it lie is our best reading, not proven.
  */
@@ -1298,6 +1481,12 @@ typedef struct _DXGKARG_BUILDPAGINGBUFFER
                 D3DGPU_VIRTUAL_ADDRESS      GpuVirtualAddress;
             } Destination;
         } InitContextResource;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+        DXGK_BUILDPAGINGBUFFER_TRANSFERVIRTUAL      TransferVirtual;
+        DXGK_BUILDPAGINGBUFFER_FILLVIRTUAL          FillVirtual;
+        DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE      UpdatePageTable;
+        DXGK_BUILDPAGINGBUFFER_FLUSHTLB             FlushTlb;
 #endif
     };
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
@@ -2016,6 +2205,12 @@ typedef struct _DXGKARGCB_NOTIFY_INTERRUPT_DATA
             D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
             UINT                            ProgressId;
         } DisplayOnlyPresentProgress;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+        struct      /* more follows that we don't use; its types aren't documented */
+        {
+            UINT                            FaultedFenceId;
+        } DmaPageFaulted;
+#endif
     };
     DXGKCB_NOTIFY_INTERRUPT_DATA_FLAGS      Flags;
 } DXGKARGCB_NOTIFY_INTERRUPT_DATA, *PDXGKARGCB_NOTIFY_INTERRUPT_DATA;

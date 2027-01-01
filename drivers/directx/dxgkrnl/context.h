@@ -44,6 +44,15 @@ DxgkProcessCleanup(
     _In_     HANDLE                 ProcessId,
     _In_opt_ PPS_CREATE_NOTIFY_INFO CreateInfo);
 
+/* A device of this process, held until DxgkReleaseDevice. NULL if there's none. */
+PDXGKRNL_DEVICE
+DxgkReferenceDevice(
+    _In_ D3DKMT_HANDLE Handle);
+
+VOID
+DxgkReleaseDevice(
+    _In_ PDXGKRNL_DEVICE Device);
+
 /* A context by its handle, held until DxgkReleaseContext. NULL if there's none. */
 PDXGKRNL_CONTEXT
 DxgkReferenceContext(
@@ -64,6 +73,23 @@ DxgkCreateKernelContext(
     _In_  PDXGKRNL_DEVICE   Device,
     _In_  UINT              NodeOrdinal,
     _Out_ PDXGKRNL_CONTEXT *OutContext);
+
+/* The paging process's own, for cards with page tables (gpummu.c). */
+NTSTATUS
+DxgkCreateSystemDevice(
+    _In_  PDXGKRNL_ADAPTER  Adapter,
+    _Out_ PDXGKRNL_DEVICE  *OutDevice);
+
+NTSTATUS
+DxgkCreateSystemContext(
+    _In_  PDXGKRNL_DEVICE   Device,
+    _In_  UINT              NodeOrdinal,
+    _Out_ PDXGKRNL_CONTEXT *OutContext);
+
+/* D3DKMTCreateContextVirtual */
+NTSTATUS
+DxgkCreateContextVirtual(
+    _Inout_ D3DKMT_CREATECONTEXTVIRTUAL *Create);
 
 VOID
 DxgkDestroyKernelDevice(

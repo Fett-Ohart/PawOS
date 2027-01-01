@@ -652,6 +652,8 @@ static VOID InitServiceTable(VOID)
     IMPLEMENT_SERVICE(GdiDdDDIPresentMultiPlaneOverlay3);
     IMPLEMENT_SERVICE(GdiDdDDIGetPresentQueueEvent);
     IMPLEMENT_SERVICE(GdiDdDDIShareObjects);
+    IMPLEMENT_SERVICE(GdiDdDDIWaitForSynchronizationObjectFromGpu);
+    IMPLEMENT_SERVICE(GdiDdDDISignalSynchronizationObjectFromGpu2);
     IMPLEMENT_SERVICE(UserActivateKeyboardLayout);
     IMPLEMENT_SERVICE(UserAssociateInputContext);
     IMPLEMENT_SERVICE(UserAttachThreadInput);
