@@ -40,7 +40,7 @@ WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE Token);
 #define MAX_CONNECTIONS     256
 #define MAX_SESSIONS        256
 #define MAX_RING_FRAMES     (ENGINE_RATE * 10)
-#define IDLE_CLOSE_MS       1500
+#define IDLE_CLOSE_MS       10000   /* Silence goes on that long, or each click would start and stop the chip */
 #define RETRY_MS            500
 #define JACK_CHECK_MS       700
 #define LOOK_MS             2000    /* For users who sign out */

@@ -1700,15 +1700,21 @@ CHDACodec::SetConverter(
     UCHAR StreamId,
     USHORT ConverterFormat)
 {
-    NTSTATUS Status;
+    USHORT Stream = (USHORT)((StreamId & 0xf) << 4);
+    ULONG Now;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    /* Only what's new: some chips pop at each of these, and every little system sound comes by here */
 
     /* stream tag in bits 7:4, channel (lowest of the stream) in bits 3:0 */
-    Status = CodecWrite(Nid, HDA_VERB_SET_CHANNEL_STREAMID,
-                        (USHORT)((StreamId & 0xf) << 4));
+    if (!NT_SUCCESS(CodecRead(Nid, HDA_VERB_GET_CHANNEL_STREAMID, 0, &Now)) || (Now & 0xff) != Stream)
+        Status = CodecWrite(Nid, HDA_VERB_SET_CHANNEL_STREAMID, Stream);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    return CodecWrite16(Nid, HDA_VERB16_SET_STREAM_FORMAT, ConverterFormat);
+    if (!NT_SUCCESS(CodecRead(Nid, HDA_VERB_GET_STREAM_FORMAT, 0, &Now)) || (Now & 0xffff) != ConverterFormat)
+        Status = CodecWrite16(Nid, HDA_VERB16_SET_STREAM_FORMAT, ConverterFormat);
+    return Status;
 }
 
 STDMETHODIMP_(BOOLEAN)
