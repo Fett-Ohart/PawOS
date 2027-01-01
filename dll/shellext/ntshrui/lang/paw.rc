@@ -1,0 +1,45 @@
+/* PawOS folder sharing: English, for every language until somebody translates it */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_SHARING DIALOGEX 0, 0, 240, 220
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Sharing"
+FONT 8, "MS Shell Dlg", 0, 0, 0x0
+BEGIN
+    GROUPBOX "Share with the other PCs in your home", -1, 7, 5, 226, 62
+    AUTOCHECKBOX "&Share this folder on the network", IDC_SHARE, 16, 19, 210, 10
+    LTEXT "Share &name:", IDC_NAME_LABEL, 28, 35, 50, 9
+    EDITTEXT IDC_NAME, 80, 33, 146, 13, ES_AUTOHSCROLL
+    AUTOCHECKBOX "&Allow network users to change my files", IDC_CHANGE, 28, 51, 198, 10
+    GROUPBOX "What others type to get in", -1, 7, 72, 226, 58
+    LTEXT "&User name:", IDC_USER_LABEL, 16, 86, 62, 9
+    EDITTEXT IDC_USER, 80, 84, 146, 13, ES_AUTOHSCROLL
+    LTEXT "&Password:", IDC_PASSWORD_LABEL, 16, 102, 62, 9
+    EDITTEXT IDC_PASSWORD, 80, 100, 146, 13, ES_AUTOHSCROLL | ES_PASSWORD
+    LTEXT "The same for every folder you share.", IDC_USER_NOTE, 80, 116, 146, 9
+    GROUPBOX "Which network is your home?", IDC_NETWORKS_LABEL, 7, 135, 226, 47
+    CONTROL "", IDC_NETWORKS, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | WS_TABSTOP | WS_BORDER, 16, 148, 210, 28
+    LTEXT "", IDC_STATUS, 9, 187, 222, 28
+END
+
+STRINGTABLE
+BEGIN
+    IDS_MENU            "S&haring and Security..."
+    IDS_TITLE           "Sharing"
+    IDS_BAD_NAME        "Pick a share name without these signs: \\ / : * ? "" < > |"
+    IDS_TAKEN_NAME      "You already share another folder with the name ""%s"". Pick a different share name."
+    IDS_NO_USER         "Type a user name. Others need it to get in."
+    IDS_SHORT_PASSWORD  "Pick a password with at least 8 characters. Others need it to get in."
+    IDS_NO_NETWORK      "Tick the network that is your home. Folders are only shared there, never in a cafe or a hotel."
+    IDS_FAILED          "That didn't work: %s"
+    IDS_ADDRESS         "Other PCs open it as %s"
+    IDS_NOT_SHARED      "This folder is not shared. Nobody else can see it."
+    IDS_FORBIDDEN       "PawOS itself lives here, so this can't be shared. Pick or make another folder, for example in My Documents."
+    IDS_NO_ADMIN        "Only somebody who looks after this PC (an administrator) can share folders."
+    IDS_NETWORK         "%s (%s)"
+    IDS_NO_CARD         "This PC isn't connected to a network right now."
+    IDS_REMARK          ""
+    IDS_NOT_HOME        "Shared, but this PC isn't on your home network right now, so nobody can get in."
+    IDS_INSIDE          "Others can already open this folder, because it is inside %s, which you share."
+    IDS_FULL            "You already share 32 folders, and that's the most PawOS can do. Stop sharing one of them first."
+END

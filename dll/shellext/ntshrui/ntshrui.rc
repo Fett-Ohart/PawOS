@@ -1,0 +1,19 @@
+#include <windef.h>
+#include <winuser.h>
+#include <commctrl.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Folder sharing in Explorer"
+#define REACTOS_STR_INTERNAL_NAME     "ntshrui"
+#define REACTOS_STR_ORIGINAL_FILENAME "ntshrui.dll"
+#include <reactos/version.rc>
+
+#include <reactos/manifest_dll.rc>
+
+IDR_SHARING REGISTRY "ntshrui.rgs"
+
+/* UTF-8 */
+#pragma code_page(65001)
+
+#include "lang/paw.rc"
