@@ -72,6 +72,7 @@ typedef struct _GUI_CONSOLE_DATA
     HCURSOR hCursor;            /* Handle to the mouse cursor */
     INT  MouseCursorRefCount;   /* The reference counter associated with the mouse cursor. >= 0 and the cursor is shown; < 0 and the cursor is hidden. */
     BOOL IgnoreNextMouseEvent;  /* Used when we need to not process a mouse event */
+    BOOL IgnoreNextChar;        /* The key was for us, so its WM_CHAR, already on the way, is too */
 
     BOOL HackCORE8394IgnoreNextMove; /* HACK FOR CORE-8394. See conwnd.c!OnMouse for more details. */
 

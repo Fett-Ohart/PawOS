@@ -1187,6 +1187,15 @@ OnKey(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
 
     ActiveBuffer = GuiData->ActiveBuffer;
 
+    /* Without this, copying with Ctrl-C would also send a Ctrl-C to the program */
+    if (msg == WM_CHAR && GuiData->IgnoreNextChar)
+    {
+        GuiData->IgnoreNextChar = FALSE;
+        goto Quit;
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+        GuiData->IgnoreNextChar = FALSE;
+
     if (GuiData->Selection.dwFlags & CONSOLE_SELECTION_IN_PROGRESS)
     {
         WORD VirtualKeyCode = LOWORD(wParam);
@@ -1199,11 +1208,13 @@ OnKey(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             /* Copy (and clear) selection if ENTER, Ctrl-C or Ctrl-Ins are pressed */
             Copy(GuiData);
+            GuiData->IgnoreNextChar = TRUE;
             goto Quit;
         }
         else if (VirtualKeyCode == VK_ESCAPE)
         {
             /* Cancel selection if ESC is pressed */
+            GuiData->IgnoreNextChar = TRUE;
             UpdateSelection(GuiData, NULL, NULL);
             goto Quit;
         }
@@ -1340,12 +1351,16 @@ OnKey(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
                  (wParam == VK_INSERT && Shift && !Control) )
             {
                 Paste(GuiData);
+                GuiData->IgnoreNextChar = TRUE;
                 goto Quit;
             }
 
             /* Nothing is selected: don't let Ctrl-Shift-C end the program */
             if (wParam == 'C' && Control && Shift)
+            {
+                GuiData->IgnoreNextChar = TRUE;
                 goto Quit;
+            }
         }
 
         Message.hwnd = GuiData->hWindow;
