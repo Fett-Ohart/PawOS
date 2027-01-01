@@ -360,7 +360,9 @@ static VOID ForgetLine(PI2CHID_EXTENSION Ext, PCSTR Why)
     Ext->Line = NULL;
 }
 
-/* What a touchpad really says can only be seen on a real one, so leave a sample in the log */
+/*
+ * What a touchpad really says can only be seen on a real one, so leave a sample in the log.
+ * Never of another device: a keyboard's would be what somebody types */
 static VOID LogReport(PI2CHID_EXTENSION Ext, ULONG Length)
 {
     CHAR Text[3 * 24 + 1];
@@ -456,9 +458,11 @@ static VOID NTAPI PollThread(PVOID Context)
 
             Now = LastNews = NowMs();
             Awake = TRUE;
-            LogReport(Ext, Length);
             if (Ext->Synthetic)
+            {
+                LogReport(Ext, Length);
                 PadReport(&Ext->Pad, Ext->Input + 2, Length - 2, Now);
+            }
             else
                 Enqueue(Ext, Ext->Input + 2, Length - 2);
         }
