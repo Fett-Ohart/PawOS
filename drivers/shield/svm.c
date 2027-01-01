@@ -41,10 +41,10 @@ void SvmExit(REGS*r,VCPU*v)
 static const char*svm_missing(void)
 {
     u32 q[4];
-    cpuid(0x80000000,0,q); if(q[0]<0x8000000A) return "this processor has no AMD-V";
-    cpuid(0x80000001,0,q); if(!(q[2]&4)) return "this processor has no AMD-V, or something else uses it";
-    if(rdmsr(0xC0010114)&0x10) return "AMD-V is switched off in the BIOS";
-    cpuid(0x8000000A,0,q); if(!(q[3]&1)) return "this processor has no nested paging";
+    cpuid(0x80000000,0,q); if(q[0]<0x8000000A) return Why=SHIELD_NO_CHIP,"this processor has no AMD-V";
+    cpuid(0x80000001,0,q); if(!(q[2]&4)) return Why=SHIELD_NO_CHIP,"this processor has no AMD-V, or something else uses it";
+    if(rdmsr(0xC0010114)&0x10) return Why=SHIELD_BIOS_OFF,"AMD-V is switched off in the BIOS";
+    cpuid(0x8000000A,0,q); if(!(q[3]&1)) return Why=SHIELD_NO_CHIP,"this processor has no nested paging";
     HasNrip=q[3]&8; return 0;
 }
 static int svm_prepare(void)

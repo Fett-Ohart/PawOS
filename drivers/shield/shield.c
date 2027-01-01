@@ -155,7 +155,7 @@ static void *in_copy(void*p){return Image+((u8*)p-Start);}
 static u64 *step(u64*t,u32 i){if(!(t[i]&1)){u64*n=take(4096);if(!n)return 0;t[i]=apa(n)|3;return n;}return (u64*)(Arena+((t[i]&~0xFFFULL)-ArenaPa));}
 /* The address of a function in asm.S, without asking the loader */
 #define ADDR(f) ({void*p_;asm("lea " #f "(%%rip),%0":"=r"(p_));p_;})
-static u32 Width;
+static u32 Width,Why;
 
 #include "svm.c"
 #include "vmx.c"
@@ -189,23 +189,29 @@ static void kernel_text(u64*start,u64*len)
     for(k=0;k<cnt;k++,s+=40) if(!__builtin_memcmp(s,".text\0",6)){*start=(u64)b+*(u32*)(s+12);*len=*(u32*)(s+8);}
 }
 
-/* Writes down how it went, for people and for "Test this PC": Services\PawShield\Parameters, "Report" */
-static WCHAR KeyName[260]; static char Story[512]; static u32 Told;
-static void tell(const char*fmt,u64 a,u64 b)
+/* Writes down how it went, for people and for "Test this PC": Services\PawShield\Now */
+static WCHAR KeyName[260],NowName[260]; static char Story[512]; static u32 Told,Reason;
+static void tell(u32 reason,const char*fmt,u64 a,u64 b)
 {
-    int n=_snprintf(Story+Told,sizeof(Story)-1-Told,fmt,a,b); if(n>0) Told+=n;
-    DbgPrint("[SHIELD] %s\n",Story+Told-(n>0?n:0)); say("[SHIELD] ");say(Story+Told-(n>0?n:0));say("\r\n");
+    int n=_snprintf(Story+Told,sizeof(Story)-1-Told,fmt,a,b); if(n<0) n=0;
+    Reason=reason;
+    DbgPrint("[SHIELD] %s\n",Story+Told); say("[SHIELD] ");say(Story+Told);say("\r\n"); Told+=n;
+}
+static void set(HANDLE h,PCWSTR name,ULONG type,void*d,ULONG l){UNICODE_STRING n;RtlInitUnicodeString(&n,name);ZwSetValueKey(h,&n,0,type,d,l);}
+static HANDLE key(PCWSTR name,ULONG how)
+{
+    UNICODE_STRING n; OBJECT_ATTRIBUTES o; HANDLE h;
+    RtlInitUnicodeString(&n,name); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
+    return NT_SUCCESS(ZwCreateKey(&h,KEY_ALL_ACCESS,&o,0,0,how,0))?h:0;
 }
 static void write_report(ULONG up)
 {
-    UNICODE_STRING n; OBJECT_ATTRIBUTES o; HANDLE h; static WCHAR w[512]; u32 k;
-    RtlInitUnicodeString(&n,KeyName); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
-    if(!NT_SUCCESS(ZwCreateKey(&h,KEY_ALL_ACCESS,&o,0,0,0,0))) return;
+    HANDLE h; static WCHAR w[512]; ULONG k,one=1,was=0;
     for(k=0;k<511&&Story[k];k++) w[k]=Story[k];
     w[k]=0;
-    RtlInitUnicodeString(&n,L"Report"); ZwSetValueKey(h,&n,0,REG_SZ,w,(k+1)*2);
-    RtlInitUnicodeString(&n,L"Up"); ZwSetValueKey(h,&n,0,REG_DWORD,&up,4);
-    ZwClose(h);
+    if((h=key(NowName,REG_OPTION_VOLATILE))){set(h,L"Report",REG_SZ,w,(k+1)*2);set(h,L"Reason",REG_DWORD,&Reason,4);set(h,L"Up",REG_DWORD,&up,4);ZwClose(h);}
+    if(up) was=1;
+    if(was&&(h=key(KeyName,0))){set(h,L"WasUp",REG_DWORD,&one,4);ZwClose(h);}
 }
 static ULONG read_number(PCWSTR key,PCWSTR name,ULONG def)
 {
@@ -235,7 +241,7 @@ static int mark(int write)
 {
     UNICODE_STRING n; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK io; HANDLE h; LARGE_INTEGER z; NTSTATUS st; z.QuadPart=0;
     RtlInitUnicodeString(&n,L"\\SystemRoot\\System32\\config\\shield.dat"); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
-    st=ZwCreateFile(&h,write?GENERIC_WRITE|SYNCHRONIZE:GENERIC_READ|SYNCHRONIZE,&o,&io,0,FILE_ATTRIBUTE_HIDDEN,FILE_SHARE_READ,write?FILE_OPEN_IF:FILE_OPEN,
+    st=ZwCreateFile(&h,write?GENERIC_WRITE|SYNCHRONIZE:GENERIC_READ|SYNCHRONIZE,&o,&io,0,FILE_ATTRIBUTE_NORMAL,FILE_SHARE_READ,write?FILE_OPEN_IF:FILE_OPEN,
                     FILE_SYNCHRONOUS_IO_NONALERT|FILE_NON_DIRECTORY_FILE|FILE_WRITE_THROUGH,0,0);
     if(!NT_SUCCESS(st)) return 0;
     if(write){st=ZwWriteFile(h,0,0,0,&io,&Mark,sizeof(Mark),&z,0);ZwFlushBuffersFile(h,&io);}
@@ -249,38 +255,38 @@ static int raise_all(void)
 {
     u32 q[4],c,n=0,k; u64 s,l,p; int ok=1,r; KAFFINITY act=KeQueryActiveProcessors(); KIRQL irql; VCPU*v; u8*zero; const char*no;
     for(;act;act&=act-1) n++;
-    if(n>MAXCPU){tell("more processors than the Shield can count (%I64u)",n,0);return 0;}
+    if(n>MAXCPU){tell(SHIELD_NO_ROOM,"more processors than the Shield can count (%I64u)",n,0);return 0;}
     cpuid(0,0,q); Amd=q[1]==0x68747541||q[1]==0x6F677948;              /* "Auth"enticAMD, "Hygo"nGenuine */
-    cpuid(1,0,q); if(q[2]>>31){ cpuid(0x40000000,0,q); if(q[1]==SHIELD_NAME_B&&q[2]==SHIELD_NAME_C){tell("already up",0,0);return 0;} }
+    cpuid(1,0,q); if(q[2]>>31){ cpuid(0x40000000,0,q); if(q[1]==SHIELD_NAME_B&&q[2]==SHIELD_NAME_C){tell(SHIELD_TAKEN,"already up",0,0);return 0;} }
     cpuid(0x80000000,0,q); Width=36; if(q[0]>=0x80000008){cpuid(0x80000008,0,q);Width=q[0]&0xFF;}
     no=Amd?svm_missing():vmx_missing();
-    if(no){tell(no,0,0);return 0;}
+    if(no){cpuid(1,0,q);if(Why==SHIELD_NO_CHIP&&q[2]>>31)Why=SHIELD_TAKEN;tell(Why,no,0,0);return 0;}   /* PawOS in a virtual PC */
     ArenaSize=(2*GIGS+POOL+64)*4096ULL+ImageSize+n*(16384+8192ULL); Arena=grab(ArenaSize); zero=grab(4096);
-    if(!Arena||!zero){tell("not enough memory in one piece",0,0);goto no;}
+    if(!Arena||!zero){tell(SHIELD_NO_ROOM,"not enough memory in one piece",0,0);goto no;}
     ArenaPa=pa(Arena); ZeroPa=pa(zero);
     Image=take((ImageSize+4095)&~4095);Map4=take(4096);Map3=take(4096);Map2=take(GIGS*4096);Pool=take(POOL*4096);Bits=take(8192);
-    if(!Image||!Map4||!Map3||!Map2||!Pool||!Bits||!own_tables()){tell("the Shield's own memory is too small",0,0);goto no;}
+    if(!Image||!Map4||!Map3||!Map2||!Pool||!Bits||!own_tables()){tell(SHIELD_NO_ROOM,"the Shield's own memory is too small",0,0);goto no;}
     Map4[0]=apa(Map3)|7; for(k=0;k<GIGS;k++)Map3[k]=apa(Map2+512*k)|7;
     Map4Pa=apa(Map4);Map2Pa=apa(Map2);BitsPa=apa(Bits);PoolPa=apa(Pool);
-    if(!(Amd?svm_prepare():vmx_prepare())){tell("the memory map has too many pieces",0,0);goto no;}
+    if(!(Amd?svm_prepare():vmx_prepare())){tell(SHIELD_NO_ROOM,"the memory map has too many pieces",0,0);goto no;}
     for(c=0;c<n;c++){ v=&Vcpu[c]; v->cpu=c; v->ctl=take(4096);v->host=take(4096);v->stack=take(16384);
-        if(!v->ctl||!v->host||!v->stack){tell("the Shield's own memory is too small",0,0);goto no;}
+        if(!v->ctl||!v->host||!v->stack){tell(SHIELD_NO_ROOM,"the Shield's own memory is too small",0,0);goto no;}
         v->ctl_pa=apa(v->ctl); v->host_pa=apa(v->host); v->cr3=HostCr3; v->back=(u64)ADDR(ShieldInside);
         *(u16*)v->gdtr=4095;*(u64*)(v->gdtr+2)=Gdt;*(u16*)v->idtr=4095;*(u64*)(v->idtr+2)=Idt; }
     for(k=0;k<ImageSize;k++)Image[k]=Start[k];             /* the Shield runs from this copy, which gets hidden */
     for(c=0;c<n;c++){
         KeSetSystemAffinityThread((KAFFINITY)1<<c);
         KeRaiseIrql(DISPATCH_LEVEL,&irql); v=in_copy(&Vcpu[c]); r=Amd?svm_raise(v):vmx_raise(v); KeLowerIrql(irql);
-        if(r){ KeRevertToUserAffinityThread(); tell("processor %I64u refused (%I64u)",c,r); if(c)goto stay; goto no; }
+        if(r){ KeRevertToUserAffinityThread(); tell(SHIELD_REFUSED,"processor %I64u refused (%I64u)",c,r); if(c)goto stay; goto no; }
         if(question(CALL_HELLO,0,0)!=SHIELD_MAGIC) ok=0;
     }
-    tell("%I64u processors inside, ",n,0);
+    tell(SHIELD_HALF,"%I64u processors inside, ",n,0);
     ok&=(int)question(CALL_LOCK,0,0);
     kernel_text(&s,&l); if(!l) ok=0;
     for(p=s;p<s+(l&~0xFFFULL);p+=4096) ok&=(int)question(CALL_SEAL,pa((void*)p)&~0xFFFULL,1);
     for(c=0;c<n;c++){KeSetSystemAffinityThread((KAFFINITY)1<<c);question(CALL_FLUSH,0,0);}
     KeRevertToUserAffinityThread();
-    tell(ok?"own memory hidden, %I64u KB of kernel code sealed":"but not everything could be sealed",l>>10,0);
+    tell(ok?SHIELD_UP:SHIELD_HALF,ok?"own memory hidden, %I64u KB of kernel code sealed":"but not everything could be sealed",l>>10,0);
     return ok;
 stay: return 0;                 /* some processors are inside and stay there, nothing is sealed: harmless */
 no: if(zero) MmFreeContiguousMemory(zero);
@@ -308,18 +314,19 @@ static NTSTATUS NTAPI dispatch(PDEVICE_OBJECT d,PIRP i)
 }
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
 {
-    HANDLE h; NTSTATUS st; PDEVICE_OBJECT dev; u32 k,n=r->Length/2; static const WCHAR par[]=L"\\Parameters";
+    HANDLE h; NTSTATUS st; PDEVICE_OBJECT dev; u32 k,n=r->Length/2; static const WCHAR par[]=L"\\Parameters",now[]=L"\\Now";
     Start=d->DriverStart; ImageSize=d->DriverSize;
     if(n>200) return STATUS_NAME_TOO_LONG;
-    for(k=0;k<n;k++)KeyName[k]=r->Buffer[k];
+    for(k=0;k<n;k++)KeyName[k]=NowName[k]=r->Buffer[k];
     for(k=0;k<sizeof(par)/2;k++)KeyName[n+k]=par[k];
+    for(k=0;k<sizeof(now)/2;k++)NowName[n+k]=now[k];
     /* From here on always "success": PawOS starts with or without the Shield */
     mark(0);
-    if(InitSafeBootMode) tell("left out: Safe Mode",0,0);
-    else if(told_not_to()) tell("left out: chosen in the startup menu",0,0);
-    else if(!read_number(KeyName,L"Enabled",1)) tell("left out: switched off",0,0);
-    else if(Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell("left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
-    else if(Mark.Failed>=2) tell("left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
+    if(InitSafeBootMode) tell(SHIELD_SAFE_MODE,"left out: Safe Mode",0,0);
+    else if(told_not_to()) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
+    else if(!read_number(KeyName,L"Enabled",1)) tell(SHIELD_SWITCHED_OFF,"left out: switched off",0,0);
+    else if(Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
+    else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
     else {
         if(NT_SUCCESS(IoCreateDevice(d,0,0,FILE_DEVICE_UNKNOWN,0,FALSE,&dev))){
             for(k=0;k<=IRP_MJ_MAXIMUM_FUNCTION;k++)d->MajorFunction[k]=dispatch;

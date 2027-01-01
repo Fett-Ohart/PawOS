@@ -64,12 +64,12 @@ void VmxExit(REGS*r,VCPU*v)
 static const char*vmx_missing(void)
 {
     u32 q[4]; u64 x;
-    cpuid(1,0,q); if(!(q[2]&(1<<5))) return "this processor has no VT-x, or something else uses it";
-    x=rdmsr(0x3A); if((x&1)&&!(x&4)) return "VT-x is switched off in the BIOS";
-    asm volatile("mov %%cr4,%0":"=r"(x)); if(x&(1<<13)) return "something else already uses VT-x";
-    if(!(rdmsr(0x480)>>55&1)) return "this processor's VT-x is too old";
-    if(!(rdmsr(0x482)>>63)||!(rdmsr(0x48B)>>33&1)) return "this processor can't watch memory (EPT)";
-    x=rdmsr(0x48C); if(!(x>>6&1)||!(x>>14&1)||!(x>>16&1)||!(x>>20&1)||!(x>>26&1)) return "this processor's EPT is too old";
+    cpuid(1,0,q); if(!(q[2]&(1<<5))) return Why=SHIELD_NO_CHIP,"this processor has no VT-x, or something else uses it";
+    x=rdmsr(0x3A); if((x&1)&&!(x&4)) return Why=SHIELD_BIOS_OFF,"VT-x is switched off in the BIOS";
+    asm volatile("mov %%cr4,%0":"=r"(x)); if(x&(1<<13)) return Why=SHIELD_TAKEN,"something else already uses VT-x";
+    if(!(rdmsr(0x480)>>55&1)) return Why=SHIELD_NO_CHIP,"this processor's VT-x is too old";
+    if(!(rdmsr(0x482)>>63)||!(rdmsr(0x48B)>>33&1)) return Why=SHIELD_NO_CHIP,"this processor can't watch memory (EPT)";
+    x=rdmsr(0x48C); if(!(x>>6&1)||!(x>>14&1)||!(x>>16&1)||!(x>>20&1)||!(x>>26&1)) return Why=SHIELD_NO_CHIP,"this processor's EPT is too old";
     return 0;
 }
 /* What kind of memory lies there: EPT must repeat what the processor's own list (MTRR) says */

@@ -12,7 +12,7 @@ What it does when PawOS starts:
 **When it stays down, PawOS starts as if it weren't there:** the processor can't do it, it's switched off in the BIOS, something
 else already uses it (PawOS inside some virtual PCs), Safe Mode, "Start without the Shield" in the F8 menu (`/NOSHIELD`),
 `Enabled` = 0 under `Services\PawShield\Parameters`, or the last start with it didn't get through its first 90 seconds.
-After two such failures it stays down until `System32\config\shield.dat` is deleted. How it went: `Report` and `Up` in the same key.
+After two such failures it stays down until `System32\config\shield.dat` is deleted. How it went: `Report`, `Reason` and `Up` in `Services\PawShield\Now` (made anew at each start).
 
 What it is NOT yet, so nobody takes it for more than it is:
 - It starts as a driver, so anything that started earlier could have tampered with it.

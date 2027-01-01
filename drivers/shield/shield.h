@@ -21,3 +21,18 @@
 #define SHIELD_NAME_B 0x4F776150
 #define SHIELD_NAME_C 0x68532053
 #define SHIELD_NAME_D 0x646C6569
+
+/* How it went, under Services\\PawShield\\Now (gone at every restart, so if it's missing the driver never ran):
+   Up (1 or 0), Reason (one of these), Report (the same in words, for people). Parameters\\WasUp is 1 once it has ever been up. */
+#define SHIELD_UP             0
+#define SHIELD_NO_CHIP        10   /* sure: this processor can't do it, or is too old for it */
+#define SHIELD_BIOS_OFF       11   /* sure: switched off in the BIOS */
+#define SHIELD_TAKEN          12   /* sure: something else already uses it */
+#define SHIELD_REFUSED        20   /* sure: the processor turned it down; why is unknown */
+#define SHIELD_NO_ROOM        21   /* sure: no memory for it, or a memory map it can't copy */
+#define SHIELD_HALF           22   /* sure: it's up, but not everything could be sealed */
+#define SHIELD_SAFE_MODE      30   /* sure: Safe Mode leaves it out */
+#define SHIELD_MENU           31   /* sure: "Start without the Shield" was chosen at startup */
+#define SHIELD_SWITCHED_OFF   32   /* sure: Enabled is 0 */
+#define SHIELD_LAST_FAILED    33   /* the last start with it stopped within its first 90 seconds. Probably the Shield, maybe a power cut */
+#define SHIELD_FAILED_TWICE   34   /* the same twice: it stays out until shield.dat is deleted */
