@@ -38,6 +38,9 @@ GSP files and stopped with -2 at `nvidia/tu117/acr/bl.bin`. **The GSP way needs 
 The pretend card hadn't shown it, because its BIOS had no start-up program for the GSP in it. Now it has an empty one of the right shape: without the file it stops exactly like the real
 card, with all files it goes on through both signed starts and ends, cleanly, where NVIDIA's firmware itself would have to run (-5).
 
+**Second try, 10:14 PM the same evening, all 26 files there: IT RUNS.** NVIDIA's own firmware started on the real GTX 1650 and the driver took the chip, started by `pawgrafts.exe` from the
+live stick, no freeze. Seen on photos; the log and the first cube on it are still to come.
+
 ## What it showed with orders and a monitor (January 1, 2027, UTC)
 
 - The whole driver starts, all engines. `tests/nvidia.c` 139 of 139, with `copy`: the card's copy unit moves memory and says when it's done.
