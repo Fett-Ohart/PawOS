@@ -934,9 +934,7 @@ KeInitThread(IN OUT PKTHREAD Thread,
 #endif
     Thread->ApcStateIndex = OriginalApcEnvironment;
     Thread->ApcQueueable = TRUE;
-#if (NTDDI_VERSION < NTDDI_WIN8)
-    /* Pre-Win8: separate per-thread APC queue lock; Win8+ folded onto
-     * KTHREAD::ThreadLock which the dispatcher already initialises. */
+#ifndef KI_APC_LOCK_IS_THREAD_LOCK
     KeInitializeSpinLock(&Thread->ApcQueueLock);
 #endif
 
