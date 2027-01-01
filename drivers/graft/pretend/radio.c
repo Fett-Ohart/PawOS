@@ -37,6 +37,11 @@ module_param(quiet, int, 0);
 static int fall; /* crashes on purpose while starting, to test that such a driver steps aside (core/guard_nt.c) */
 module_param(fall, int, 0);
 
+static int late; /* milliseconds until a queued frame leaves, with the key of that moment, as on Realtek's chips */
+module_param(late, int, 0);
+static int deaf; /* so many of the guest's last handshake frames get lost */
+module_param(deaf, int, 0);
+
 static const char password[] = "good-dog-1234";
 static u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
 
@@ -61,7 +66,8 @@ struct ap {
 	u8 nonce[32], gtk[16];
 	int gtk_index;
 	u64 counter, sent, heard, gsent;
-	unsigned long rekey_at, steer_at;
+	unsigned long rekey_at, again_at, steer_at;
+	int again;                      /* message 3, sent so often */
 	int kicks;
 };
 struct radio {
@@ -70,7 +76,9 @@ struct radio {
 	struct ap ap[4];
 	struct sk_buff_head air;
 	struct work_struct listen;
-	struct delayed_work beacon;
+	struct delayed_work beacon, leave;
+	struct ieee80211_txq *leaving[16];
+	spinlock_t leaving_lock;
 	struct crypto_aead *ccm;
 	void __iomem *regs;             /* the practice card: 0x60 rings, 0x24 says why, 0x64 answers */
 	struct net_device *dummy;
@@ -273,8 +281,14 @@ static void hear_eapol(struct radio *r, struct ap *a, struct eapol_key *k, int n
 	if (k->data_length) {
 		if (be16_to_cpu(k->data_length) != wants || memcmp(k->data, want, wants)) { printk("pretend: the guest's RSN element is odd\n"); return; }
 		a->ptk_ok = true;
+		a->again = 1;
+		a->again_at = jiffies + HZ;
 		shake(r, a, EK_PAIRWISE | EK_INSTALL | EK_ACK | EK_MIC | EK_SECURE | EK_ENCRYPTED, true);
+	} else if (a->ptk_ok && deaf > 0) {
+		deaf--;
+		printk("pretend: %s: the last frame of the handshake got lost\n", a->name);
 	} else if (a->ptk_ok) {
+		if (a->ptk_on) return;
 		a->ptk_on = a->port = true;
 		a->sent = a->heard = 0;
 		a->rekey_at = jiffies + rekey * HZ;
@@ -358,7 +372,8 @@ static void hear_data(struct radio *r, struct ap *a, struct sk_buff *s)
 	memcpy(from, ieee80211_get_SA(h), 6);
 	if (ieee80211_has_protected(h->frame_control)) {
 		u64 pn;
-		if (n < 24 || !a->ptk_on) return;
+		if (n < 24) return;
+		if (!a->ptk_on) { if (a->wpa) printk("pretend: %s: a locked frame before the handshake is over, nobody can read that\n", a->name); return; }
 		pn = p[0] | p[1] << 8 | (u64)get_unaligned_le32(p + 4) << 16;
 		if (pn <= a->heard) { printk("pretend: a counter went backwards\n"); return; }
 		p += 8;
@@ -486,6 +501,17 @@ static void beacon(struct work_struct *w)
 		struct ap *a = &r->ap[i];
 		if (!a->mhz) continue;
 		introduce(r, a, (const u8 *)"\xff\xff\xff\xff\xff\xff", false);
+		if (a->in && a->ptk_ok && !a->ptk_on && time_after(jiffies, a->again_at)) { /* no message 4: message 3 once more, then out, as real access points do */
+			a->again_at = jiffies + HZ;
+			if (a->again++ < 4) { printk("pretend: %s: message 3 once more\n", a->name); shake(r, a, EK_PAIRWISE | EK_INSTALL | EK_ACK | EK_MIC | EK_SECURE | EK_ENCRYPTED, true); }
+			else {
+				struct sk_buff *s;
+				struct ieee80211_mgmt *m = letter(a, a->guest, IEEE80211_STYPE_DEAUTH, &s);
+				a->in = a->ptk_ok = a->port = false;
+				printk("pretend: %s: the handshake never ended, out with the guest\n", a->name);
+				if (m) { skb_put_zero(s, 2); m->u.deauth.reason_code = cpu_to_le16(WLAN_REASON_PREV_AUTH_NOT_VALID); shout(r, a, s); }
+			}
+		}
 		if (spoof && a->ptk_on && time_after(jiffies, a->spoof_at)) {
 			struct sk_buff *s;
 			struct ieee80211_mgmt *m = letter(a, a->guest, IEEE80211_STYPE_DEAUTH, &s);
@@ -529,12 +555,42 @@ static void r_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *c, struct
 	if (heard && k < ARRAY_SIZE(r->ap) && !(i->flags & IEEE80211_TX_CTL_NO_ACK)) i->flags |= IEEE80211_TX_STAT_ACK;
 	ieee80211_tx_status_irqsafe(hw, s);
 }
+static void r_leave(struct work_struct *w)
+{
+	struct radio *r = container_of(w, struct radio, leave.work);
+	int i;
+	spin_lock_bh(&r->leaving_lock);
+	for (i = 0; i < ARRAY_SIZE(r->leaving); i++) if (r->leaving[i]) { ieee80211_handle_wake_tx_queue(r->hw, r->leaving[i]); r->leaving[i] = NULL; }
+	spin_unlock_bh(&r->leaving_lock);
+}
+static void r_wake(struct ieee80211_hw *hw, struct ieee80211_txq *q)
+{
+	struct radio *r = hw->priv;
+	int i;
+	if (!late) { ieee80211_handle_wake_tx_queue(hw, q); return; }
+	spin_lock_bh(&r->leaving_lock);
+	for (i = 0; i < ARRAY_SIZE(r->leaving) && r->leaving[i] && r->leaving[i] != q; i++) { }
+	if (i < ARRAY_SIZE(r->leaving)) r->leaving[i] = q;
+	spin_unlock_bh(&r->leaving_lock);
+	queue_delayed_work(system_wq, &r->leave, msecs_to_jiffies(late));
+}
+static int r_sta_gone(struct ieee80211_hw *hw, struct ieee80211_vif *v, struct ieee80211_sta *sta)
+{
+	struct radio *r = hw->priv;
+	int i;
+	spin_lock_bh(&r->leaving_lock);
+	for (i = 0; i < ARRAY_SIZE(r->leaving); i++) if (r->leaving[i] && r->leaving[i]->sta == sta) r->leaving[i] = NULL;
+	spin_unlock_bh(&r->leaving_lock);
+	return 0;
+}
+static int r_sta(struct ieee80211_hw *hw, struct ieee80211_vif *v, struct ieee80211_sta *sta) { return 0; }
 static int r_start(struct ieee80211_hw *hw) { struct radio *r = hw->priv; r->on = true; napi_enable(&r->napi); queue_delayed_work(system_wq, &r->beacon, 1); return 0; }
 static void r_stop(struct ieee80211_hw *hw, bool suspend)
 {
 	struct radio *r = hw->priv;
 	r->on = false;
 	cancel_delayed_work_sync(&r->beacon);
+	cancel_delayed_work_sync(&r->leave);
 	cancel_work_sync(&r->listen);
 	skb_queue_purge(&r->air);
 	napi_disable(&r->napi);
@@ -549,7 +605,7 @@ static const struct ieee80211_ops ops = {
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
 	.change_chanctx = ieee80211_emulate_change_chanctx,
 	.switch_vif_chanctx = ieee80211_emulate_switch_vif_chanctx,
-	.tx = r_tx, .wake_tx_queue = ieee80211_handle_wake_tx_queue, .start = r_start, .stop = r_stop, .config = r_config,
+	.tx = r_tx, .wake_tx_queue = r_wake, .sta_add = r_sta, .sta_remove = r_sta_gone, .start = r_start, .stop = r_stop, .config = r_config,
 	.add_interface = r_add, .remove_interface = r_remove, .configure_filter = r_filter,
 };
 
@@ -576,6 +632,8 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	skb_queue_head_init(&r->heard);
 	INIT_WORK(&r->listen, listen);
 	INIT_DELAYED_WORK(&r->beacon, beacon);
+	INIT_DELAYED_WORK(&r->leave, r_leave);
+	spin_lock_init(&r->leaving_lock);
 	r->ap[0] = (struct ap){ .name = "PawNet Open", .mhz = 2437, .mac = { 2, 0, 0, 0, 1, 1 } };
 	r->ap[1] = (struct ap){ .name = "PawNet", .wpa = true, .five = true, .mhz = 5180, .mac = { 2, 0, 0, 0, 1, 2 }, .gtk_index = 1 };
 	r->ap[2] = (struct ap){ .name = "PawNet 3", .wpa = true, .sae = true, .protect = true, .five = true, .mhz = 5200, .mac = { 2, 0, 0, 0, 1, 3 }, .gtk_index = 1 };
