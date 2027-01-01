@@ -24,7 +24,7 @@ static ULONG gulAsleepSince;
 /* A program that doesn't answer doesn't keep the PC awake */
 #define SUSPEND_MSEC_PER_WINDOW     2000
 #define SUSPEND_MSEC_TOTAL          6000
-#define SUSPEND_MSEC_WINLOGON       3000
+#define SUSPEND_MSEC_WINLOGON       8000
 
 /* The power manager waits a little longer than all of that together */
 #define POWER_STATE_TIMEOUT_MSEC    15000
@@ -140,7 +140,7 @@ IntHandlePowerStateWorker(
             if (hwndSAS)
             {
                 co_IntSendMessageTimeout(hwndSAS, WM_LOGONNOTIFY, LN_POWER, LN_POWER_SLEEPING,
-                                         SMTO_ABORTIFHUNG, SUSPEND_MSEC_WINLOGON, &Result);
+                                         SMTO_NORMAL, SUSPEND_MSEC_WINLOGON, &Result);
             }
             co_IntTellAllWindows(PBT_APMSUSPEND, TRUE);
             break;
