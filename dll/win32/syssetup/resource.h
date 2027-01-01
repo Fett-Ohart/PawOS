@@ -103,6 +103,14 @@
 #define IDC_EXTRAS_WIFI       1098
 #define IDC_EXTRAS_WIFITEXT   1099
 
+#define IDD_GUARDPAGE         1110
+#define IDC_GUARD_DOG         1111
+#define IDC_GUARD_PICTURE     1112
+#define IDC_GUARD_MORE        1113
+#define IDC_GUARD_LOOK        1114
+#define IDC_GUARD_DETAILS     1115
+#define IDC_GUARD_INTRO       1116
+
 #define IDD_GPL      2100
 #define IDC_GPL_TEXT 2101
 
@@ -151,6 +159,14 @@
 #define IDS_EXTRASTITLE       3080
 #define IDS_EXTRASSUBTITLE    3081
 #define IDS_EXTRAS_JOINED     3082
+
+#define IDS_GUARDTITLE        3085
+#define IDS_GUARDSUBTITLE     3086
+#define IDS_GUARD_MORE        3087
+#define IDS_GUARD_LESS        3084 /* Not 3088 and up: syssetup.rc has neutral names there, and LoadString finds those first */
+
+/* RCDATA: the dog, made by resources/makedog.py. The number is the size in pixels. */
+#define IDR_DOG               5000
 
 #define IDS_ACKPROJECTS 3100
 

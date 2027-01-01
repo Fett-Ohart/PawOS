@@ -2332,6 +2332,125 @@ ExtrasPageDlgProc(HWND hwndDlg,
     return FALSE;
 }
 
+#define GUARD_KEY   L"SYSTEM\\CurrentControlSet\\Services\\PawGuard\\Parameters"
+
+/* The dog comes in several sizes, and the biggest that fits gets drawn, so it's always sharp */
+static VOID
+DrawDog(const DRAWITEMSTRUCT *Draw)
+{
+    static const UINT Sizes[] = { 192, 128, 96, 64 };
+    BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BITMAPINFO Info = { { sizeof(Info.bmiHeader) } };
+    INT cx = Draw->rcItem.right - Draw->rcItem.left, cy = Draw->rcItem.bottom - Draw->rcItem.top, Size;
+    HGDIOBJ hOld;
+    HBITMAP hBitmap;
+    HRSRC hResource;
+    HGLOBAL hData;
+    PVOID Bits;
+    HDC hdc;
+    UINT i;
+
+    for (i = 0; i < _countof(Sizes) - 1 && (INT)Sizes[i] > min(cx, cy); i++) ;
+    Size = Sizes[i];
+    hResource = FindResourceW(hDllInstance, MAKEINTRESOURCEW(IDR_DOG + Size), RT_RCDATA);
+    if (!hResource || SizeofResource(hDllInstance, hResource) != (DWORD)(Size * Size * 4))
+        return;
+    hData = LoadResource(hDllInstance, hResource);
+
+    Info.bmiHeader.biWidth = Size;
+    Info.bmiHeader.biHeight = -Size;
+    Info.bmiHeader.biPlanes = 1;
+    Info.bmiHeader.biBitCount = 32;
+    hBitmap = CreateDIBSection(Draw->hDC, &Info, DIB_RGB_COLORS, &Bits, NULL, 0);
+    hdc = CreateCompatibleDC(Draw->hDC);
+    if (hData && hBitmap && hdc)
+    {
+        CopyMemory(Bits, LockResource(hData), Size * Size * 4);
+        hOld = SelectObject(hdc, hBitmap);
+        GdiAlphaBlend(Draw->hDC, Draw->rcItem.left + (cx - Size) / 2, Draw->rcItem.top + (cy - Size) / 2, Size, Size,
+                      hdc, 0, 0, Size, Size, Blend);
+        SelectObject(hdc, hOld);
+    }
+    if (hdc)
+        DeleteDC(hdc);
+    if (hBitmap)
+        DeleteObject(hBitmap);
+}
+
+/* Paw Guard. The scanner and the firewall are on anyway. The guard dog keeps notes about the programs that run, so it
+ * stays off until somebody says yes, also if Setup runs by itself. Paw Guard reads the answer when it starts. */
+static INT_PTR CALLBACK
+GuardPageDlgProc(HWND hwndDlg,
+                 UINT uMsg,
+                 WPARAM wParam,
+                 LPARAM lParam)
+{
+    PSETUPDATA SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
+    DWORD Wanted = 0, Size = sizeof(Wanted);
+    WCHAR Text[100];
+    BOOL More;
+
+    switch (uMsg)
+    {
+        case WM_INITDIALOG:
+            SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
+            SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
+            SHGetValueW(HKEY_LOCAL_MACHINE, GUARD_KEY, L"Dog", NULL, &Wanted, &Size);
+            CheckDlgButton(hwndDlg, IDC_GUARD_DOG, Wanted == 1 ? BST_CHECKED : BST_UNCHECKED);
+            break;
+
+        case WM_DRAWITEM:
+            if (wParam != IDC_GUARD_PICTURE)
+                break;
+            DrawDog((const DRAWITEMSTRUCT*)lParam);
+            return TRUE;
+
+        case WM_COMMAND:
+            if (HIWORD(wParam) != BN_CLICKED || LOWORD(wParam) != IDC_GUARD_MORE)
+                break;
+            More = !(GetWindowLongPtrW(GetDlgItem(hwndDlg, IDC_GUARD_DETAILS), GWL_STYLE) & WS_VISIBLE);
+            ShowWindow(GetDlgItem(hwndDlg, IDC_GUARD_LOOK), More ? SW_HIDE : SW_SHOW);
+            ShowWindow(GetDlgItem(hwndDlg, IDC_GUARD_INTRO), More ? SW_HIDE : SW_SHOW);
+            ShowWindow(GetDlgItem(hwndDlg, IDC_GUARD_PICTURE), More ? SW_HIDE : SW_SHOW);
+            ShowWindow(GetDlgItem(hwndDlg, IDC_GUARD_DETAILS), More ? SW_SHOW : SW_HIDE);
+            if (LoadStringW(hDllInstance, More ? IDS_GUARD_LESS : IDS_GUARD_MORE, Text, _countof(Text)))
+                SetDlgItemTextW(hwndDlg, IDC_GUARD_MORE, Text);
+            break;
+
+        case WM_NOTIFY:
+            switch (((LPNMHDR)lParam)->code)
+            {
+                case PSN_SETACTIVE:
+                    if (SetupData->UnattendSetup)
+                    {
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, SetupData->uFirstNetworkWizardPage);
+                        return TRUE;
+                    }
+                    PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
+                    break;
+
+                case PSN_WIZNEXT:
+                    Wanted = IsDlgButtonChecked(hwndDlg, IDC_GUARD_DOG) == BST_CHECKED;
+                    SHSetValueW(HKEY_LOCAL_MACHINE, GUARD_KEY, L"Dog", REG_DWORD, &Wanted, sizeof(Wanted));
+                    SHSetValueW(HKEY_LOCAL_MACHINE, GUARD_KEY, L"Learn", REG_DWORD, &Wanted, sizeof(Wanted));
+                    break;
+
+                case PSN_WIZBACK:
+                    SetupData->UnattendSetup = FALSE;
+                    break;
+
+                default:
+                    break;
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    return FALSE;
+}
+
 static UINT CALLBACK
 RegistrationNotificationProc(PVOID Context,
                              UINT Notification,
@@ -3764,7 +3883,7 @@ InstallWizard(VOID)
     PSETUPDATA pSetupData = NULL;
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
-    DWORD dwPageCount = 10, dwNetworkPageCount = 0;
+    DWORD dwPageCount = 11, dwNetworkPageCount = 0;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
 
@@ -3874,6 +3993,14 @@ InstallWizard(VOID)
     psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_THEMESELECTIONSUBTITLE);
     psp.pfnDlgProc = ThemePageDlgProc;
     psp.pszTemplate = MAKEINTRESOURCE(IDD_THEMEPAGE);
+    phpage[nPages++] = CreatePropertySheetPage(&psp);
+
+    /* Create the page about Paw Guard and its dog */
+    psp.dwFlags = PSP_DEFAULT | PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE;
+    psp.pszHeaderTitle = MAKEINTRESOURCE(IDS_GUARDTITLE);
+    psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_GUARDSUBTITLE);
+    psp.pfnDlgProc = GuardPageDlgProc;
+    psp.pszTemplate = MAKEINTRESOURCE(IDD_GUARDPAGE);
     phpage[nPages++] = CreatePropertySheetPage(&psp);
 
     /* Create the page about files that belong to others */

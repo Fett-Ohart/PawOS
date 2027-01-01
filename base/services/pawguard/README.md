@@ -222,7 +222,12 @@ lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so th
 It notices what a scanner can't: programs that act like trouble. It **never stops anything by itself**. It asks with a
 small card, and the user decides. The driver tells it about every program that starts; no program waits for that.
 
-It always watches for these (the "Guard dog" switch in the window turns it off):
+**It is off until somebody says yes** (Fett's rule): with the tick box in Setup, which starts empty, or with the switch
+in the window. Until then it sees nothing at all. Setup's tick box turns on the watching and the learning, and
+writes `...\Parameters\Dog` and `Learn`. If Setup runs by itself, the dog stays off. The page is `GuardPageDlgProc` in
+`dll/win32/syssetup/wizard.c`; what it says has to stay true, so change it together with the dog.
+
+When it is on, it watches for these:
 
 | It barks when | "Stop it" does |
 | --- | --- |
@@ -251,7 +256,9 @@ Promises to the user, which every change has to keep:
   with zeros before it is deleted, but Btrfs, SSDs and the registry may keep old blocks until they are needed for something else.
   Seen in QEMU on Btrfs: no file or window shows the notes any more, but a search through the raw drive still found a line.
 - The notes are plain text, in
-  `%SystemRoot%\PawGuard\Dog\notes.txt`, for administrators and the system only.
+  `%SystemRoot%\PawGuard\Dog\notes.txt`, for administrators and the system only. "Open his file" in the window shows that
+  very file, not a copy made for show: the dog brings it up to date first, and reads the same lines back in at the
+  next start. It also says if the dog and the learning are on, and lists what the user called fine.
 
 What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
 files at once, shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with

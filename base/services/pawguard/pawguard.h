@@ -89,6 +89,7 @@ VOID PgSetLearn(BOOL bLearn);
 VOID PgDogStatus(PPAWGUARD_REPLY Reply);
 DWORD PgGetNote(ULONG Index, PPAWGUARD_ITEM Item);
 DWORD PgForgetNotes(PCWSTR Path);
+DWORD PgNotesFile(PWSTR Path, SIZE_T cchPath);
 DWORD PgNextBark(PPAWGUARD_ITEM Item);
 DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
 /* A question for the user: the scanner doesn't like a program that a known maker signed */

@@ -68,6 +68,7 @@ typedef enum _ACTION
     ActLearn,
     ActHow,                 /* the long explanation, or the notes */
     ActForgetNote,
+    ActOpenFile,
     ActAskErase,
     ActErase,
     ActTipScrub,
@@ -633,7 +634,7 @@ VOID
 DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
 {
     static PAWGUARD_REPLY Reply;
-    WCHAR szNumber[16], szDay[32];
+    WCHAR szNumber[16], szDay[32], szFile[MAX_PATH + 32];
     SYSTEMTIME st;
     PCWSTR Text;
     DWORD Color = COLOR_WHITE;
@@ -663,8 +664,11 @@ DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
     {
         Heading(Canvas, 212, 640, Words(IDS_HOW_TITLE, NULL, NULL));
         Say(Canvas, EDGE, 244, 680, 40, Words(IDS_HOW_TEXT1, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
-        Say(Canvas, EDGE, 302, 680, 40, Words(IDS_HOW_TEXT2, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
-        Say(Canvas, EDGE, 360, 680, 40, Words(IDS_HOW_TEXT3, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 296, 680, 40, Words(IDS_HOW_TEXT2, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 348, 680, 40, Words(IDS_HOW_TEXT3, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        GetWindowsDirectoryW(szFile, _countof(szFile));
+        StringCchCatW(szFile, _countof(szFile), L"\\PawGuard\\Dog\\notes.txt");
+        Say(Canvas, EDGE, 400, 680, 40, Words(IDS_OPEN_FILE_SUB, szFile, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
     }
     else
     {
@@ -702,7 +706,10 @@ DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
     }
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
     if (pData->Dog >= 0)
-        Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 110, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
+    {
+        Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 130, 34, Words(IDS_OPEN_FILE, NULL, NULL), LookPlain, ActOpenFile, 0);
+        Button(pData, Canvas, EDGE + 264, WINDOW_CY - 50, 110, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
+    }
     DrawTip(pData, Canvas, WINDOW_CX - EDGE, 126);
 }
 
@@ -1200,6 +1207,17 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
                 bOk = GuardCall(PawGuardForgetNotes, 0, 0, pData->Chosen.Path, &Reply) == ERROR_SUCCESS;
             }
             pData->Scroll = 0;
+            break;
+
+        case ActOpenFile:
+            bOk = GuardCall(PawGuardNotesFile, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk)
+            {
+                WCHAR szFile[PAWGUARD_MAX_PATH + 2];
+
+                StringCchPrintfW(szFile, _countof(szFile), L"\"%s\"", Reply.Item.Path);
+                ShellExecuteW(hwnd, NULL, L"notepad.exe", szFile, NULL, SW_SHOWNORMAL);
+            }
             break;
 
         case ActAskErase:

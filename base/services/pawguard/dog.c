@@ -174,8 +174,65 @@ CountWhatsFine(VOID)
 
 /* NOTES **********************************************************************/
 
-/* The file is plain text, so that anybody can read what the dog knows. "123 456 C:\..." is a
-   program with its days and the last one, "> cmd.exe C:\..." says that it opened a tool. */
+/* The file is plain text, in words that anybody can read, because the window opens it for them.
+   These lines are read back in, all others are only for people:
+   "3 days, last on 2026-12-31: C:\..." and "opened cmd.exe: C:\..."
+   Before 1.0 they were "3 155543 C:\..." and "> cmd.exe C:\...". */
+static
+BOOL
+ReadProgram(PWSTR Line, PNOTE Note)
+{
+    SYSTEMTIME st = { 0 };
+    ULONGLONG Time;
+    PWSTR p;
+
+    Note->Days = wcstoul(Line, &p, 10);
+    if (!Note->Days)
+        return FALSE;
+    if (!wcsncmp(p, L" day, last on ", 14) || !wcsncmp(p, L" days, last on ", 15))
+    {
+        p = wcsstr(p, L" on ") + 4;
+        st.wYear = (WORD)wcstoul(p, &p, 10);
+        if (*p != L'-')
+            return FALSE;
+        st.wMonth = (WORD)wcstoul(p + 1, &p, 10);
+        if (*p != L'-')
+            return FALSE;
+        st.wDay = (WORD)wcstoul(p + 1, &p, 10);
+        if (*p++ != L':' || !SystemTimeToFileTime(&st, (PFILETIME)&Time))
+            return FALSE;
+        Note->LastDay = (ULONG)(Time / TICKS_PER_DAY);
+    }
+    else
+    {
+        Note->LastDay = wcstoul(p, &p, 10);
+    }
+    return Note->LastDay && *p == L' ' && SUCCEEDED(StringCchCopyW(Note->Path, _countof(Note->Path), p + 1));
+}
+
+static
+BOOL
+ReadOpened(PWSTR Line, PPAIR Pair)
+{
+    PWSTR Blank;
+    size_t cch;
+
+    if (!wcsncmp(Line, L"opened ", 7))
+        Line += 7;
+    else if (!wcsncmp(Line, L"> ", 2))
+        Line += 2;
+    else
+        return FALSE;
+    Blank = wcschr(Line, L' ');
+    if (!Blank)
+        return FALSE;
+    cch = Blank - Line;
+    if (cch && Line[cch - 1] == L':')
+        cch--;
+    return cch && SUCCEEDED(StringCchCopyNW(Pair->Tool, _countof(Pair->Tool), Line, cch)) &&
+           SUCCEEDED(StringCchCopyW(Pair->Path, _countof(Pair->Path), Blank + 1));
+}
+
 static
 VOID
 LoadNotes(VOID)
@@ -183,7 +240,7 @@ LoadNotes(VOID)
     HANDLE hFile;
     DWORD cbFile, cb;
     PWSTR Text, Line, End;
-    ULONG Days, LastDay;
+    size_t cch;
 
     hFile = CreateFileW(szNotes, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
@@ -203,30 +260,14 @@ LoadNotes(VOID)
             if (*Line == 0xFEFF)
                 Line++;
 
-            if (Line[0] == L'>' && Line[1] == L' ')
-            {
-                PWSTR Blank = wcschr(Line + 2, L' ');
+            cch = wcslen(Line);
+            if (cch && Line[cch - 1] == L'\r')
+                Line[cch - 1] = 0;
 
-                if (Blank && PairCount < MAX_PAIRS)
-                {
-                    *Blank++ = 0;
-                    if (SUCCEEDED(StringCchCopyW(Pairs[PairCount].Tool, _countof(Pairs[0].Tool), Line + 2)) &&
-                        SUCCEEDED(StringCchCopyW(Pairs[PairCount].Path, _countof(Pairs[0].Path), Blank)))
-                    {
-                        PairCount++;
-                    }
-                }
-                continue;
-            }
-
-            Days = wcstoul(Line, &Line, 10);
-            LastDay = wcstoul(Line, &Line, 10);
-            if (Days && LastDay && *Line == L' ' && NoteCount < MAX_NOTES &&
-                SUCCEEDED(StringCchCopyW(Notes[NoteCount].Path, _countof(Notes[0].Path), Line + 1)))
-            {
-                Notes[NoteCount].Days = Days;
-                Notes[NoteCount++].LastDay = LastDay;
-            }
+            if (NoteCount < MAX_NOTES && ReadProgram(Line, &Notes[NoteCount]))
+                NoteCount++;
+            else if (PairCount < MAX_PAIRS && ReadOpened(Line, &Pairs[PairCount]))
+                PairCount++;
         }
     }
     if (Text)
@@ -240,6 +281,30 @@ WriteLine(HANDLE hFile, PCWSTR Line)
 {
     DWORD cb = (DWORD)(wcslen(Line) * sizeof(WCHAR)), cbWritten;
     return WriteFile(hFile, Line, cb, &cbWritten, NULL) && cbWritten == cb;
+}
+
+/* What the user called fine is kept with the service's settings. Here it is only for people to read. */
+static
+BOOL
+WriteWhatsFine(HANDLE hFile)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH], szLine[PAWGUARD_MAX_PATH + 64];
+    BOOL bOk = TRUE;
+    DWORD i, cch;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PG_KEY L"\\Fine", 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return WriteLine(hFile, L"(none)\r\n");
+    for (i = 0; bOk; i++)
+    {
+        cch = _countof(szPath);
+        if (RegEnumValueW(hKey, i, szPath, &cch, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        StringCchPrintfW(szLine, _countof(szLine), L"fine: %s\r\n", szPath);
+        bOk = WriteLine(hFile, szLine);
+    }
+    RegCloseKey(hKey);
+    return bOk && (i || WriteLine(hFile, L"(none)\r\n"));
 }
 
 /* Writes a new file and then puts it in the place of the old one, so a crash can't leave half of it */
@@ -259,17 +324,38 @@ SaveNotes(VOID)
     if (hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
 
-    bOk = WriteLine(hFile, L"\xFEFF");
+    bOk = WriteLine(hFile, L"\xFEFF"
+                    L"Paw Guard's guard dog: everything he has noted on this PC\r\n\r\n"
+                    L"This is his own file. It stays on this PC, the dog never goes online.\r\n"
+                    L"A folder can contain your user name, so think before you show this to others.\r\n"
+                    L"To make him forget something, press \"Forget\" or \"Scrub\" in Paw Guard.\r\n\r\n") &&
+          WriteLine(hFile, bDog ?
+                    L"The guard dog is ON. He sees which programs start and who started them, and which programs set\r\n"
+                    L"themselves to start with PawOS.\r\n" :
+                    L"The guard dog is OFF. He watches nothing.\r\n") &&
+          WriteLine(hFile, bLearn ?
+                    L"Learning habits is ON, so he writes down what you see below.\r\n" :
+                    L"Learning habits is OFF, so he writes down nothing new.\r\n") &&
+          WriteLine(hFile, L"\r\nPROGRAMS THAT RAN, AND ON HOW MANY DAYS\r\n");
     for (i = 0; bOk && i < NoteCount; i++)
     {
-        StringCchPrintfW(szLine, _countof(szLine), L"%lu %lu %s\n", Notes[i].Days, Notes[i].LastDay, Notes[i].Path);
+        ULONGLONG Time = Notes[i].LastDay * TICKS_PER_DAY;
+        SYSTEMTIME st = { 0 };
+
+        FileTimeToSystemTime((PFILETIME)&Time, &st);
+        StringCchPrintfW(szLine, _countof(szLine), L"%lu day%s, last on %04u-%02u-%02u: %s\r\n", Notes[i].Days,
+                         Notes[i].Days == 1 ? L"" : L"s", st.wYear, st.wMonth, st.wDay, Notes[i].Path);
         bOk = WriteLine(hFile, szLine);
     }
+    bOk = bOk && (NoteCount || WriteLine(hFile, L"(none)\r\n")) &&
+          WriteLine(hFile, L"\r\nPROGRAMS THAT OPENED A COMMAND TOOL\r\n");
     for (i = 0; bOk && i < PairCount; i++)
     {
-        StringCchPrintfW(szLine, _countof(szLine), L"> %s %s\n", Pairs[i].Tool, Pairs[i].Path);
+        StringCchPrintfW(szLine, _countof(szLine), L"opened %s: %s\r\n", Pairs[i].Tool, Pairs[i].Path);
         bOk = WriteLine(hFile, szLine);
     }
+    bOk = bOk && (PairCount || WriteLine(hFile, L"(none)\r\n")) &&
+          WriteLine(hFile, L"\r\nWHAT YOU SAID IS FINE\r\n") && WriteWhatsFine(hFile);
     bOk = bOk && FlushFileBuffers(hFile);
     if (!bOk)
         dwError = GetLastError();
@@ -879,6 +965,22 @@ PgForgetNotes(PCWSTR Path)
     return dwError;
 }
 
+/* Brings the file up to date, so that the window can open it */
+DWORD
+PgNotesFile(PWSTR Path, SIZE_T cchPath)
+{
+    DWORD dwError;
+
+    if (!szNotes[0])
+        return ERROR_PATH_NOT_FOUND;
+    StringCchCopyW(Path, cchPath, szNotes);
+    EnterCriticalSection(&DogLock);
+    bChanged = TRUE;
+    dwError = SaveNotes();
+    LeaveCriticalSection(&DogLock);
+    return dwError;
+}
+
 /* ON AND OFF *****************************************************************/
 
 static
@@ -992,6 +1094,7 @@ PgInitDog(VOID)
         LoadNotes();
         bLearn = PgReadValue(L"Learn", 0) != 0;
     }
-    if (PgReadValue(L"Dog", 1))
+    /* It watches nothing until somebody said yes: in Setup or in the window */
+    if (PgReadValue(L"Dog", 0))
         PgSetDog(TRUE);
 }

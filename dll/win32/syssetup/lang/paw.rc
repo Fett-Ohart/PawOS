@@ -16,8 +16,25 @@ BEGIN
     PUSHBUTTON "Connect to &Wi-Fi", IDC_EXTRAS_WIFI, 216, 105, 80, 14, NOT WS_VISIBLE
 END
 
+IDD_GUARDPAGE DIALOGEX 0, 0, 317, 143
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+CAPTION "PawOS Setup"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CONTROL "", IDC_GUARD_PICTURE, "Static", SS_OWNERDRAW, 21, 4, 64, 59
+    LTEXT "The virus scanner knows the burglars who were caught before. The guard dog knows your house.\n\nHe learns which programs normally run on this PC, and asks you when one acts out of character. So he can notice trouble that is too new for any scanner.", IDC_GUARD_INTRO, 96, 4, 205, 60
+    LTEXT "He watches programs, not you: not what you type, not what is in your files, not which websites you visit. His notes stay on this PC. You can read them, scrub them, or switch him on or off at any time: Control Panel, Paw Guard.", IDC_GUARD_LOOK, 21, 70, 280, 30
+    LTEXT "Why it works: a brand new virus isn't on any list yet, but it still has to do something odd, like a document that opens a command tool. He knows such tricks from the first minute. Your PC's habits he learns for 14 days, before he asks about them.\n\nWhat he writes down: each program that isn't a part of PawOS, its folder (which can contain your user name), on how many days it ran, and if it opened a command tool. He asks you, and never stops anything by himself.\n\nWhat's different: many security programs send what they see to their maker. Our dog never goes online. Don't take our word for it: open his file and look.", IDC_GUARD_DETAILS, 21, 4, 280, 100, NOT WS_VISIBLE
+    AUTOCHECKBOX "&Let the guard dog watch over this PC (recommended)", IDC_GUARD_DOG, 21, 107, 280, 10
+    PUSHBUTTON "How does he &work?", IDC_GUARD_MORE, 21, 124, 90, 14
+END
+
 STRINGTABLE
 BEGIN
+    IDS_GUARDTITLE "Paw Guard"
+    IDS_GUARDSUBTITLE "The virus scanner and the firewall are already on."
+    IDS_GUARD_MORE "How does he &work?"
+    IDS_GUARD_LESS "&Short version"
     IDS_EXTRASTITLE "Optional extras"
     IDS_EXTRASSUBTITLE "Some files aren't fully free to share, so they don't come with PawOS. PawOS can get them for you."
     IDS_EXTRAS_JOINED "Your Wi-Fi is connected."
