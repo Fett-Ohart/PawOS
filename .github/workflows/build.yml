@@ -3,7 +3,7 @@
 name: Build
 on:
   push:
-    branches: [master, claude/pawos-clean, claude/project-thread-dl4zgw]
+    branches: [master, claude/pawos-clean]
   pull_request:
   workflow_dispatch:
 
