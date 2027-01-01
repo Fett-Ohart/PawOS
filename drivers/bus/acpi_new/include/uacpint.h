@@ -1248,3 +1248,16 @@ UacpiNtQueryI2cConnection(
     _In_opt_ uacpi_namespace_node *Node,
     _In_ PIRP Irp,
     _Out_ PULONG_PTR Information);
+
+/* tpminfo.c (PawOS) */
+
+NTSTATUS
+NTAPI
+UacpiNtQueryTpmTable(
+    _In_ PIRP Irp,
+    _Out_ PULONG_PTR Information);
+
+NTSTATUS
+NTAPI
+UacpiNtStartTpm(
+    _In_opt_ uacpi_namespace_node *Node);

@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "TPM 2.0 driver"
+#define REACTOS_STR_INTERNAL_NAME     "pawtpm"
+#define REACTOS_STR_ORIGINAL_FILENAME "pawtpm.sys"
+#include <reactos/version.rc>

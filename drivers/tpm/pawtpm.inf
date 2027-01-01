@@ -1,0 +1,46 @@
+; The PC's security chip
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = SecurityDevices
+ClassGUID  = {D94EE5D8-D189-4994-83D2-F68D7D41B0E6}
+Provider   = %PawOS%
+DriverVer  = 01/01/2027,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[ClassInstall32.NT]
+AddReg = SecurityDevices_AddReg
+
+[SecurityDevices_AddReg]
+HKR, , ,    0, %ClassName%
+HKR, , Icon, 0, "-5"
+
+[Manufacturer]
+%PawOS% = PawTpm
+
+[PawTpm]
+%Tpm.DeviceDesc% = PawTpm_Inst,ACPI\MSFT0101
+
+[PawTpm_Inst.NT]
+CopyFiles = PawTpm_CopyFiles.NT
+
+[PawTpm_CopyFiles.NT]
+pawtpm.sys
+
+[PawTpm_Inst.NT.Services]
+AddService = pawtpm, 0x00000002, PawTpm_Service_Inst
+
+[PawTpm_Service_Inst]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\pawtpm.sys
+LoadOrderGroup = Extended Base
+
+[Strings]
+PawOS          = "PawOS"
+ClassName      = "Security devices"
+Tpm.DeviceDesc = "Trusted Platform Module 2.0"

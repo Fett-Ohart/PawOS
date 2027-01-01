@@ -55,6 +55,7 @@ list(APPEND SOURCE
      sys/guid.c
      sys/hal.c
      sys/i2cinfo.c
+     sys/tpminfo.c
      sys/interfaces.c
      sys/ioctl.c
      sys/irqarb.c

@@ -7,6 +7,7 @@
 
 #include <uacpint.h>
 #include "../../../i2c/pawi2c.h"
+#include <drivers/pawtpm/pawtpm.h>
 #include <acpiioct.h>
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
@@ -1304,6 +1305,21 @@ UacpiNtAcpiDeviceControl(
                 return FALSE;
             Status = UacpiNtQueryI2cConnection(Node, Irp, &Information);
             *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
+            return TRUE;
+
+        /* PawOS: for the TPM driver only */
+        case IOCTL_PAWACPI_TPM_TABLE:
+            if (IoStack->MajorFunction != IRP_MJ_INTERNAL_DEVICE_CONTROL)
+                return FALSE;
+            Status = UacpiNtQueryTpmTable(Irp, &Information);
+            *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
+            return TRUE;
+
+        case IOCTL_PAWACPI_TPM_START:
+            if (IoStack->MajorFunction != IRP_MJ_INTERNAL_DEVICE_CONTROL)
+                return FALSE;
+            Status = UacpiNtStartTpm(Node);
+            *Disposition = UacpiNtCompleteIrp(Irp, Status, 0);
             return TRUE;
 
         case UACPINT_IOCTL_REGISTER_OPREGION:
