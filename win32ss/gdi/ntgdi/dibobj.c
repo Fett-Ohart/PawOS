@@ -1353,6 +1353,110 @@ cleanup:
     return iResult;
 }
 
+/*
+ * PawOS: a picture shown in its own size (this is how Firefox shows every frame).
+ * Copies it right out of the program's memory. The usual way below makes a second
+ * and a third picture of the same size first, for every frame. The pages are
+ * locked and have a kernel address of their own, so the program can do with its
+ * memory what it wants meanwhile.
+ * Returns FALSE if nothing was drawn and the usual way has to do it.
+ */
+static
+BOOL
+IntBlitUserDIBits(
+    _In_ HDC hdc,
+    _In_ INT xDst,
+    _In_ INT yDst,
+    _In_ INT cx,
+    _In_ INT cy,
+    _In_ INT xSrc,
+    _In_ INT ySrc,
+    _In_ PBYTE pjBits,
+    _In_ const BITMAPINFO *pbmi,
+    _In_ UINT cjBits)
+{
+    LONG Height = abs(pbmi->bmiHeader.biHeight), First, Last;
+    BOOL TopDown = (pbmi->bmiHeader.biHeight < 0), Ret = FALSE;
+    ULONG cjLine, cjNeeded;
+    HBITMAP hbm = NULL, hbmOld;
+    HANDLE hSecure;
+    PVOID pvSafe = NULL;
+    PPALETTE ppal;
+    PSURFACE psurf;
+    HDC hdcMem;
+
+    if (pbmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) ||
+        (pbmi->bmiHeader.biCompression != BI_RGB && pbmi->bmiHeader.biCompression != BI_BITFIELDS) ||
+        (pbmi->bmiHeader.biBitCount != 16 && pbmi->bmiHeader.biBitCount != 24 && pbmi->bmiHeader.biBitCount != 32) ||
+        pbmi->bmiHeader.biWidth <= 0 || pbmi->bmiHeader.biWidth > 0x7FFF || Height == 0 || Height > 0x7FFF ||
+        cx <= 0 || cy <= 0 || cx > 0x7FFF || cy > 0x7FFF || abs(xSrc) > 0x7FFF || abs(ySrc) > 0x7FFF)
+    {
+        return FALSE;
+    }
+
+    cjLine = WIDTH_BYTES_ALIGN32(pbmi->bmiHeader.biWidth, pbmi->bmiHeader.biBitCount);
+    if (cjBits < cjLine * (ULONG)Height)
+        return FALSE;
+
+    /* Only the lines that are needed, counted from the top */
+    First = max(ySrc, 0);
+    Last = min(ySrc + cy, Height);
+    if (First >= Last)
+        return FALSE;
+
+    pjBits += cjLine * (TopDown ? First : Height - Last);
+    cjNeeded = cjLine * (Last - First);
+
+    /* Small ones: copying is quicker than locking */
+    if (cjNeeded < 16 * PAGE_SIZE || ((ULONG_PTR)pjBits & 3))
+        return FALSE;
+
+    hSecure = HackSecureVirtualMemory(pjBits, cjNeeded, PAGE_READONLY, &pvSafe);
+    if (hSecure == NULL)
+        return FALSE;
+
+    hdcMem = NtGdiCreateCompatibleDC(hdc);
+    if (hdcMem != NULL)
+    {
+        hbm = GreCreateBitmapEx(pbmi->bmiHeader.biWidth,
+                                Last - First,
+                                0,
+                                BitmapFormat(pbmi->bmiHeader.biBitCount, pbmi->bmiHeader.biCompression),
+                                TopDown ? BMF_TOPDOWN : 0,
+                                cjNeeded,
+                                pvSafe,
+                                0);
+    }
+
+    if (hbm != NULL)
+    {
+        ppal = CreateDIBPalette(pbmi, NULL, DIB_RGB_COLORS);
+        psurf = SURFACE_ShareLockSurface(hbm);
+        if (ppal != NULL && psurf != NULL)
+        {
+            SURFACE_vSetPalette(psurf, ppal);
+            hbmOld = NtGdiSelectBitmap(hdcMem, hbm);
+            if (hbmOld != NULL)
+            {
+                Ret = NtGdiBitBlt(hdc, xDst, yDst, cx, cy, hdcMem, xSrc, ySrc - First, SRCCOPY, CLR_INVALID, 0);
+                NtGdiSelectBitmap(hdcMem, hbmOld);
+            }
+        }
+        if (psurf != NULL)
+            SURFACE_ShareUnlockSurface(psurf);
+        if (ppal != NULL)
+            PALETTE_ShareUnlockPalette(ppal);
+    }
+
+    if (hdcMem != NULL)
+        NtGdiDeleteObjectApp(hdcMem);
+    if (hbm != NULL)
+        GreDeleteObject(hbm);
+    HackUnsecureVirtualMemory(hSecure);
+
+    return Ret;
+}
+
 W32KAPI
 INT
 APIENTRY
@@ -1390,6 +1494,8 @@ NtGdiStretchDIBitsInternal(
     HPALETTE hPal = NULL;
     ULONG BmpFormat = 0;
     INT LinesCopied = 0;
+    BOOL bPlain, bCopy = FALSE;
+    INT yTop = 0;
 
     /* Check for bad iUsage */
     if (dwUsage > 2) return 0;
@@ -1470,7 +1576,44 @@ NtGdiStretchDIBitsInternal(
     sizel.cx = cxDst;
     sizel.cy = cyDst;
     IntLPtoDP(pdc, (POINTL*)&sizel, 1);
+    bPlain = (pdc->pdcattr->iMapMode == MM_TEXT &&
+              pdc->pdcattr->iGraphicsMode == GM_COMPATIBLE &&
+              !(pdc->pdcattr->dwLayout & LAYOUT_RTL));
     DC_UnlockDc(pdc);
+
+    /*
+     * PawOS: a plain copy in its own size. The program counts the lines of its
+     * picture from the bottom, even if they are stored from the top down, except
+     * for a copy that starts at 0,0 of a top-down picture. Two negative sizes
+     * mean the same picture, counted from the far corner. Firefox does that.
+     */
+    if (bPlain && dwRop == SRCCOPY && cxSrc == cxDst && cySrc == cyDst && cxDst != 0 && cyDst != 0)
+    {
+        bCopy = TRUE;
+        yTop = ySrc;
+        if (pbmiSafe->bmiHeader.biHeight > 0 || xSrc != 0 || ySrc != 0)
+            yTop = abs(pbmiSafe->bmiHeader.biHeight) - ySrc - cySrc;
+        if (cyDst < 0)
+        {
+            yDst += cyDst + 1;
+            yTop += cyDst + 1;
+            cyDst = cySrc = -cyDst;
+        }
+        if (cxDst < 0)
+        {
+            xDst += cxDst + 1;
+            xSrc += cxDst + 1;
+            cxDst = cxSrc = -cxDst;
+        }
+
+        if (pjInit && dwUsage == DIB_RGB_COLORS &&
+            IntBlitUserDIBits(hdc, xDst, yDst, cxDst, cyDst, xSrc, yTop, pjInit, pbmiSafe, cjMaxBits))
+        {
+            LinesCopied = abs(pbmiSafe->bmiHeader.biHeight);
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
+            return LinesCopied;
+        }
+    }
 
     if (pjInit && (cjMaxBits > 0))
     {
@@ -1544,6 +1687,9 @@ NtGdiStretchDIBitsInternal(
         {
             INT yBltSrc = (pbmiSafe->bmiHeader.biHeight < 0) ?
                           ySrc : abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc;
+
+            if (bCopy)
+                yBltSrc = yTop;
 
             NtGdiBitBlt(hdc, xDst, yDst, cxDst, cyDst,
                         hdcMem, xSrc, yBltSrc,

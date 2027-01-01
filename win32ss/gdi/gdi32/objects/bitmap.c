@@ -1091,6 +1091,21 @@ StretchDIBits(
 
     cjBmpScanSize = GdiGetBitmapBitsSize((BITMAPINFO *) pConvertedInfo);
 
+    /* PawOS: win32k reads the program's memory itself, and carefully. Only if it
+       can't do that, go the slow way round and try with a copy. */
+    if (lpBits && dwRop == SRCCOPY && nDestWidth == nSrcWidth && nDestHeight == nSrcHeight &&
+        iUsage == DIB_RGB_COLORS &&
+        (pConvertedInfo->bmiHeader.biCompression == BI_RGB ||
+         pConvertedInfo->bmiHeader.biCompression == BI_BITFIELDS))
+    {
+        LinesCopied = NtGdiStretchDIBitsInternal(hdc, XDest, YDest, nDestWidth, nDestHeight,
+                                                 XSrc, YSrc, nSrcWidth, nSrcHeight,
+                                                 (PVOID)lpBits, pConvertedInfo, iUsage, dwRop,
+                                                 ConvertedInfoSize, cjBmpScanSize, NULL);
+        if (LinesCopied != 0)
+            goto Exit;
+    }
+
     if (lpBits)
     {
         pvSafeBits = RtlAllocateHeap(GetProcessHeap(), 0, cjBmpScanSize);
