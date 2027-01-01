@@ -205,6 +205,13 @@ BEGIN
     IDS_HELD_SUB "It made %1 documents unreadable, one after the other. The last one: %2. That's what ransomware does, so I'm holding it until you decide. Did you ask for this, for example to lock files with a password?"
     IDS_HELD_MINE "I asked for it"
     IDS_HELD_STOP "Stop it"
+    IDS_GONE "Paw Guard isn't watching"
+    IDS_GONE_SUB "He was stopped and hasn't come back. Right now nobody checks your programs. If that wasn't you, start him again and let him check your PC."
+    IDS_GONE_AGAIN "Something keeps stopping Paw Guard"
+    IDS_GONE_OFTEN "Nasty programs do that to a guard, but it can also be a broken file. He gets up again each time, so let him check your PC now."
+    IDS_GONE_FAILED "He won't start. Restart the PC. If this card comes back after that, unplug the internet and get somebody to look at it."
+    IDS_GONE_START "Start him again"
+    IDS_GONE_OPEN "Check my PC now"
     IDS_EV_HELD "Held %1"
     IDS_EV_HELD_SUB "It was making documents unreadable, one after the other"
 END

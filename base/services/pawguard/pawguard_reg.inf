@@ -4,6 +4,10 @@ HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","DependOnService",0x00010000,"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","Description",0x00000000,"Looks at every program before it starts, and locks up the bad ones."
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","DisplayName",0x00000000,"Paw Guard"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ErrorControl",0x00010001,0x00000001
+; When somebody ends him he starts again: after 1, 5 and then always 15 seconds. 10 minutes without that and it counts anew.
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","FailureActions",0x00000001,\
+  58,02,00,00,00,00,00,00,00,00,00,00,03,00,00,00,14,00,00,00,\
+  01,00,00,00,e8,03,00,00,01,00,00,00,88,13,00,00,01,00,00,00,98,3a,00,00
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ImagePath",0x00020000,"%SystemRoot%\system32\pawguard.exe"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ObjectName",0x00000000,"LocalSystem"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","Start",0x00010001,0x00000002

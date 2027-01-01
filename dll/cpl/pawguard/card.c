@@ -8,6 +8,7 @@
  */
 
 #include "guard.h"
+#include <winsvc.h>
 
 #define CARD_CX         352
 #define CARD_PAD        16
@@ -18,6 +19,12 @@
 #define TIMER_SLIDE     2
 #define TIMER_AWAY      3
 #define TIMER_MOVIE     4
+
+/* In seconds. PawOS starts him again by itself when somebody ends him, so give it time for that. */
+#define GONE_PATIENCE   25
+#define GONE_AT_START   120         /* a slow PC may take long until he's there for the first time */
+#define GONE_FORGOTTEN  600         /* so long without trouble, and it counts anew */
+#define GONE_TOO_OFTEN  3
 
 typedef enum _CARD_ACTION
 {
@@ -31,6 +38,7 @@ typedef enum _CARD_ACTION
     CardAllow,
     CardRefuse,
     CardSend,
+    CardWakeUp,
 } CARD_ACTION;
 
 typedef struct _CARD
@@ -39,6 +47,7 @@ typedef struct _CARD
     ULONG Bark;                     /* the guard dog asks, PAWGUARD_BARK_ */
     ULONGLONG BarkId;
     ULONGLONG DriverId;             /* a new driver, may it come in? */
+    UINT idGone;                    /* the guard himself is gone, and this is what there is to say */
     UINT idDone;                    /* answered, and there is more to say about it */
     BOOL bFailed;
     BOOL bMisused;                  /* attackers like to use this driver */
@@ -57,6 +66,15 @@ static int SpotCount, Hot = -1;
 static int CardHeight, SlideStep;
 static DWORD dwArrived;             /* since when the card is in its place */
 static RECT rcFinal;
+static DWORD dwGuardError;          /* what came back when he was asked for news */
+
+/* Something that is over and done with: no question to answer */
+static
+BOOL
+IsCaught(const CARD *Card)
+{
+    return !Card->idWhy && !Card->Bark && !Card->DriverId && !Card->idGone;
+}
 
 static
 VOID
@@ -121,7 +139,12 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     PCWSTR Title, Sub;
     int y = CARD_PAD, cy;
 
-    if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
+    if (Card->idGone)
+    {
+        Title = Words(Card->idGone == IDS_GONE_OFTEN ? IDS_GONE_AGAIN : IDS_GONE, NULL, NULL);
+        Sub = Words(Card->bFailed ? IDS_GONE_FAILED : Card->idGone, NULL, NULL);
+    }
+    else if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
     {
         WCHAR szFiles[16];
 
@@ -167,7 +190,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     SpotCount = 0;
     if (bDraw)
     {
-        if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
+        if (Card->Bark == PAWGUARD_BARK_SCRAMBLE || Card->idGone)
             DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, 0);
         else if (Card->DriverId || Card->Bark || Card->idWhy)
             DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->DriverId || Card->Bark == PAWGUARD_BARK_SIGNED ? IDP_SCAN :
@@ -203,7 +226,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         y += 26;
     }
 
-    if (!Card->idWhy && !Card->Bark && !Card->DriverId)
+    if (IsCaught(Card))
     {
         /* Three small bars: how bad it was */
         static const UINT Levels[] = { IDS_LEVEL_TEST, IDS_LEVEL_LOW, IDS_LEVEL_MEDIUM, IDS_LEVEL_SEVERE };
@@ -240,7 +263,14 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         }
     }
 
-    if (Card->DriverId)
+    if (Card->idGone)
+    {
+        if (bDraw)
+            CardButton(Canvas, CARD_CX - CARD_PAD - 150, y, 150, 34,
+                       Card->idGone == IDS_GONE_OFTEN ? IDS_GONE_OPEN : IDS_GONE_START, LookMain, CardWakeUp);
+        y += 34;
+    }
+    else if (Card->DriverId)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
 
@@ -372,7 +402,7 @@ ShowNextCard(HWND hwnd)
         SetTimer(hwnd, TIMER_SLIDE, 15, NULL);
 
         /* Good news goes away by itself. A question and a severe one stay. */
-        if (!Cards[0].idWhy && !Cards[0].Bark && !Cards[0].DriverId && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
+        if (IsCaught(&Cards[0]) && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
             SetTimer(hwnd, TIMER_AWAY, 9000, NULL);
     }
     ReleaseDC(NULL, hdcScreen);
@@ -396,6 +426,133 @@ OpenGuardWindow(BOOL bCheck)
 {
     ShellExecuteW(NULL, NULL, L"rundll32.exe", bCheck ? L"guard.cpl,GuardWindow check" : L"guard.cpl,GuardWindow",
                   NULL, SW_SHOWNORMAL);
+}
+
+/* WHO WATCHES THE GUARD? *****************************************************/
+
+/* Is he there, on his way, or switched off for good by somebody who knows how? */
+static
+DWORD
+GuardState(PBOOL pbDisabled)
+{
+    union { QUERY_SERVICE_CONFIGW Config; BYTE Room[2048]; } Buffer;
+    SC_HANDLE hManager, hService = NULL;
+    SERVICE_STATUS Status;
+    DWORD dwState = 0, cb;
+
+    *pbDisabled = FALSE;
+    hManager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (hManager)
+        hService = OpenServiceW(hManager, L"PawGuard", SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+    if (hService && QueryServiceStatus(hService, &Status))
+        dwState = Status.dwCurrentState;
+    if (hService && QueryServiceConfigW(hService, &Buffer.Config, sizeof(Buffer), &cb))
+        *pbDisabled = Buffer.Config.dwStartType == SERVICE_DISABLED;
+    if (hService)
+        CloseServiceHandle(hService);
+    if (hManager)
+        CloseServiceHandle(hManager);
+    return dwState;
+}
+
+static
+BOOL
+WakeGuard(VOID)
+{
+    SC_HANDLE hManager, hService = NULL;
+    BOOL bOk = FALSE;
+
+    hManager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (hManager)
+        hService = OpenServiceW(hManager, L"PawGuard", SERVICE_START | SERVICE_CHANGE_CONFIG);
+    if (hService)
+    {
+        /* Whoever ended him may have made sure that he can't start either */
+        ChangeServiceConfigW(hService, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
+                             NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        bOk = StartServiceW(hService, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
+        CloseServiceHandle(hService);
+    }
+    if (hManager)
+        CloseServiceHandle(hManager);
+    return bOk;
+}
+
+/* Once a second. He can't say himself that he's gone. */
+static
+VOID
+WatchGuard(HWND hwnd)
+{
+    static DWORD dwSince, dwLastGone;
+    static BOOL bSeen, bGone, bToldGone, bToldOften;
+    static ULONG Times;
+    DWORD dwNow = GetTickCount(), dwState, i;
+    UINT idGone = 0;
+    BOOL bDisabled;
+    CARD Card;
+
+    if (!dwSince)
+        dwSince = dwNow;
+    if (dwGuardError != ERROR_FILE_NOT_FOUND)
+    {
+        /* He's back. Then the card about it has nothing to say any more. */
+        if (bGone)
+        {
+            for (i = 0; i < CardCount; i++)
+            {
+                if (Cards[i].idGone != IDS_GONE_SUB)
+                    continue;
+                if (i == 0 && bShown)
+                {
+                    CloseCard(hwnd);
+                }
+                else
+                {
+                    CardCount--;
+                    MoveMemory(Cards + i, Cards + i + 1, (CardCount - i) * sizeof(Cards[0]));
+                }
+                break;
+            }
+        }
+        bSeen = TRUE;
+        bGone = FALSE;
+        if (Times && dwNow - dwLastGone > GONE_FORGOTTEN * 1000)
+        {
+            Times = 0;
+            bToldOften = FALSE;
+        }
+        bToldGone = FALSE;
+        dwSince = dwNow;
+        return;
+    }
+
+    if (!bGone)
+    {
+        bGone = TRUE;
+        dwSince = dwNow;
+        dwLastGone = dwNow;
+        if (bSeen)
+            Times++;
+    }
+    /* One card for each time he stays down, and one if it happens again and again.
+     * When PawOS shuts down he has to go. */
+    if (Times >= GONE_TOO_OFTEN && !bToldOften)
+        idGone = IDS_GONE_OFTEN;
+    else if (!bToldGone && dwNow - dwSince >= (bSeen ? GONE_PATIENCE : GONE_AT_START) * 1000)
+        idGone = IDS_GONE_SUB;
+    if (!idGone || GetSystemMetrics(SM_SHUTTINGDOWN))
+        return;
+    dwState = GuardState(&bDisabled);
+    if (!dwState || dwState == SERVICE_START_PENDING || (bDisabled && !bSeen))
+        return;
+
+    if (idGone == IDS_GONE_OFTEN)
+        bToldOften = TRUE;
+    else
+        bToldGone = TRUE;
+    ZeroMemory(&Card, sizeof(Card));
+    Card.idGone = idGone;
+    AddCard(&Card);
 }
 
 static
@@ -460,6 +617,17 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
             break;
         }
 
+        case CardWakeUp:
+            if (!WakeGuard())
+            {
+                Cards[0].bFailed = TRUE;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return;
+            }
+            if (Cards[0].idGone == IDS_GONE_OFTEN)
+                OpenGuardWindow(TRUE);
+            break;
+
         case CardClose:
             break;
     }
@@ -492,7 +660,7 @@ Listen(VOID)
     if (GetLastError() == ERROR_ACCESS_DENIED)
         return FALSE;       /* not an administrator, nothing to do here */
 
-    while (GuardCall(PawGuardNextAlert, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    while ((dwGuardError = GuardCall(PawGuardNextAlert, 0, 0, NULL, &Reply)) == ERROR_SUCCESS)
     {
         BOOL bLocked = Reply.Item.Done == PAWGUARD_DONE_LOCKED;
 
@@ -553,9 +721,14 @@ CardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             if (wParam == TIMER_LISTEN)
             {
                 if (!Listen())
+                {
                     DestroyWindow(hwnd);
+                }
                 else
+                {
+                    WatchGuard(hwnd);
                     ShowNextCard(hwnd);
+                }
             }
             else if (wParam == TIMER_SLIDE)
             {
@@ -567,7 +740,7 @@ CardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 {
                     KillTimer(hwnd, TIMER_SLIDE);
                     dwArrived = GetTickCount();
-                    if (!Cards[0].idWhy && !Cards[0].Bark && !Cards[0].DriverId)
+                    if (IsCaught(&Cards[0]))
                         SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
                 }
             }

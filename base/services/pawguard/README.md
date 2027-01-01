@@ -175,6 +175,22 @@ writes all the noise and another that deletes the documents more than 10 seconds
 looks like. A user without administrator rights sees no
 card, so for them the program stays held. Someone with administrator rights can turn it off, like everything here.
 
+## When something ends him
+
+Nasty programs like to end the guard first. So:
+
+* `services.exe` notices when a service's process ends without a goodbye, marks the service as stopped and follows its
+  `FailureActions` (registry, under the service). Ours are in `pawguard_reg.inf`: start again after 1 second, then 5,
+  then 15 each time; ten quiet minutes and it counts anew. Services without `FailureActions` just count as stopped.
+  Only "start again" is done so far; "restart the PC" and "run a command" are written down in the event log as not done.
+* If he isn't back after 25 seconds, the card watcher (`GuardWatch` in `guard.cpl`) says so, with "Start him again",
+  which also undoes a "disabled". The same if he was stopped in the ordinary way (`net stop`), because nasty programs do
+  that too. If he was disabled before anybody signed in, nobody is asked: that was somebody's choice.
+* If he goes down three times within ten minutes, a card says that too and offers to check the PC.
+
+Gaps: while he's down (usually a second or two) programs start unchecked. Only administrators have the card watcher, and
+whoever ends the watcher too gets no card. An update from a version without this needs the registry value as well.
+
 ## Choices
 
 - If the checker doesn't answer within 20 seconds, the program starts and is counted as unchecked. A PC that can't start

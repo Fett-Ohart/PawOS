@@ -83,6 +83,9 @@ typedef struct _SERVICE
 
     BOOLEAN ServiceVisited;
 
+    DWORD dwFailures;           /* How often its process ended without a word */
+    ULONGLONG ullLastFailure;   /* And when that was the last time, in ms */
+
     WCHAR szServiceName[1];
 } SERVICE, *PSERVICE;
 
