@@ -105,6 +105,34 @@ PWND FASTCALL VerifyWnd(PWND pWnd)
     return pWnd;
 }
 
+/*
+ * With several people logged on, the windows of one are none of the others'
+ * business: no reading their texts, no closing them, no pressing their buttons.
+ * Winlogon, csrss and services aren't on anybody's window station.
+ */
+BOOL FASTCALL
+IntIsDesktopOfSomebodyElse(PDESKTOP Desktop)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PWINSTATION_OBJECT Mine, Theirs;
+
+    if (!pti || !pti->rpdesk || !Desktop || pti->rpdesk == Desktop)
+        return FALSE;
+
+    Mine = pti->rpdesk->rpwinstaParent;
+    Theirs = Desktop->rpwinstaParent;
+    return Mine != Theirs && Mine && Theirs && Mine->SeatEntry.Flink && Theirs->SeatEntry.Flink &&
+           gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS;
+}
+
+static BOOL
+IntIsWindowOfSomebodyElse(PWND Window)
+{
+    /* Win32k itself tells Winlogon about locking, switching and beeps in anybody's name.
+       Programs are kept away from that window in NtUserPostMessage and NtUserMessageCall. */
+    return UserHMGetHandle(Window) != hwndSAS && IntIsDesktopOfSomebodyElse(Window->head.rpdesk);
+}
+
 PWND FASTCALL ValidateHwndNoErr(HWND hWnd)
 {
     PWND Window;
@@ -113,7 +141,7 @@ PWND FASTCALL ValidateHwndNoErr(HWND hWnd)
         return NULL;
 
     Window = (PWND)UserGetObjectNoErr(gHandleTable, hWnd, TYPE_WINDOW);
-    if (!Window || (Window->state & WNDS_DESTROYED))
+    if (!Window || (Window->state & WNDS_DESTROYED) || IntIsWindowOfSomebodyElse(Window))
         return NULL;
 
     return Window;
@@ -131,7 +159,7 @@ PWND FASTCALL UserGetWindowObject(HWND hWnd)
    }
 
    Window = (PWND)UserGetObject(gHandleTable, hWnd, TYPE_WINDOW);
-   if (!Window || 0 != (Window->state & WNDS_DESTROYED))
+   if (!Window || 0 != (Window->state & WNDS_DESTROYED) || IntIsWindowOfSomebodyElse(Window))
    {
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return NULL;
@@ -545,7 +573,9 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 
     if (!Wnd) return;
 
-    if (ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
+    /* A thread that is already on its way out has no client side any more */
+    if (PsGetCurrentThreadWin32Thread() != NULL &&
+        ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
     {
         ClientInfo->CallbackWnd.hWnd = NULL;
         ClientInfo->CallbackWnd.pWnd = NULL;
@@ -582,7 +612,6 @@ LRESULT co_UserFreeWindow(PWND Window,
    PWND Child;
    PMENU Menu;
    BOOLEAN BelongsToThreadData;
-   USER_REFERENCE_ENTRY Ref;
 
    ASSERT(Window);
 
@@ -640,7 +669,8 @@ LRESULT co_UserFreeWindow(PWND Window,
          co_IntSendMessage(UserHMGetHandle(Window), WM_NCDESTROY, 0, 0);
    }
 
-   UserClipboardFreeWindow(Window);
+   if (PsGetCurrentProcessWin32Process() != NULL)
+      UserClipboardFreeWindow(Window);
 
    DestroyTimersForWindow(Window);
 
@@ -729,6 +759,7 @@ LRESULT co_UserFreeWindow(PWND Window,
       IntLayeredFreeWindow(Window);
    }
    IntGlassFree(Window);
+   IntLiveFree(Window);
 
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */
 
@@ -747,7 +778,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    WndSetChild(Window, NULL);
    WndSetLastActive(Window, NULL);
 
-   UserRefObjectCo(Window, &Ref);
+   UserReferenceObject(Window);
    UserMarkObjectDestroy(Window);
 
    IntDestroyScrollBars(Window);
@@ -776,7 +807,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 //   ASSERT(Window != NULL);
    UserFreeWindowInfo(Window->head.pti, Window);
 
-   UserDerefObjectCo(Window);
+   UserDereferenceObject(Window);
    UserDeleteObject(UserHMGetHandle(Window), TYPE_WINDOW);
 
    return 0;
@@ -1007,8 +1038,13 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         PWND WndInsertAfter;
 
         WndInsertAfter = Wnd->spwndParent->spwndChild;
+        if (WndInsertAfter && (WndInsertAfter->state2 & WNDS2_PAWDESKTOP))
+            WndInsertAfter = NULL;
         while (WndInsertAfter && WndInsertAfter->spwndNext)
         {
+            /* PawOS: the desktop's own windows stay below everything */
+            if (WndInsertAfter->spwndNext->state2 & WNDS2_PAWDESKTOP)
+                break;
             WndInsertAfter = WndInsertAfter->spwndNext;
         }
 
@@ -1543,7 +1579,10 @@ NtUserBuildHwndList(
 
       if(!hwndParent)
       {
-         if(hDesktop == NULL && !(Desktop = IntGetActiveDesktop()))
+         /* EnumWindows means the desktop of the thread that asks, not the one on the screen */
+         if(hDesktop == NULL &&
+            !(Desktop = ((PTHREADINFO)PsGetCurrentThreadWin32Thread())->rpdesk) &&
+            !(Desktop = IntGetActiveDesktop()))
          {
             Status = STATUS_INVALID_HANDLE;
             goto Quit;
@@ -1647,7 +1686,7 @@ NtUserBuildHwndList(
      // Do not use Thread link list due to co_UserFreeWindow!!!
      // Current = W32Thread->WindowListHead.Flink;
      // Fixes Api:CreateWindowEx tests!!!
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if (List)
       {
          int i;
@@ -1923,6 +1962,11 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        pWnd->HideAccel = pWnd->spwndParent->HideAccel;
    }
 
+   /* Do this before the icon below goes to user mode: the thread can be ended
+      there, and its windows are destroyed then, this unfinished one too. */
+   InitializeListHead(&pWnd->PropListHead);
+   pWnd->PropListItems = 0;
+
    InitializeListHead(&pWnd->ThreadListEntry);
    pWnd->head.pti->cWindows++;
 
@@ -2048,9 +2092,6 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
          UserAddCallProcToClass(pWnd->pcls, CallProc);
       }
    }
-
-   InitializeListHead(&pWnd->PropListHead);
-   pWnd->PropListItems = 0;
 
    if ( WindowName->Buffer != NULL && WindowName->Length > 0 )
    {

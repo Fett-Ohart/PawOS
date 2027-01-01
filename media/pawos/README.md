@@ -26,11 +26,12 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [SCREENS.md](SCREENS.md) is about several screens: Win+P, Display settings, and how one desktop gets onto all of them.
+[PICTURES.md](PICTURES.md) is about WebP, AVIF and iPhone (HEIC) pictures, and why two of them need the extras.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
+[EXTRAS.md](EXTRAS.md) is about files that others own: how Setup asks, and where PawOS gets them.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
 [WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.
-[PICTURES.md](PICTURES.md) is about WebP pictures, and why iPhone pictures (HEIC) are still waiting.
 [TASKS.md](TASKS.md) is about Scheduled Tasks: programs that run by themselves.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
@@ -67,6 +68,16 @@ real loading progress. Everything else falls back to the 16 color screen.
 - The boot option `/HDBOOT` makes the loader switch to the screen's own resolution (up to 1920x1200, else
   1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
 - A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
+
+**Before it**, the loader (`boot/freeldr`) shows a small paw on black that fills up while it loads, at the screen's own size on UEFI
+computers, and a thin line on BIOS ones. Then it fades to black, and the animation builds its big paw around the same spot.
+
+- No text, except "Press a key for more choices" as long as a key helps. Any key shows the list, F8 the startup options, Enter starts at once.
+- Errors and questions always show their text. For everything else: the boot option `/SOS` lists each file, and `Quiet=No` in the
+  `[Display]` section of `freeldr.ini` brings back the menu and the text from the start.
+- `boot/make_start.py` makes the paw's outline and the small font, `boot/freeldr/freeldr/arch/uefi/uefipaint.c` draws them. The
+  question "What should this PC start?" (`uefistart.c`) uses the same.
+- If the screen's own mode can't be used, the loader goes back to a low one, and the question to the firmware's plain text.
 
 **Its sound** is `boot/bootsound.wav`, made in code except for one bark (Freesound 630648, public domain, CC0).
 `python3 boot/make_bootsound.py` packs it into `ntoskrnl/inbv/resources/bootsnd.bin`, and `ntoskrnl/inbv/bootsnd.c` plays it

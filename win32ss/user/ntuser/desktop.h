@@ -60,6 +60,9 @@ extern PCLS DesktopWindowClass;
 extern HDC ScreenDeviceContext;
 extern PTHREADINFO gptiForeground;
 extern PTHREADINFO gptiDesktopThread;
+
+VOID IntReferenceObjectDesktop(_In_ PDESKTOP pDesk, _In_ PTHREADINFO pti);
+VOID IntDereferenceObjectDesktop(_In_ PDESKTOP pDesk, _In_ PTHREADINFO pti);
 extern PKEVENT gpDesktopThreadStartedEvent;
 extern PKEVENT gpDesktopSwitchEvent;
 extern HANDLE ghDesktopSwitchEvent;
@@ -345,6 +348,8 @@ DesktopHeapAddressToUser(PVOID lpMem)
 
 PWND FASTCALL IntGetThreadDesktopWindow(PTHREADINFO);
 PWND FASTCALL co_GetDesktopWindow(PWND);
+PWND FASTCALL UserGetOwnDesktopWindow(VOID);
+BOOL FASTCALL IntIsDesktopOfSomebodyElse(PDESKTOP Desktop);
 BOOL FASTCALL IntPaintDesktop(HDC);
 BOOL FASTCALL DesktopWindowProc(PWND, UINT, WPARAM, LPARAM, LRESULT *);
 BOOL FASTCALL UserMessageWindowProc(PWND pwnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lResult);

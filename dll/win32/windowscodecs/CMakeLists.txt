@@ -24,6 +24,7 @@ list(APPEND SOURCE
     encoder.c
     fliprotate.c
     gifformat.c
+    heifformat.c
     icoformat.c
     imgfactory.c
     info.c
@@ -78,7 +79,7 @@ endif()
 
 set_module_type(windowscodecs win32dll)
 add_idl_reg_scripts(windowscodecs registry windowscodecs_wincodec.idl)
-target_link_libraries(windowscodecs libwebp wine uuid ${PSEH_LIB} oldnames)
+target_link_libraries(windowscodecs libavif libwebp wine uuid ${PSEH_LIB} oldnames)
 add_importlibs(windowscodecs libjpeg libpng libtiff ole32 oleaut32 rpcrt4 shlwapi user32 gdi32 advapi32 advapi32_vista propsys msvcrt kernel32 ntdll)
 add_cd_file(TARGET windowscodecs DESTINATION reactos/system32 FOR all)
 set_wine_module_FIXME(windowscodecs) # CORE-5743: No CONST_VTABLE

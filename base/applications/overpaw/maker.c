@@ -8,7 +8,7 @@
  * that driver runs a card. The few declarations below are written from the makers' public descriptions:
  *   NVIDIA  NVML (docs.nvidia.com/deploy/nvml-api) and NVAPI (github.com/NVIDIA/nvapi, MIT)
  *   AMD     ADL (github.com/GPUOpen-LibrariesAndSDKs/display-library, MIT)
- * Only asking, never changing. Each maker gets a thread of its own, so a driver that hangs doesn't take the window along.
+ * Only asking; the one thing it changes are NVIDIA's 3D settings (rules.c), when the person does. Each maker gets a thread of its own, so a driver that hangs doesn't take the window along.
  */
 #include "overpaw.h"
 #include "maker.h"
@@ -128,14 +128,16 @@ static const char *nv_open(NVIDIA *n)
     if (version && version(n->driver, sizeof(n->driver)))
         n->driver[0] = 0;
 
-    /* NVAPI is only asked for the fan's revolutions, which NVML knows on newer cards alone. */
+    /* NVAPI: the 3D settings, and the fan's revolutions, which NVML knows on newer cards alone. */
     n->api = maker_library(L"nvapi64.dll", VENDOR_NVIDIA);
     n->query = n->api ? (void *)GetProcAddress(n->api, "nvapi_QueryInterface") : NULL;
     if (n->query)
     {
         start = n->query(0x0150e828);
         all = n->query(0xe5ac921f);
-        if (!start || !all || start() || all(n->handles, &n->nhandles))
+        if (!start || start())
+            n->query = NULL;
+        else if (!all || all(n->handles, &n->nhandles))
             n->nhandles = 0;
     }
     return NULL;
@@ -144,6 +146,7 @@ static const char *nv_open(NVIDIA *n)
 static void nv_close(NVIDIA *n)
 {
     int (*end)(void);
+    rules_gone();
     end = n->query ? n->query(0xd22bdd7e) : NULL;
     if (end)
         end();
@@ -333,6 +336,8 @@ static int nv_read(NVIDIA *n, TOLD *out)
     for (i = 0; i < all && got < MAX_TOLD; i++)
         if (!at(i, &d))
             nv_card(n, d, &out[got++]);
+    if (n->query)
+        rules_work(n->query);
     return got;
 }
 
@@ -406,12 +411,14 @@ static const char *amd_open(AMD *a)
     if (list(a->ctx, a->cards, n * sizeof(ADLCARD)) < 0)
         return "AMD's own part doesn't list its cards.";
     a->ncards = n;
+    tweaks_open();
     return NULL;
 }
 
 static void amd_close(AMD *a)
 {
     int (*end)(void *) = a->dll ? (void *)GetProcAddress(a->dll, "ADL2_Main_Control_Destroy") : NULL;
+    tweaks_close();
     if (end && a->ctx)
         end(a->ctx);
     free(a->cards);
@@ -477,6 +484,7 @@ static int amd_read(AMD *a, TOLD *out)
         if (k == got)
             amd_card(a, &a->cards[i], &out[got++]);
     }
+    tweaks_work();
     return got;
 }
 
@@ -518,6 +526,10 @@ static DWORD WINAPI work(void *arg)
             why = "The maker's own part crashed, so Overpaw stopped asking it. The card itself goes on as before.";
             dead = TRUE;
             n = 0;
+            if (w->vendor == VENDOR_NVIDIA)
+                rules_gone();
+            else
+                tweaks_gone();
         }
         _SEH2_END;
         EnterCriticalSection(&Lock);

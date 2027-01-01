@@ -174,6 +174,7 @@ typedef struct _SETUPDATA
     PPARTENTRY BesideSpace;
     BOOL BesideSeen;    /* The page was shown before, so the partition list may have planned changes */
     ULONG EraseDisk;    /* Number of the only drive with partitions, or ~0 */
+    ULONG StickDisk;    /* Number of the only USB stick that PawOS could go on, or ~0 */
 
     /* Settings */
     LONG DestPartSize; // if partition doesn't exist, size of partition

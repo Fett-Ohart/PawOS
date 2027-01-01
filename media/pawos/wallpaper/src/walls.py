@@ -66,6 +66,38 @@ def cassette():
     for x,y,s,c in((2210,1130,210,'#241033'),(1905,975,92,'#35173f'),(300,965,80,'#3a1941'),(2420,1010,120,'#2e143a')):
         a=gf(cactus(x,y,s),.9); im=over(im,hx(c),a); rim=np.clip(a-np.roll(a,int(s*.05)+1,1 if x<cx else 1),0,1); im=over(im,hx('#ff9a5c'),np.clip(a-np.roll(a,int(max(2,s*.028)),1),0,1)*.75*(x>cx)+np.clip(a-np.roll(a,-int(max(2,s*.028)),1),0,1)*.75*(x<cx))
     n=np.random.default_rng(2).normal(0,.022,(H,W)); im+=gf(n,.7)[...,None]*1.6; save('cassette',im)
+def sea():
+    # sunlit shallow water over sand, and a paw of sea glass
+    t=np.clip(.62*(1-v)+.38*u,0,1); sand=ramp(t,[(0,'#0b5a70'),(.35,'#1f97a4'),(.66,'#5cc9c8'),(.9,'#a6e8dc'),(1,'#d9f6ea')])
+    sand=sand*(1+.030*fbm(90,50,3,5)[...,None]*t[...,None]+.022*fbm(5,3,4,6)[...,None])
+    # light net on the ground: where many bent rays meet
+    a=fbm(9,5,3,21)*26+X*.0; b=fbm(9,5,3,22)*26; n1=np.abs(np.sin((X+a*3.2)/86+np.sin((Y+b*3)/118)*1.7)); n2=np.abs(np.sin((Y+b*3.4)/74+np.sin((X-a*3)/131)*1.8))
+    net=np.exp(-n1*5.5)+np.exp(-n2*5.5)+1.2*np.exp(-(n1+n2)*4); net=gf(net,2.2)+.6*gf(net,14); net=(net-net.min())/(np.percentile(net,99.7)-net.min())
+    im=sand+(net**1.6)[...,None]*np.array([.70,.98,.90])*(.10+.30*t[...,None])
+    r=np.random.default_rng(31); cols=['#2fb7a0','#7fe0c4','#1f8fb4','#a8ecd8','#58c7d8','#d9f7ee','#1c6fa8','#8ad07a','#f2b65a']
+    P=0.64*W; Q=.50*H; S=300; stones=[(P+x*S*1.08,Q-y*S*1.08,rx*S*1.02,ry*S*1.02,ro,c) for (x,y,rx,ry,ro),c in zip([(-.70,.16,.22,.30,.38),(-.26,.62,.225,.32,.12),(.27,.62,.225,.32,-.12),(.71,.16,.22,.30,-.38),(0,-.40,.52,.42,0)],['#58c7d8','#2fb7a0','#a8ecd8','#1f8fb4','#3cc3ac'])]
+    for _ in range(400):
+        q=r.uniform(24,70); x,y=r.uniform(-.02,1.02)*W,r.uniform(.05,1.02)*H; d=np.hypot((x-P)/1.15,y-Q)
+        if d<S*1.75 or (x/W-.9)**2+(y/H-1.0)**2>.16*r.random()**.4 and (x/W-.02)**2+(y/H-1.05)**2>.07*r.random()**.5: continue
+        if all(np.hypot(x-a[0],y-a[1])>(q+max(a[2],a[3]))*.98 for a in stones): stones.append((x,y,q*r.uniform(.85,1.15),q*r.uniform(.7,.95),r.uniform(0,3.1),r.choice(cols,p=[.17,.16,.12,.16,.13,.10,.07,.06,.03])))
+    for k,(cx,cy,rx,ry,ro,c) in enumerate(stones):
+        m=int(max(rx,ry)*2.1)+30; x0,x1,y0,y1=max(0,int(cx)-m),min(W,int(cx)+m),max(0,int(cy)-m),min(H,int(cy)+m)
+        if x1-x0<20 or y1-y0<20 or (k>4 and cx>.86*W and cy>.90*H): continue  # the corner with the version text stays free
+        xx,yy=X[y0:y1,x0:x1]-cx,Y[y0:y1,x0:x1]-cy; co,si=np.cos(ro),np.sin(ro); p,q=(co*xx+si*yy)/rx,(-si*xx+co*yy)/ry; th=np.arctan2(q,p); rr=np.random.default_rng(100+k)
+        wob=1+sum(rr.normal(0,.030/i)*np.cos(i*th+rr.uniform(0,6.3)) for i in (2,3,4,5)); e=2.35; d=(np.abs(p)**e+np.abs(q)**e)**(1/e)/wob; if_pad=k==4
+        if if_pad: d=(np.abs(p)**2.2+np.abs(q+.10*np.cos(p*2.6)*(q<0)*-1)**2.2)**(1/2.2)/(1+.09*np.cos(3*(th+np.pi/2)))
+        R=min(rx,ry); A=ss(1+1.3/R,1-1.3/R,d); hgt=np.sqrt(np.clip(1-np.clip(d,0,1)**2.6,0,1)); C=hx(c); tile=im[y0:y1,x0:x1]
+        off=int(R*.30)+4; mv=lambda a,o: np.pad(a,((o,0),(0,o)))[:a.shape[0],o:]; sh=gf(mv(A,off),R*.12+3); tile=tile*(1-.42*sh[...,None]*np.array([1,.75,.68]))
+        glow=gf(mv(A*hgt,int(off*1.25)),R*.20+2); tile=tile+(glow**1.6)[...,None]*C*.42
+        gy,gx=np.gradient(gf(hgt,max(1.2,R*.05))); nz=1/np.sqrt(1+(gx*R*.9)**2+(gy*R*.9)**2); nx,ny=gx*R*.9*nz,gy*R*.9*nz
+        L=np.array([.52,-.58,.63]); dif=np.clip(-(nx*L[0]+ny*L[1])+nz*L[2],0,1)
+        back=np.stack([gf(tile[...,i],R*.10+2) for i in range(3)],-1); grain=np.clip(1+.035*rr.normal(size=d.shape),.8,1.2)[...,None]
+        thin=ss(.55,1.0,d)[...,None]; body=back*.42*(C*1.15+.15)+C*(.34+.42*dif[...,None])+ (1-hgt[...,None])*.10; body=body*(1-.22*thin)+thin*(C*.55+.34)*.42
+        far=np.clip((nx*L[0]+ny*L[1]),0,1)[...,None]; body=body+far*(C*.8+.25)*.55
+        half=L+np.array([0,0,1]); half/=np.linalg.norm(half); sp=np.clip(-(nx*half[0]+ny*half[1])+nz*half[2],0,1); body=body*grain+(sp**26)[...,None]*.42+(sp**140)[...,None]*.35
+        tile=tile*(1-A[...,None])+body.clip(0,1.05)*A[...,None]; im[y0:y1,x0:x1]=tile
+    beam=sum(np.exp(-(((X-Y*-.55)/W-c0)/w0)**2)*a0 for c0,w0,a0 in ((.72,.05,.10),(.93,.09,.13),(1.18,.05,.10),(1.34,.08,.10)))*(1-v)**1.3
+    im=1-(1-im.clip(0,1))*(1-beam[...,None]*np.array([.62,.78,.72])); save('sea',im)
 def rain():
     im=ramp(v,[(0,'#0c1626'),(.45,'#1b2c44'),(.72,'#3a3f52'),(1,'#141a28')]); B=np.zeros((H,W,3),np.float32)
     r=np.random.default_rng(12)

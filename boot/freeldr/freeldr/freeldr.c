@@ -83,7 +83,7 @@ LaunchSecondStageLoader(VOID)
     }
 
     /* Call the entrypoint */
-    printf("Launching rosload.exe...\n");
+    TRACE("Launching rosload.exe...\n");
     EntryPoint = VaToPa(RosloadDTE->EntryPoint);
     (*EntryPoint)();
     return ESUCCESS;

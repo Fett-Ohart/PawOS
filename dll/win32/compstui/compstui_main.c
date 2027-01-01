@@ -61,6 +61,10 @@ struct propsheet
     int pages_cnt;
     HANDLE pages[100];
     struct list funcs;
+    /* PawOS: the caller's own function, which has to hear about the result */
+    PFNPROPSHEETUI callback;
+    PROPSHEETUI_INFO *info;
+    BOOL in_result;
 };
 
 struct propsheetpage
@@ -385,6 +389,54 @@ static HANDLE add_propsheetpageA(HANDLE hcps, PROPSHEETPAGEA *psp)
     return ret;
 }
 
+/* PawOS: a page tells how it ended. Everybody who put pages in gets to know, newest first, the caller last. The answer
+ * of the caller's function is what CommonPropertySheetUI returns, without this every window ends like "Cancel". */
+static LONG_PTR set_result(HANDLE hcps, HANDLE from, ULONG_PTR result)
+{
+    struct cps_data *cps_data = get_handle_data(hcps);
+    PROPSHEETUI_INFO info;
+    SETRESULT_INFO set;
+    struct propsheetfunc *func;
+    struct propsheet *ps;
+    LONG_PTR count = 0;
+
+    if (!cps_data || cps_data->type != HANDLE_PROPSHEET)
+        return 0;
+    ps = cps_data->ps;
+    if (ps->in_result || !ps->info)
+        return 0;
+    ps->in_result = TRUE;
+
+    memset(&set, 0, sizeof(set));
+    set.cbSize = sizeof(set);
+    set.hSetResult = from ? from : hcps;
+    set.Result = result;
+
+    LIST_FOR_EACH_ENTRY_REV(func, &ps->funcs, struct propsheetfunc, entry)
+    {
+        info = *ps->info;
+        info.Reason = PROPSHEETUI_REASON_SET_RESULT;
+        info.Flags = func->unicode ? PSUIINFO_UNICODE : 0;
+        info.lParamInit = func->lparam;
+        info.UserData = func->user_data;
+        info.Result = func->result;
+        if (func->func(&info, (LPARAM)&set) > 0)
+            count++;
+        func->user_data = info.UserData;
+        func->result = info.Result;
+    }
+
+    info = *ps->info;
+    info.Reason = PROPSHEETUI_REASON_SET_RESULT;
+    if (ps->callback(&info, (LPARAM)&set) > 0)
+        count++;
+    ps->info->UserData = info.UserData;
+    ps->info->Result = info.Result;
+
+    ps->in_result = FALSE;
+    return count;
+}
+
 static LONG_PTR WINAPI cps_callback(HANDLE hcps, UINT func, LPARAM lparam1, LPARAM lparam2)
 {
     TRACE("(%p, %u, %Ix, %Ix\n", hcps, func, lparam1, lparam2);
@@ -401,12 +453,17 @@ static LONG_PTR WINAPI cps_callback(HANDLE hcps, UINT func, LPARAM lparam1, LPAR
         return (LONG_PTR)add_propsheetpageA(hcps, (PROPSHEETPAGEA*)lparam1);
     case CPSFUNC_ADD_PROPSHEETPAGEW:
         return (LONG_PTR)add_propsheetpageW(hcps, (PROPSHEETPAGEW*)lparam1);
+    case CPSFUNC_SET_RESULT:
+        return set_result(hcps, (HANDLE)lparam1, lparam2);
+    case CPSFUNC_GET_PAGECOUNT:
+    {
+        struct cps_data *cps_data = get_handle_data(hcps);
+        return cps_data && cps_data->type == HANDLE_PROPSHEET ? cps_data->ps->pages_cnt : 0;
+    }
     case CPSFUNC_ADD_PCOMPROPSHEETUIA:
     case CPSFUNC_ADD_PCOMPROPSHEETUIW:
     case CPSFUNC_DELETE_HCOMPROPSHEET:
     case CPSFUNC_SET_HSTARTPAGE:
-    case CPSFUNC_GET_PAGECOUNT:
-    case CPSFUNC_SET_RESULT:
     case CPSFUNC_GET_HPSUIPAGES:
     case CPSFUNC_LOAD_CPSUI_STRINGA:
     case CPSFUNC_LOAD_CPSUI_STRINGW:
@@ -543,6 +600,8 @@ static LONG create_prop_dlg(HWND hwnd, PFNPROPSHEETUI callback, LPARAM lparam, D
     info.Flags = unicode ? PSUIINFO_UNICODE : 0;
     info.hComPropSheet = cps_handle;
     info.pfnComPropSheet = cps_callback;
+    cps_data->ps->callback = callback;
+    cps_data->ps->info = &info;
     callback_info = info;
     callback_info.Reason = PROPSHEETUI_REASON_INIT;
     ret = callback(&callback_info, lparam);

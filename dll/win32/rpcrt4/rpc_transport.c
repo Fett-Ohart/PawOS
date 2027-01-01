@@ -904,6 +904,11 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
         {
         case ERROR_CANNOT_IMPERSONATE:
             return RPC_S_NO_CONTEXT_AVAILABLE;
+#ifdef __REACTOS__
+        default:
+            /* The caller must not go on as itself */
+            return error;
+#endif
         }
     }
     return RPC_S_OK;

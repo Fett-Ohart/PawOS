@@ -7,6 +7,7 @@
 
 #include <uefildr.h>
 #include "../vidfb.h"
+#include "uefipaint.h"
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(UI);
@@ -36,64 +37,6 @@ static UINT32 UefiGopWidth = 0;
 static UINT32 UefiGopHeight = 0;
 static ULONG_PTR UefiRenderAddress = 0;
 static UINT32 UefiRenderPixelsPerScanLine = 0;
-
-typedef struct _UEFI_BGRT_LOGO
-{
-    BOOLEAN Valid;
-    BOOLEAN TopDown;
-    UCHAR Orientation;
-    PUCHAR PixelData;
-    ULONG Width;
-    ULONG Height;
-    ULONG RowStride;
-    USHORT BitsPerPixel;
-    ULONG SourceX;
-    ULONG SourceY;
-    ULONG PositionX;
-    ULONG PositionY;
-    ULONG DrawWidth;
-    ULONG DrawHeight;
-} UEFI_BGRT_LOGO, *PUEFI_BGRT_LOGO;
-
-static UEFI_BGRT_LOGO UefiBgrtLogo = {0};
-
-#define BMP_SIGNATURE 0x4D42
-#define BI_RGB        0
-
-#define BGRT_STATUS_ORIENTATION_MASK  (0x3 << 1)
-#define BGRT_ORIENTATION_0            0
-#define BGRT_ORIENTATION_90           1
-#define BGRT_ORIENTATION_180          2
-#define BGRT_ORIENTATION_270          3
-
-#include <pshpack1.h>
-typedef struct _BMP_FILE_HEADER
-{
-    USHORT Type;
-    ULONG Size;
-    USHORT Reserved1;
-    USHORT Reserved2;
-    ULONG BitsOffset;
-} BMP_FILE_HEADER, *PBMP_FILE_HEADER;
-
-typedef struct _BMP_INFO_HEADER
-{
-    ULONG Size;
-    LONG Width;
-    LONG Height;
-    USHORT Planes;
-    USHORT BitCount;
-    ULONG Compression;
-    ULONG SizeImage;
-    LONG XPelsPerMeter;
-    LONG YPelsPerMeter;
-    ULONG ClrUsed;
-    ULONG ClrImportant;
-} BMP_INFO_HEADER, *PBMP_INFO_HEADER;
-#include <poppack.h>
-
-C_ASSERT(sizeof(BMP_FILE_HEADER) == 14);
-C_ASSERT(sizeof(BMP_INFO_HEADER) == 40);
 
 /* FUNCTIONS ******************************************************************/
 
@@ -397,381 +340,6 @@ UefiInitializeBltOnlyGop(
     return EFI_SUCCESS;
 }
 
-BOOLEAN
-UefiCalculateBmpRowStride(
-    _In_ ULONG Width,
-    _In_ USHORT BitsPerPixel,
-    _Out_ PULONG RowStride)
-{
-    ULONGLONG BitsPerRow, Stride;
-
-    BitsPerRow = (ULONGLONG)Width * BitsPerPixel;
-    Stride = ROUND_UP(BitsPerRow, 32) / 8;
-    if (Stride > MAXULONG)
-        return FALSE;
-
-    *RowStride = (ULONG)Stride;
-    return TRUE;
-}
-
-static
-VOID
-UefiPrepareCenteredLogoAxis(
-    _In_ ULONG BitmapSize,
-    _In_ ULONG ScreenSize,
-    _Out_ PULONG SourceOffset,
-    _Out_ PULONG DestinationOffset,
-    _Out_ PULONG DrawSize)
-{
-    if (BitmapSize >= ScreenSize)
-    {
-        *SourceOffset = (BitmapSize - ScreenSize) / 2;
-        *DestinationOffset = 0;
-        *DrawSize = ScreenSize;
-        return;
-    }
-
-    *SourceOffset = 0;
-    *DrawSize = BitmapSize;
-    *DestinationOffset = (ScreenSize - BitmapSize) / 2;
-}
-
-static
-VOID
-UefiPreparePositionedLogoAxis(
-    _In_ ULONG BitmapSize,
-    _In_ ULONG ScreenSize,
-    _In_ ULONG RequestedOffset,
-    _Out_ PULONG SourceOffset,
-    _Out_ PULONG DestinationOffset,
-    _Out_ PULONG DrawSize)
-{
-    *SourceOffset = 0;
-    *DestinationOffset = RequestedOffset;
-
-    if (RequestedOffset >= ScreenSize)
-    {
-        *DrawSize = 0;
-        return;
-    }
-
-    *DrawSize = min(BitmapSize, ScreenSize - RequestedOffset);
-}
-
-static
-VOID
-UefiGetRotatedLogoSize(
-    _In_ PUEFI_BGRT_LOGO Logo,
-    _Out_ PULONG Width,
-    _Out_ PULONG Height)
-{
-    if ((Logo->Orientation == BGRT_ORIENTATION_90) ||
-        (Logo->Orientation == BGRT_ORIENTATION_270))
-    {
-        *Width = Logo->Height;
-        *Height = Logo->Width;
-        return;
-    }
-
-    *Width = Logo->Width;
-    *Height = Logo->Height;
-}
-
-static
-VOID
-UefiGetLogoSourceCoordinates(
-    _In_ PUEFI_BGRT_LOGO Logo,
-    _In_ ULONG X,
-    _In_ ULONG Y,
-    _Out_ PULONG SourceX,
-    _Out_ PULONG SourceY)
-{
-    switch (Logo->Orientation)
-    {
-        case BGRT_ORIENTATION_90:
-            *SourceX = Y;
-            *SourceY = Logo->Height - 1 - X;
-            break;
-
-        case BGRT_ORIENTATION_180:
-            *SourceX = Logo->Width - 1 - X;
-            *SourceY = Logo->Height - 1 - Y;
-            break;
-
-        case BGRT_ORIENTATION_270:
-            *SourceX = Logo->Width - 1 - Y;
-            *SourceY = X;
-            break;
-
-        case BGRT_ORIENTATION_0:
-        default:
-            *SourceX = X;
-            *SourceY = Y;
-            break;
-    }
-}
-
-static
-__inline
-PUCHAR
-UefiGetLogoPixelAddress(
-    _In_ PUEFI_BGRT_LOGO Logo,
-    _In_ ULONG X,
-    _In_ ULONG Y)
-{
-    ULONG SourceRowIndex;
-
-    SourceRowIndex = (Logo->TopDown ? Y : (Logo->Height - 1 - Y));
-    return Logo->PixelData +
-           SourceRowIndex * Logo->RowStride +
-           X * (Logo->BitsPerPixel / 8);
-}
-
-static
-VOID
-UefiInitializeBgrtLogo(VOID)
-{
-    PBGRT_TABLE BgrtTable;
-    PBMP_FILE_HEADER FileHeader;
-    PBMP_INFO_HEADER InfoHeader;
-    ULONG RowStride, HeaderSize;
-    ULONG Width, Height;
-    ULONG RotatedWidth, RotatedHeight;
-    ULONGLONG ImageSize;
-    LONGLONG SignedHeight;
-    BOOLEAN UseFirmwarePlacement;
-
-    RtlZeroMemory(&UefiBgrtLogo, sizeof(UefiBgrtLogo));
-
-    if ((FrameBufferData == NULL) ||
-        (FrameBufferData->BitsPerPixel != 32) ||
-        (FrameBufferData->ScreenWidth == 0) ||
-        (FrameBufferData->ScreenHeight == 0))
-    {
-        return;
-    }
-
-    BgrtTable = (PBGRT_TABLE)UefiFindAcpiTable(BGRT_SIGNATURE);
-    if (BgrtTable == NULL)
-    {
-        TRACE("No BGRT table found\n");
-        return;
-    }
-
-    if (BgrtTable->Header.Length < sizeof(*BgrtTable))
-    {
-        WARN("BGRT table is too small (%lu)\n", BgrtTable->Header.Length);
-        return;
-    }
-
-    if ((BgrtTable->Status & BGRT_STATUS_IMAGE_VALID) == 0)
-    {
-        TRACE("BGRT image is not marked valid\n");
-        return;
-    }
-
-    if (BgrtTable->ImageType != BgrtImageTypeBitmap)
-    {
-        WARN("Unsupported BGRT image type %u\n", BgrtTable->ImageType);
-        return;
-    }
-
-    if ((BgrtTable->LogoAddress == 0) ||
-        (BgrtTable->LogoAddress != (ULONGLONG)(ULONG_PTR)BgrtTable->LogoAddress))
-    {
-        WARN("Unsupported BGRT logo address 0x%llx\n", BgrtTable->LogoAddress);
-        return;
-    }
-
-    FileHeader = (PBMP_FILE_HEADER)(ULONG_PTR)BgrtTable->LogoAddress;
-    if (FileHeader->Type != BMP_SIGNATURE)
-    {
-        WARN("BGRT logo does not contain a BMP signature\n");
-        return;
-    }
-
-    if (FileHeader->Size < sizeof(*FileHeader) + sizeof(*InfoHeader))
-    {
-        WARN("BGRT BMP is too small for a BITMAPINFOHEADER (%lu)\n",
-             FileHeader->Size);
-        return;
-    }
-
-    InfoHeader = (PBMP_INFO_HEADER)(FileHeader + 1);
-    if ((InfoHeader->Size < sizeof(*InfoHeader)) ||
-        (InfoHeader->Size > FileHeader->Size - sizeof(*FileHeader)))
-    {
-        WARN("Unsupported BMP info header size %lu\n", InfoHeader->Size);
-        return;
-    }
-
-    SignedHeight = (LONGLONG)InfoHeader->Height;
-    if ((InfoHeader->Width <= 0) || (SignedHeight == 0))
-    {
-        WARN("Unsupported BMP dimensions %ld x %ld\n",
-             InfoHeader->Width, InfoHeader->Height);
-        return;
-    }
-
-    if (InfoHeader->Planes != 1)
-    {
-        WARN("Unsupported BMP plane count %u\n", InfoHeader->Planes);
-        return;
-    }
-
-    if ((InfoHeader->BitCount != 24) && (InfoHeader->BitCount != 32))
-    {
-        WARN("Unsupported BMP bit depth %u\n", InfoHeader->BitCount);
-        return;
-    }
-
-    if (InfoHeader->Compression != BI_RGB)
-    {
-        WARN("Unsupported BMP compression %lu\n", InfoHeader->Compression);
-        return;
-    }
-
-    Width = (ULONG)InfoHeader->Width;
-    Height = (ULONG)ABS(SignedHeight);
-
-    if (!UefiCalculateBmpRowStride(Width, InfoHeader->BitCount, &RowStride))
-    {
-        WARN("BMP row stride overflows\n");
-        return;
-    }
-
-    if (InfoHeader->Size > MAXULONG - sizeof(*FileHeader))
-    {
-        WARN("BMP header size overflows\n");
-        return;
-    }
-
-    HeaderSize = sizeof(*FileHeader) + InfoHeader->Size;
-    ImageSize = (ULONGLONG)RowStride * Height;
-
-    if ((FileHeader->BitsOffset < HeaderSize) ||
-        (FileHeader->Size < FileHeader->BitsOffset) ||
-        (ImageSize > (ULONGLONG)FileHeader->Size - FileHeader->BitsOffset))
-    {
-        WARN("BGRT BMP image bounds are invalid\n");
-        return;
-    }
-
-    UefiBgrtLogo.Valid = TRUE;
-    UefiBgrtLogo.TopDown = (SignedHeight < 0);
-    UefiBgrtLogo.PixelData = (PUCHAR)FileHeader + FileHeader->BitsOffset;
-    UefiBgrtLogo.Width = Width;
-    UefiBgrtLogo.Height = Height;
-    UefiBgrtLogo.RowStride = RowStride;
-    UefiBgrtLogo.BitsPerPixel = InfoHeader->BitCount;
-    UefiBgrtLogo.Orientation =
-        (UCHAR)((BgrtTable->Status & BGRT_STATUS_ORIENTATION_MASK) >> 1);
-
-    UefiGetRotatedLogoSize(&UefiBgrtLogo, &RotatedWidth, &RotatedHeight);
-
-    UseFirmwarePlacement =
-        (RotatedWidth <= FrameBufferData->ScreenWidth) &&
-        (RotatedHeight <= FrameBufferData->ScreenHeight) &&
-        (BgrtTable->OffsetX <= FrameBufferData->ScreenWidth - RotatedWidth) &&
-        (BgrtTable->OffsetY <= FrameBufferData->ScreenHeight - RotatedHeight);
-
-    if (UseFirmwarePlacement)
-    {
-        UefiPreparePositionedLogoAxis(RotatedWidth,
-                                      FrameBufferData->ScreenWidth,
-                                      BgrtTable->OffsetX,
-                                      &UefiBgrtLogo.SourceX,
-                                      &UefiBgrtLogo.PositionX,
-                                      &UefiBgrtLogo.DrawWidth);
-
-        UefiPreparePositionedLogoAxis(RotatedHeight,
-                                      FrameBufferData->ScreenHeight,
-                                      BgrtTable->OffsetY,
-                                      &UefiBgrtLogo.SourceY,
-                                      &UefiBgrtLogo.PositionY,
-                                      &UefiBgrtLogo.DrawHeight);
-    }
-    else
-    {
-        UefiPrepareCenteredLogoAxis(RotatedWidth,
-                                    FrameBufferData->ScreenWidth,
-                                    &UefiBgrtLogo.SourceX,
-                                    &UefiBgrtLogo.PositionX,
-                                    &UefiBgrtLogo.DrawWidth);
-
-        UefiPrepareCenteredLogoAxis(RotatedHeight,
-                                    FrameBufferData->ScreenHeight,
-                                    &UefiBgrtLogo.SourceY,
-                                    &UefiBgrtLogo.PositionY,
-                                    &UefiBgrtLogo.DrawHeight);
-    }
-
-    TRACE("BGRT logo ready: %lux%lu rot=%u @ (%lu,%lu), crop (%lu,%lu) -> %lux%lu\n",
-          UefiBgrtLogo.Width, UefiBgrtLogo.Height,
-          UefiBgrtLogo.Orientation * 90,
-          UefiBgrtLogo.PositionX, UefiBgrtLogo.PositionY,
-          UefiBgrtLogo.SourceX, UefiBgrtLogo.SourceY,
-          UefiBgrtLogo.DrawWidth, UefiBgrtLogo.DrawHeight);
-}
-
-static
-VOID
-UefiDrawBgrtLogo(VOID)
-{
-    PUCHAR VramBase;
-    ULONG BytesPerPixel, Pitch;
-    ULONG Row, Col;
-
-    if (!UefiBgrtLogo.Valid || !UiProgressBar.Show)
-        return;
-
-    if ((UefiBgrtLogo.DrawWidth == 0) || (UefiBgrtLogo.DrawHeight == 0))
-        return;
-
-    if ((FrameBufferData == NULL) || (FrameBufferData->BitsPerPixel != 32))
-        return;
-
-    BytesPerPixel = FrameBufferData->BitsPerPixel / 8;
-    if (UefiRenderAddress == 0)
-        return;
-
-    Pitch = UefiRenderPixelsPerScanLine * BytesPerPixel;
-    VramBase = (PUCHAR)UefiRenderAddress;
-
-    for (Row = 0; Row < UefiBgrtLogo.DrawHeight; ++Row)
-    {
-        PULONG DestinationRow;
-
-        DestinationRow = (PULONG)(VramBase +
-                                  (UefiBgrtLogo.PositionY + Row) * Pitch +
-                                  UefiBgrtLogo.PositionX * BytesPerPixel);
-
-        for (Col = 0; Col < UefiBgrtLogo.DrawWidth; ++Col)
-        {
-            ULONG SourceX, SourceY;
-            PUCHAR SourcePixel;
-
-            UefiGetLogoSourceCoordinates(&UefiBgrtLogo,
-                                         UefiBgrtLogo.SourceX + Col,
-                                         UefiBgrtLogo.SourceY + Row,
-                                         &SourceX,
-                                         &SourceY);
-
-            SourcePixel = UefiGetLogoPixelAddress(&UefiBgrtLogo, SourceX, SourceY);
-
-            DestinationRow[Col] = 0xFF000000 |
-                                  (SourcePixel[2] << 16) |
-                                  (SourcePixel[1] << 8) |
-                                  SourcePixel[0];
-        }
-    }
-
-    FbConsMarkDirtyRect(UefiBgrtLogo.PositionX,
-                        UefiBgrtLogo.PositionY,
-                        UefiBgrtLogo.DrawWidth,
-                        UefiBgrtLogo.DrawHeight);
-}
-
 /* PawOS: the mode that the firmware started in, usually the screen's own resolution */
 static UINT32 FirmwareGopMode = 0;
 
@@ -858,30 +426,6 @@ UefiUseGopMode(
     return Status;
 }
 
-static
-EFI_STATUS
-UefiInitializeGop(VOID)
-{
-    EFI_STATUS Status;
-    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
-
-    Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
-    if (Status != EFI_SUCCESS)
-    {
-        TRACE("Failed to find GOP with status %d\n", Status);
-        return Status;
-    }
-
-    /* We don't need high resolutions for freeldr */
-    FirmwareGopMode = gop->Mode->Mode;
-    gop->SetMode(gop, LOWEST_SUPPORTED_RES);
-
-    Status = UefiUseGopMode(gop);
-    if (Status == EFI_SUCCESS)
-        UefiInitializeBgrtLogo();
-    return Status;
-}
-
 /* PawOS: what the screen says about itself, 128 bytes. FALSE if the firmware doesn't know. */
 BOOLEAN
 UefiVideoGetEdid(
@@ -922,13 +466,90 @@ UefiVideoGetEdid(
     return Sum == 0;
 }
 
+/* PawOS: the screen itself knows best how big it is. Otherwise, the mode that the firmware uses. */
+static
+UINT32
+UefiFindScreenMode(
+    _In_ EFI_GRAPHICS_OUTPUT_PROTOCOL* gop)
+{
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info;
+    UINT32 Mode, Best = gop->Mode->Mode, Width, Height;
+    UCHAR Edid[128];
+    UINTN Size;
+
+    /* The first detailed timing is the screen's own resolution */
+    if (!UefiVideoGetEdid(Edid) || (!Edid[54] && !Edid[55]))
+        return Best;
+    Width = Edid[56] | ((Edid[58] & 0xF0) << 4);
+    Height = Edid[59] | ((Edid[61] & 0xF0) << 4);
+    if (Width == gop->Mode->Info->HorizontalResolution && Height == gop->Mode->Info->VerticalResolution)
+        return Best;
+
+    for (Mode = 0; Mode < gop->Mode->MaxMode; ++Mode)
+    {
+        if (gop->QueryMode(gop, Mode, &Size, &Info) != EFI_SUCCESS)
+            continue;
+        if (Info->HorizontalResolution == Width && Info->VerticalResolution == Height &&
+            Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor)
+        {
+            Best = Mode;
+        }
+        GlobalSystemTable->BootServices->FreePool(Info);
+    }
+    return Best;
+}
+
+static
+EFI_STATUS
+UefiInitializeGop(VOID)
+{
+    EFI_STATUS Status;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
+    UINT32 Mode;
+
+    Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
+    if (Status != EFI_SUCCESS)
+    {
+        TRACE("Failed to find GOP with status %d\n", Status);
+        return Status;
+    }
+
+    /* PawOS: stay in the mode that the firmware uses. It is sharp, and the screen doesn't flicker. */
+    FirmwareGopMode = gop->Mode->Mode;
+    if (gop->Mode->Info && FirmwareGopMode < gop->Mode->MaxMode)
+    {
+        Mode = UefiFindScreenMode(gop);
+        if (Mode != gop->Mode->Mode && gop->SetMode(gop, Mode) == EFI_SUCCESS)
+            FirmwareGopMode = Mode;
+        if (gop->Mode->Info->HorizontalResolution >= 640 && gop->Mode->Info->VerticalResolution >= 480)
+            Status = UefiUseGopMode(gop);
+        else
+            Status = EFI_UNSUPPORTED;
+    }
+    else
+    {
+        Status = EFI_UNSUPPORTED;
+    }
+
+    /* As it always was: a low resolution */
+    if (Status != EFI_SUCCESS)
+    {
+        gop->SetMode(gop, LOWEST_SUPPORTED_RES);
+        Status = UefiUseGopMode(gop);
+    }
+
+    return Status;
+}
+
 /*
  * PawOS: the loader likes a low resolution, but the desktop wants the screen's own one,
  * because until there is a real graphics driver, it can't be changed anymore. The screen
  * itself knows best, then the firmware. A screen that says nothing gets no more than 1920x1200.
+ * Without /HDBOOT (the text mode Setup) the system starts in a low one.
  */
 VOID
-UefiVideoSetBootMode(VOID)
+UefiVideoSetBootMode(
+    _In_ BOOLEAN HdBoot)
 {
     EFI_STATUS Status;
     EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
@@ -948,8 +569,9 @@ UefiVideoSetBootMode(VOID)
         OwnHeight = Edid[59] | ((Edid[61] & 0xF0) << 4);
     }
 
-    BestMode = OldMode = gop->Mode->Mode;
-    for (Mode = 0; Mode < gop->Mode->MaxMode; ++Mode)
+    OldMode = gop->Mode->Mode;
+    BestMode = LOWEST_SUPPORTED_RES;
+    for (Mode = 0; HdBoot && Mode < gop->Mode->MaxMode; ++Mode)
     {
         if (gop->QueryMode(gop, Mode, &Size, &Info) != EFI_SUCCESS)
             continue;
@@ -982,6 +604,22 @@ UefiVideoSetBootMode(VOID)
         /* Back to what worked */
         gop->SetMode(gop, OldMode);
         UefiUseGopMode(gop);
+    }
+}
+
+/* PawOS: all black, with the firmware's help, which is a lot faster than pixel by pixel */
+static
+VOID
+UefiVideoMakeBlack(VOID)
+{
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL Black = {0};
+
+    if (UefiGop == NULL ||
+        UefiGop->Blt(UefiGop, &Black, EfiBltVideoFill, 0, 0, 0, 0, UefiGopWidth, UefiGopHeight, 0) != EFI_SUCCESS)
+    {
+        VidFbClearScreenColor(0, TRUE);
+        if (UefiBltOnlyMode)
+            UefiBltOnlyFlush();
     }
 }
 
@@ -1040,7 +678,6 @@ UefiInitializeAppleGraphics(VOID)
     {
         UefiRenderAddress = VramAddress;
         UefiRenderPixelsPerScanLine = BytesPerRow / 4;
-        UefiInitializeBgrtLogo();
     }
 
     return Status;
@@ -1049,21 +686,32 @@ UefiInitializeAppleGraphics(VOID)
 EFI_STATUS
 UefiInitializeVideo(VOID)
 {
+    static BOOLEAN Done = FALSE;
     EFI_STATUS Status;
+
+    /* PawOS: the question what to start needs the screen before anything else does */
+    if (Done)
+        return EFI_SUCCESS;
 
     /* First, try GOP */
     Status = UefiInitializeGop();
-    if (Status == EFI_SUCCESS)
+    if (Status != EFI_SUCCESS)
+    {
+        /* Try Apple Graphics Info if that fails */
+        TRACE("Failed to detect GOP, trying Apple Graphics Info\n");
+        Status = UefiInitializeAppleGraphics();
+    }
+    if (Status != EFI_SUCCESS)
+    {
+        /* We didn't find GOP or Apple Graphics Info, probably a UGA-only system */
+        ERR("Cannot find framebuffer!\n");
         return Status;
+    }
 
-    /* Try Apple Graphics Info if that fails */
-    TRACE("Failed to detect GOP, trying Apple Graphics Info\n");
-    Status = UefiInitializeAppleGraphics();
-    if (Status == EFI_SUCCESS)
-        return Status;
-
-    /* We didn't find GOP or Apple Graphics Info, probably a UGA-only system */
-    ERR("Cannot find framebuffer!\n");
+    Done = TRUE;
+    GlobalSystemTable->ConOut->EnableCursor(GlobalSystemTable->ConOut, FALSE);
+    UefiVideoMakeBlack();
+    UefiPaintStart();
     return Status;
 }
 
@@ -1090,6 +738,10 @@ UefiVideoExitBootServices(VOID)
 VOID
 UefiVideoClearScreen(UCHAR Attr)
 {
+    /* PawOS: there is nothing to clear but the picture */
+    if (UiQuiet)
+        return;
+
     FbConsClearScreen(Attr);
     if (UefiBltOnlyMode)
         UefiBltOnlyFlush();
@@ -1127,7 +779,6 @@ VOID
 UefiVideoCopyOffScreenBufferToVRAM(PVOID Buffer)
 {
     FbConsCopyOffScreenBufferToVRAM(Buffer);
-    UefiDrawBgrtLogo();
     if (UefiBltOnlyMode)
         UefiBltOnlyFlushDirty();
 }

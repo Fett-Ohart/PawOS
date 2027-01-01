@@ -6,8 +6,19 @@ SPDX identifier of a license was used where possible.
 Please update this file when you port/sync an external project.
 
 
+Title: FreeRDP
+Path: base/applications/mstsc/engine (a patch; build.sh downloads the rest)
+Used Version: 3.35.1
+License: Apache-2.0 (https://spdx.org/licenses/Apache-2.0.html)
+URL: https://github.com/FreeRDP/FreeRDP
+
+Title: OpenSSL
+Path: base/applications/mstsc/engine (downloaded by build.sh)
+Used Version: 3.5.10
+License: Apache-2.0 (https://spdx.org/licenses/Apache-2.0.html)
+URL: https://github.com/openssl/openssl
+
 Title: rdesktop
-Path: base/applications/mstsc
 Path: modules/rosapps/applications/net/tsclient
 Used Version: 1.8.3
 License: GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later.html)
@@ -271,6 +282,12 @@ Path: sdk/lib/3rdparty/libmpg123
 Used Version: 1.26.1
 License: LGPL-2.1 (https://spdx.org/licenses/LGPL-2.1.html)
 URL: http://www.mpg123.de/
+
+Title: libavif (reading half, with changes)
+Path: sdk/lib/3rdparty/libavif
+Used Version: 1.4.2, with headers of dav1d 1.6.0
+License: BSD-2-Clause and others (sdk/lib/3rdparty/libavif/LICENSE)
+URL: https://github.com/AOMediaCodec/libavif
 
 Title: libwebp (reading half)
 Path: sdk/lib/3rdparty/libwebp

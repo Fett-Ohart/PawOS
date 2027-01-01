@@ -115,6 +115,14 @@ NtGdiAlphaBlend(
         return TRUE;
     }
 
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
+    }
+
     /* Prepare DCs for blit */
     TRACE("Preparing DCs for blit\n");
     DC_vPrepareDCsForBlit(DCDest, &DestRect, DCSrc, &SourceRect);
@@ -199,6 +207,14 @@ NtGdiBitBlt(
         IntGlassBitBlt(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc))
     {
         return TRUE;
+    }
+
+    /* PawOS: moving pictures behind the desktop icons */
+    if (gcLiveWindows)
+    {
+        if (dwRop == SRCCOPY && IntLiveRead(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc))
+            return TRUE;
+        IntLiveStretchBlt(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc, Width, Height, dwRop);
     }
 
     /* Forward to NtGdiMaskBlt */
@@ -292,6 +308,14 @@ NtGdiTransparentBlt(
     if (DCDest->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
        IntUpdateBoundsRect(DCDest, &rcDest);
+    }
+
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
     }
 
     /* Prepare for blit */
@@ -514,6 +538,14 @@ NtGdiMaskBlt(
         SourceRect.top = 0;
         SourceRect.right = 0;
         SourceRect.bottom = 0;
+    }
+
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (UsesSource && IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        if (DCDest != DCSrc) GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
     }
 
     /* Prepare blit */
@@ -767,6 +799,14 @@ GreStretchBltMask(
         SourceRect.bottom += DCSrc->ptlDCOrig.y;
     }
 
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (UsesSource && IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        if (DCDest != DCSrc) GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
+    }
+
     BrushOrigin.x = 0;
     BrushOrigin.y = 0;
 
@@ -891,6 +931,12 @@ NtGdiStretchBlt(
     }
 
     dwRop3 = dwRop3 & ~(NOMIRRORBITMAP|CAPTUREBLT);
+
+    if (gcLiveWindows)
+    {
+        IntLiveStretchBlt(hDCDest, XOriginDest, YOriginDest, WidthDest, HeightDest,
+                          hDCSrc, XOriginSrc, YOriginSrc, WidthSrc, HeightSrc, dwRop3);
+    }
 
     return GreStretchBltMask(
                 hDCDest,
@@ -1627,6 +1673,9 @@ NtGdiGetPixel(
     rcDest.top = ptlSrc.y;
     rcDest.right = ptlSrc.x + 1;
     rcDest.bottom = ptlSrc.y + 1;
+
+    if (IntIsScreenOfSomebodyElse(pdc))
+        goto leave;
 
     /* Prepare DC for blit */
     DC_vPrepareDCsForBlit(pdc, &rcDest, NULL, NULL);

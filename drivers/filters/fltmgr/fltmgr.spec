@@ -23,4 +23,4 @@
  @ stdcall FltAttachVolume(ptr ptr ptr ptr)
  @ stdcall FltGetDestinationFileNameInformation(ptr ptr ptr ptr long long ptr)
  @ stdcall FltReleaseFileNameInformation(ptr)
-
+ @ stdcall FltParseFileName(ptr ptr ptr ptr)

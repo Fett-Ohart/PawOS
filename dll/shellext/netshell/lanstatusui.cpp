@@ -1243,6 +1243,13 @@ CLanStatus::InitializeNetTaskbarNotifications()
         if (FAILED(hr))
             continue;
 
+        /* A VPN has an icon of its own, and only while it is connected */
+        if (pCandidateProps->MediaType == NCM_TUNNEL)
+        {
+            NcFreeNetconProperties(pCandidateProps);
+            continue;
+        }
+
         BOOL bKnown = FALSE;
         for (pItem = m_pHead; pItem; pItem = pItem->pNext)
         {
@@ -1397,6 +1404,7 @@ CLanStatus::Exec(
         if (IsEqualGUID(*pguidCmdGroup, CGID_ShellServiceObject))
         {
             EnsureDeviceChangeWindow();
+            StartVpnTray();
             return InitializeNetTaskbarNotifications();
         }
         else

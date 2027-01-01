@@ -64,14 +64,23 @@ they tell: the graphs, and everything else in a list below them on the page Live
 | Maker | Library | What it tells |
 |---|---|---|
 | NVIDIA | `nvml.dll` | Temperature and its limits, clocks, load (also of the video parts), power and its limits, memory, fans, PCI Express, Resizable BAR, what holds the card back, BIOS, energy used |
-| NVIDIA | `nvapi64.dll` | The fan's revolutions, where the first one doesn't know them |
+| NVIDIA | `nvapi64.dll` | The fan's revolutions, where the first one doesn't know them; the 3D settings (below) |
 | AMD | `atiadlxx.dll` | All sensors of AMD's performance log (about 50), kind, size, speed and use of the memory |
 
 - None of the makers' files are in PawOS. The declarations are written from the public descriptions.
 - The library comes from System32 or from the driver's own folder, nowhere else, and only while that driver runs a card.
 - Each maker has a thread of its own. If its library crashes or hangs, Overpaw says so and goes on.
 - Changing clocks, power limit and fan goes through the helper (below).
-- Not there yet: the settings of NVIDIA's profiles (NVAPI's DRS), AMD's 3D settings (ADLX), screens and G-SYNC or FreeSync.
+- **NVIDIA's 3D settings** (`rules.c`) are on the page Graphics while NVIDIA's driver runs the card: G-SYNC, VSync, frame
+  limit, low lag, power, texture quality, anisotropic filtering, FXAA, ambient occlusion, triple buffering, shader cache.
+  They go into the driver's own list (NVAPI's DRS, the base profile), so they work in every game without a 3D driver of
+  ours, and NVIDIA's own app shows the same values. "All back to normal" takes them out again. Numbers and sizes were
+  checked against NVIDIA's public header with a stand-in; no real driver has taken one yet.
+- **AMD's settings** (`radeon.c`), same page, while AMD's driver runs the card: FreeSync, Anti-Lag, Chill, frame limit,
+  VSync, Enhanced Sync, Super Resolution, Fluid Motion Frames, Boost, sharpening, anisotropic filtering, anti-aliasing,
+  tessellation, Virtual Super Resolution, whole pixels. They go through ADLX (`amdadlx64.dll`); only what the card and
+  its driver can do is shown. Checked with a stand-in that is built from AMD's public headers; no real driver yet.
+- Not there yet: settings for a single game in NVIDIA's or AMD's driver, colors of a screen.
 - Tried in QEMU only, with stand-ins for the libraries that give made-up numbers. **No real driver of either maker has
   answered yet**: PawOS can't run their drivers so far.
 
@@ -128,7 +137,8 @@ a new one, whose first act is to put the card back. If the window goes away, wha
 service runs only while Overpaw is open or own settings are on, and starts with the PC only for "Set on boot".
 `hands.c` makes NVIDIA's NVML and AMD's ADL look like the open driver's files, so there is one engine for all of them.
 
-Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. **Never with a real card or driver**,
+Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. Also on an installed
+PawOS: Overpaw killed while a setting was only being tried, and the old one was back within its 30 seconds. **Never with a real card or driver**,
 and the AMD half of `hands.c` not at all. A normal shutdown needs the change in csrss and services.exe that came with it
 (services now hear about it); without that the helper takes every shutdown for a crash.
 
@@ -155,7 +165,7 @@ anything uses the card.
 | `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
 | `helper.c`, `hands.c`, `link.c` | The service that changes real cards; the makers' libraries for it; the window's talk with it |
 | `cards.c` | The cards in this PC, their history, the test |
-| `driver.c`, `maker.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver |
+| `driver.c`, `maker.c`, `rules.c`, `radeon.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver; NVIDIA's 3D settings; AMD's settings |
 | `makerapp.c` | Keeps the maker's app from starting until somebody wants it |
 | `games.c`, `system.c` | Settings and games; screen modes, screenshots, processor, log |
 | `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor |

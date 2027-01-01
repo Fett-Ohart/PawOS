@@ -286,6 +286,7 @@ extern void ChooseJobDirectory(void);
 extern WCHAR wszJobDirectory[MAX_PATH];
 extern DWORD cchJobDirectory;
 extern WCHAR wszSpoolDirectory[MAX_PATH];
+void GetDriverRoot(PWSTR pwszPath, DWORD cchPath);
 extern DWORD cchSpoolDirectory;
 
 // manage.c

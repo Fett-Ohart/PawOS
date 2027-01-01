@@ -107,6 +107,9 @@ CreateLiveTempRamDisk(VOID)
     NTSTATUS Status;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
+    const ULONGLONG OneMegabyte = 1024 * 1024;
+    MEMORYSTATUSEX Memory;
+    ULONGLONG Size;
 
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
@@ -125,12 +128,24 @@ CreateLiveTempRamDisk(VOID)
     Input.Version = sizeof(Input);
     Input.DiskGuid = TempDiskGuid;
     Input.DiskType = RAMDISK_VOLATILE_DISK;
-    /* Writable workspace for LiveCD applications and profiles. */
-    Input.DiskLength.QuadPart = 32 * 1024 * 1024;
     Input.DriveLetter = L'R';
-    Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
-                                   FSCTL_CREATE_RAM_DISK,
-                                   &Input, sizeof(Input), NULL, 0);
+
+    /* Writable workspace for LiveCD applications and profiles: an eighth of
+     * the memory, because big prints, downloads and printer drivers go there.
+     * It is one piece of nonpaged memory. If there is none that big, take less */
+    Memory.dwLength = sizeof(Memory);
+    Size = GlobalMemoryStatusEx(&Memory) ? Memory.ullTotalPhys / 8 : 0;
+    Size = min(max(Size, 32 * OneMegabyte), 512 * OneMegabyte) & ~(OneMegabyte - 1);
+    for (;;)
+    {
+        Input.DiskLength.QuadPart = Size;
+        Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
+                                       FSCTL_CREATE_RAM_DISK,
+                                       &Input, sizeof(Input), NULL, 0);
+        if (NT_SUCCESS(Status) || Size <= 32 * OneMegabyte)
+            break;
+        Size = max((Size / 2) & ~(OneMegabyte - 1), 32 * OneMegabyte);
+    }
     NtClose(hRamdisk);
     if (!NT_SUCCESS(Status))
     {
@@ -161,37 +176,35 @@ static BOOL
 ConfigureLiveGecko(VOID)
 {
     WCHAR GeckoPath[MAX_PATH];
-    WCHAR Drive;
+    WCHAR WindowsPath[MAX_PATH];
     HKEY hKey;
     static const PCWSTR SourceDirectories[] =
     {
         L"reactos", L"amd64", L"i386", L"arm", L"arm64"
     };
 
+    /*
+     * Only the medium PawOS runs from can hold the package. Asking every
+     * drive held up the desktop for minutes, because an empty DVD drive
+     * takes its time to answer each question.
+     */
+    if (!GetWindowsDirectoryW(WindowsPath, ARRAYSIZE(WindowsPath)))
+        return FALSE;
+
     GeckoPath[0] = UNICODE_NULL;
-    for (Drive = L'A'; Drive <= L'Z'; ++Drive)
+    for (DWORD Index = 0; Index < ARRAYSIZE(SourceDirectories); ++Index)
     {
-        WCHAR Root[] = L"A:\\";
-        Root[0] = Drive;
-        /* The same LiveCD tree may be booted from optical or USB media. */
-        if (GetDriveTypeW(Root) == DRIVE_UNKNOWN ||
-            GetDriveTypeW(Root) == DRIVE_NO_ROOT_DIR)
-            continue;
-        for (DWORD Index = 0; Index < ARRAYSIZE(SourceDirectories); ++Index)
-        {
-            if (FAILED(StringCchPrintfW(GeckoPath, ARRAYSIZE(GeckoPath),
-                                        L"%c:\\%s\\gecko\\2.40\\wine_gecko",
-                                        Drive, SourceDirectories[Index])))
-                return FALSE;
-            WCHAR VersionPath[MAX_PATH];
-            if (SUCCEEDED(StringCchPrintfW(VersionPath, ARRAYSIZE(VersionPath),
-                                           L"%s\\VERSION", GeckoPath)) &&
-                GetFileAttributesW(VersionPath) != INVALID_FILE_ATTRIBUTES)
-                break;
-            GeckoPath[0] = UNICODE_NULL;
-        }
-        if (GeckoPath[0])
+        WCHAR VersionPath[MAX_PATH];
+
+        if (FAILED(StringCchPrintfW(GeckoPath, ARRAYSIZE(GeckoPath),
+                                    L"%c:\\%s\\gecko\\2.40\\wine_gecko",
+                                    WindowsPath[0], SourceDirectories[Index])))
+            return FALSE;
+        if (SUCCEEDED(StringCchPrintfW(VersionPath, ARRAYSIZE(VersionPath),
+                                       L"%s\\VERSION", GeckoPath)) &&
+            GetFileAttributesW(VersionPath) != INVALID_FILE_ATTRIBUTES)
             break;
+        GeckoPath[0] = UNICODE_NULL;
     }
 
     /* The package is optional when DOWNLOAD_WINE_GECKO is disabled. */
@@ -1274,6 +1287,32 @@ PreprocessUnattend(
         ProcessDetachedProgram(szPath);
 }
 
+/*
+ * Wi-Fi chips read their files when their driver starts, so what a stick has for them (the folder "PawOS Extras")
+ * must be there before the devices are installed. Without such a stick this ends at once.
+ * Asked again afterwards: only then does PawOS know what is plugged in with USB, chips and sticks. Those chips get their
+ * files at the restart that ends Setup.
+ */
+static VOID
+TakeWifiFilesFromStick(VOID)
+{
+    WCHAR Path[MAX_PATH], Command[] = L"pawextra.exe /stick";
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+
+    if (!GetSystemDirectoryW(Path, _countof(Path)) ||
+        FAILED(StringCchCatW(Path, _countof(Path), L"\\pawextra.exe")) ||
+        !CreateProcessW(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+    {
+        DPRINT1("Couldn't look for Wi-Fi files (error %lu)\n", GetLastError());
+        return;
+    }
+    /* A slow or broken stick must not hold up Setup */
+    WaitForSingleObject(Process.hProcess, 120000);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 static BOOL
 CommonInstall(IN BOOL WaitForPnp)
 {
@@ -1866,6 +1905,66 @@ InitializeProgramFilesDir(VOID)
 }
 
 
+/* Many installers look for C:\Windows by name instead of asking where the system is
+ * (AMD's run C:\Windows\System32\pnputil.exe). Where the system folder has another name,
+ * a hidden junction leads from there to it. On drives without junctions (FAT) there is none. */
+static VOID
+CreateWindowsJunction(VOID)
+{
+    struct
+    {
+        DWORD ReparseTag;
+        WORD ReparseDataLength;
+        WORD Reserved;
+        WORD SubstituteNameOffset;
+        WORD SubstituteNameLength;
+        WORD PrintNameOffset;
+        WORD PrintNameLength;
+        WCHAR PathBuffer[2 * MAX_PATH + 8];
+    } Data;
+    WCHAR SystemRoot[MAX_PATH], Link[] = L"?:\\Windows";
+    HANDLE Folder;
+    DWORD Length, Bytes;
+    BOOL Done;
+
+    Length = GetWindowsDirectoryW(SystemRoot, _countof(SystemRoot));
+    if (Length < 4 || Length >= _countof(SystemRoot) || SystemRoot[1] != L':')
+        return;
+    Link[0] = SystemRoot[0];
+
+    /* Somebody else's Windows, or our own folder: leave it alone */
+    if (!_wcsicmp(SystemRoot, Link) || !CreateDirectoryW(Link, NULL))
+        return;
+
+    ZeroMemory(&Data, sizeof(Data));
+    Data.ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
+    StringCchPrintfW(Data.PathBuffer, MAX_PATH + 4, L"\\??\\%s", SystemRoot);
+    Data.SubstituteNameLength = (WORD)((Length + 4) * sizeof(WCHAR));
+    Data.PrintNameOffset = Data.SubstituteNameLength + sizeof(WCHAR);
+    Data.PrintNameLength = (WORD)(Length * sizeof(WCHAR));
+    StringCchCopyW(Data.PathBuffer + Data.PrintNameOffset / sizeof(WCHAR), MAX_PATH, SystemRoot);
+    Data.ReparseDataLength = 4 * sizeof(WORD) + Data.PrintNameOffset +
+                             Data.PrintNameLength + sizeof(WCHAR);
+
+    Folder = CreateFileW(Link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (Folder == INVALID_HANDLE_VALUE)
+    {
+        RemoveDirectoryW(Link);
+        return;
+    }
+    Done = DeviceIoControl(Folder, FSCTL_SET_REPARSE_POINT, &Data,
+                           2 * sizeof(DWORD) + Data.ReparseDataLength,
+                           NULL, 0, &Bytes, NULL);
+    CloseHandle(Folder);
+
+    /* An empty C:\Windows would be worse than none */
+    if (!Done || !SetFileAttributesW(Link, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+        DPRINT1("C:\\Windows: error %lu\n", GetLastError());
+    if (!Done)
+        RemoveDirectoryW(Link);
+}
+
 static
 VOID
 InitializeDefaultUserLocale(VOID)
@@ -2102,6 +2201,8 @@ InstallReactOS(VOID)
         goto Quit;
     }
 
+    CreateWindowsJunction();
+
     if (!InitializeProfiles())
     {
         FatalError("InitializeProfiles() failed");
@@ -2157,8 +2258,10 @@ InstallReactOS(VOID)
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));
 
     PreprocessUnattend(TRUE);
+    TakeWifiFilesFromStick();
     if (!CommonInstall(TRUE))
         goto Quit;
+    TakeWifiFilesFromStick();
 
     /* Install the TCP/IP protocol driver */
     ret = InstallNetworkComponent(L"MS_TCPIP");

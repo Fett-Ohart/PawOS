@@ -119,6 +119,22 @@ GetErrorCodeFromCrCode(const IN CONFIGRET cr)
   /* Does not happen */
 }
 
+/* Sections for later builds are for Windows 11 */
+#define LAST_WINDOWS_10_BUILD 19045
+
+/* The fields after the architecture are numbers. Others, as in ".NT.Services", aren't for a version of Windows */
+static BOOL
+ReadSectionNumber(
+    IN LPCWSTR Field,
+    OUT PDWORD Number)
+{
+    LPWSTR End;
+
+    errno = 0;
+    *Number = strtoulW(Field, &End, 0);
+    return End != Field && !*End && errno == 0;
+}
+
 /* Lower scores are best ones */
 static BOOL
 CheckSectionValid(
@@ -152,6 +168,7 @@ CheckSectionValid(
     static const WCHAR ExtensionArchitecturemips[]  = {'m','i','p','s',0};
     static const WCHAR ExtensionArchitectureppc[]  = {'p','p','c',0};
     static const WCHAR ExtensionArchitecturex86[]  = {'x','8','6',0};
+    DWORD Build = 0;
 
     TRACE("%s(%s %p 0x%x 0x%x)\n",
         __FUNCTION__, debugstr_w(SectionName), PlatformInfo, ProductType, SuiteMask);
@@ -240,6 +257,25 @@ CheckSectionValid(
             *(Fields[i] - 1) = UNICODE_NULL;
         }
     }
+    /* Windows 10 and later add a build number: NTamd64.10.0...16299 */
+    if (Fields[5])
+    {
+        LPWSTR BuildNumber = wcschr(Fields[5], '.');
+        if (BuildNumber)
+        {
+            *BuildNumber = UNICODE_NULL;
+            if (!ReadSectionNumber(BuildNumber + 1, &Build))
+            {
+                TRACE("Wrong build number (%s)\n", debugstr_w(BuildNumber + 1));
+                goto cleanup;
+            }
+            if (Build > LAST_WINDOWS_10_BUILD)
+            {
+                TRACE("Made for build %lu or later\n", Build);
+                goto cleanup;
+            }
+        }
+    }
     /* Take care of first 2 fields */
     if (strncmpiW(Fields[0], ExtensionPlatformWindows, strlenW(ExtensionPlatformWindows)) == 0)
     {
@@ -280,18 +316,14 @@ CheckSectionValid(
     if (Fields[2] && *Fields[2])
     {
         DWORD MajorVersion, MinorVersion = 0;
-        MajorVersion = strtoulW(Fields[2], NULL, 0);
-        if ((MajorVersion == 0 || MajorVersion == ULONG_MAX) &&
-            (errno == ERANGE || errno == EINVAL))
+        if (!ReadSectionNumber(Fields[2], &MajorVersion))
         {
             TRACE("Wrong MajorVersion ('%s')\n", debugstr_w(Fields[2]));
             goto cleanup;
         }
         if (Fields[3] && *Fields[3])
         {
-            MinorVersion = strtoulW(Fields[3], NULL, 0);
-            if ((MinorVersion == 0 || MinorVersion == ULONG_MAX) &&
-                (errno == ERANGE || errno == EINVAL))
+            if (!ReadSectionNumber(Fields[3], &MinorVersion))
             {
                 TRACE("Wrong MinorVersion ('%s')\n", debugstr_w(Fields[3]));
                 goto cleanup;
@@ -304,11 +336,14 @@ CheckSectionValid(
                 MajorVersion, MinorVersion, PlatformInfo->MajorVersion, PlatformInfo->MinorVersion);
             goto cleanup;
         }
-        *ScoreMajorVersion = MajorVersion - PlatformInfo->MajorVersion;
+        /* The lowest score wins: the section of the version nearest to ours, and of
+         * the same version the one with the highest build number */
+        *ScoreMajorVersion = PlatformInfo->MajorVersion - MajorVersion;
         if (MajorVersion == PlatformInfo->MajorVersion)
-            *ScoreMinorVersion = MinorVersion - PlatformInfo->MinorVersion;
+            *ScoreMinorVersion = PlatformInfo->MinorVersion - MinorVersion;
         else
-            *ScoreMinorVersion = MinorVersion;
+            *ScoreMinorVersion = 0xFF - min(MinorVersion, 0xFF);
+        *ScoreMinorVersion = (*ScoreMinorVersion << 16) + (0xFFFF - Build);
     }
     else if (Fields[3] && *Fields[3])
     {
@@ -318,15 +353,13 @@ CheckSectionValid(
     else
     {
         *ScoreMajorVersion = PlatformInfo->MajorVersion;
-        *ScoreMinorVersion = PlatformInfo->MinorVersion;
+        *ScoreMinorVersion = ULONG_MAX - 1;
     }
 
     if (Fields[4] && *Fields[4])
     {
         DWORD CurrentProductType;
-        CurrentProductType = strtoulW(Fields[4], NULL, 0);
-        if ((CurrentProductType == 0 || CurrentProductType == ULONG_MAX) &&
-            (errno == ERANGE || errno == EINVAL))
+        if (!ReadSectionNumber(Fields[4], &CurrentProductType))
         {
             TRACE("Wrong Product type ('%s')\n", debugstr_w(Fields[4]));
             goto cleanup;
@@ -344,9 +377,7 @@ CheckSectionValid(
     if (Fields[5] && *Fields[5])
     {
         DWORD CurrentSuiteMask;
-        CurrentSuiteMask = strtoulW(Fields[5], NULL, 0);
-        if ((CurrentSuiteMask == 0 || CurrentSuiteMask == ULONG_MAX) &&
-            (errno == ERANGE || errno == EINVAL))
+        if (!ReadSectionNumber(Fields[5], &CurrentSuiteMask))
         {
             TRACE("Wrong Suite mask ('%s')\n", debugstr_w(Fields[5]));
             goto cleanup;
@@ -829,12 +860,40 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
     return TRUE;
 }
 
+/* A device that SetupDiCreateDeviceInfo made and nobody registered goes away with its list.
+ * Setup programs make such devices only to look for drivers; left behind, each would be installed. */
+static VOID
+RemoveUnregisteredDevice(struct DeviceInfo *deviceInfo)
+{
+    HKEY hEnumKey, hDeviceKey;
+    DWORD Phantom = 0, Size = sizeof(Phantom);
+
+    if (!deviceInfo->bCreated ||
+        RegOpenKeyExW(deviceInfo->set->HKLM, REGSTR_PATH_SYSTEMENUM, 0, KEY_READ, &hEnumKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (RegOpenKeyExW(hEnumKey, deviceInfo->instanceId, 0, KEY_QUERY_VALUE, &hDeviceKey) == ERROR_SUCCESS)
+    {
+        /* Registering the device takes this value away */
+        if (RegQueryValueExW(hDeviceKey, L"Phantom", NULL, NULL, (LPBYTE)&Phantom, &Size) != ERROR_SUCCESS)
+            Phantom = 0;
+        RegCloseKey(hDeviceKey);
+    }
+    RegCloseKey(hEnumKey);
+
+    if (Phantom)
+        CM_Uninstall_DevNode_Ex(deviceInfo->dnDevInst, 0, deviceInfo->set->hMachine);
+}
+
 static BOOL
 DestroyDeviceInfo(struct DeviceInfo *deviceInfo)
 {
     PLIST_ENTRY ListEntry;
     struct DriverInfoElement *driverInfo;
     struct DeviceInterface *deviceInterface;
+
+    RemoveUnregisteredDevice(deviceInfo);
 
     while (!IsListEmpty(&deviceInfo->DriverListHead))
     {
@@ -1940,6 +1999,7 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
 
     if (CreateDeviceInfo(set, DeviceName, ClassGuid, &deviceInfo))
     {
+        deviceInfo->bCreated = TRUE;
         InsertTailList(&set->ListHead, &deviceInfo->ListEntry);
 
         if (!DeviceInfoData)
@@ -6039,7 +6099,7 @@ SetupDiInstallDevice(
         RebootRequired = TRUE;
 
     /* Open device registry key */
-    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_SET_VALUE);
+    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_QUERY_VALUE | KEY_SET_VALUE);
     if (hKey == INVALID_HANDLE_VALUE)
         goto cleanup;
 
@@ -6073,6 +6133,18 @@ SetupDiInstallDevice(
     {
        SetLastError(rc);
        goto cleanup;
+    }
+
+    /* The device has its driver now. Without this, one that had none before keeps its yellow sign */
+    {
+        DWORD ConfigFlags, Size = sizeof(ConfigFlags), Type;
+
+        if (RegQueryValueExW(hKey, REGSTR_VAL_CONFIGFLAGS, NULL, &Type, (BYTE *)&ConfigFlags, &Size) == ERROR_SUCCESS &&
+            Type == REG_DWORD && (ConfigFlags & (CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL)))
+        {
+            ConfigFlags &= ~(CONFIGFLAG_FAILEDINSTALL | CONFIGFLAG_REINSTALL);
+            RegSetValueExW(hKey, REGSTR_VAL_CONFIGFLAGS, 0, REG_DWORD, (const BYTE *)&ConfigFlags, sizeof(ConfigFlags));
+        }
     }
 
     /* Start the device */

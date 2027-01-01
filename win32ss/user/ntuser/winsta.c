@@ -20,6 +20,15 @@ DBG_DEFAULT_CHANNEL(UserWinsta);
  */
 PWINSTATION_OBJECT InputWindowStation = NULL;
 
+/*
+ * PawOS: several people can be logged on at the same time. The first one is
+ * on WinSta0, everybody after that gets a window station of their own from
+ * Winlogon (WinSta1, WinSta2...), and with it their own desktop, clipboard,
+ * atoms and hot keys. InputWindowStation is the one of whoever sits at the
+ * PC right now; Winlogon changes it by switching to a desktop on another one.
+ */
+LIST_ENTRY gSeatList = { &gSeatList, &gSeatList };
+
 /* Winlogon SAS window */
 HWND hwndSAS = NULL;
 
@@ -110,6 +119,46 @@ UserCreateWinstaDirectory(VOID)
     return Status;
 }
 
+/* The window station of somebody who is logged on, wherever they are seated */
+PWINSTATION_OBJECT
+FASTCALL
+IntFindSeatOfUser(PLUID Luid)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = gSeatList.Flink; Entry != &gSeatList; Entry = Entry->Flink)
+    {
+        PWINSTATION_OBJECT WinSta = CONTAINING_RECORD(Entry, WINSTATION_OBJECT, SeatEntry);
+
+        if (!(WinSta->Flags & WSS_DYING) && RtlEqualLuid(&WinSta->luidUser, Luid))
+            return WinSta;
+    }
+    return NULL;
+}
+
+/*
+ * There is one screen for everybody who is logged on. Windows of those who
+ * aren't at the PC are clipped away, but reading from a screen DC isn't
+ * clipped at all: this keeps their programs from looking over a shoulder.
+ * Without a DC it only tells whether the caller's user is away.
+ */
+BOOL
+FASTCALL
+IntIsScreenOfSomebodyElse(
+    _In_opt_ struct _DC *pdc)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PWINSTATION_OBJECT WinSta;
+
+    if (pdc && pdc->dctype != DCTYPE_DIRECT)
+        return FALSE;
+    if (!pti || !pti->rpdesk)
+        return FALSE;
+
+    WinSta = pti->rpdesk->rpwinstaParent;
+    return WinSta && WinSta->SeatEntry.Flink && InputWindowStation && WinSta != InputWindowStation;
+}
+
 /* OBJECT CALLBACKS ***********************************************************/
 
 NTSTATUS
@@ -123,6 +172,9 @@ IntWinStaObjectDelete(
     TRACE("Deleting window station 0x%p\n", WinSta);
 
     WinSta->Flags |= WSS_DYING;
+
+    if (WinSta->SeatEntry.Flink)
+        RemoveEntryList(&WinSta->SeatEntry);
 
     if (WinSta == InputWindowStation)
     {
@@ -747,6 +799,13 @@ IntCreateWindowStation(
 
         InputWindowStation = WindowStation;
         WindowStation->Flags &= ~WSS_NOIO;
+        InsertTailList(&gSeatList, &WindowStation->SeatEntry);
+    }
+    else if (gpidLogon == PsGetCurrentProcessId())
+    {
+        /* For one more person, see gSeatList */
+        WindowStation->Flags &= ~WSS_NOIO;
+        InsertTailList(&gSeatList, &WindowStation->SeatEntry);
     }
     else
     {
@@ -2278,6 +2337,11 @@ NtUserSetWindowStationUser(
         _SEH2_YIELD(goto Leave);
     }
     _SEH2_END;
+
+    /* PawOS: the next one doesn't get to paste what the last one copied */
+    UserEmptyClipboardData(WindowStation);
+    WindowStation->spwndClipOwner = NULL;
+    WindowStation->iClipSequenceNumber++;
 
     /* Reset the window station user LUID */
     RtlZeroMemory(&WindowStation->luidUser, sizeof(LUID));

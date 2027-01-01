@@ -1,0 +1,37 @@
+/* The numbers from RFC 2759 (9.2) and RFC 3079 (3.5.3): gcc mschaptest.c ../mschap.c -lcrypto && ./a.out */
+#include "../mschap.h"
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <stdio.h>
+#include <string.h>
+#include <openssl/md4.h>
+#include <openssl/sha.h>
+#include <openssl/des.h>
+#include <openssl/hmac.h>
+void ms_md4(uint8_t o[16], const void *d, size_t n) { MD4(d, n, o); }
+void ms_sha1(uint8_t o[20], const void *d, size_t n) { SHA1(d, n, o); }
+void ms_des(uint8_t o[8], const uint8_t k[8], const uint8_t i[8]) { DES_key_schedule s; DES_set_key_unchecked((const_DES_cblock *)k, &s); DES_ecb_encrypt((const_DES_cblock *)i, (DES_cblock *)o, &s, DES_ENCRYPT); }
+void ms_random(void *o, size_t n) { memset(o,7,n); } void ms_wipe(void *d, size_t n) { memset(d,0,n); }
+static int bad;
+static void check(const char *what, const uint8_t *p, const char *want)
+{
+    char text[80];
+    size_t i;
+
+    for (i = 0; i < strlen(want) / 2; i++)
+        sprintf(text + 2 * i, "%02X", p[i]);
+    printf("%s: %s\n", what, strcmp(text, want) ? (bad = 1, "WRONG") : "right");
+}
+
+int main(void)
+{
+    static MSCHAP c; uint8_t hash[16];
+    static const char password[] = "c\0l\0i\0e\0n\0t\0P\0a\0s\0s\0";
+    static const uint8_t theirs[] = "\x5B\x5D\x7C\x7D\x7B\x3F\x2F\x3E\x3C\x2C\x60\x21\x32\x26\x26\x28", mine[] = "!@#$%^&*()_+:3|~";
+
+    mschap_hash(hash, (const uint8_t *)password, 20);
+    mschap_answer(&c, "OFFICE\\User", hash, mine, theirs);
+    check("answer to the challenge", c.reply, "82309ECD8D708B5EA08FAA3981CD83544233114A3D85D6DF");
+    check("proof of the server", c.expect, "407A5589115FD0D6209F510FE9C04566932CDA56");
+    check("key for receiving", c.keys + 16, "8B7CDC149B993A1BA118CB153F56DCCB");
+    return bad;
+}

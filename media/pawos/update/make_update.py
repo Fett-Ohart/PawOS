@@ -3,7 +3,7 @@
 base/applications/pawupdate/FORMAT.md.
 
   make_update.py key KEY.pem [--no-password]          a new key, locked with a password
-  make_update.py show KEY.pem                         its public half, for base/applications/pawupdate/keys.h
+  make_update.py show KEY.pem                         its public half (or KEY.pem is only that), for base/applications/pawupdate/keys.h
   make_update.py tree BOOTCD.ISO FOLDER               what Setup would put on a PC from this disc
   make_update.py record FOLDER FILE                   the little that later updates have to know about a version
   make_update.py make --old FOLDER-or-RECORD ... --new FOLDER --version 0.2 --parts FILE --news FILE --out FOLDER [--key KEY.pem]
@@ -37,7 +37,8 @@ def make_key(path, password=True):
 
 
 def public(path):
-    der = openssl('pkey', '-in', path, '-pubout', '-outform', 'DER')
+    half = ['-pubin'] if b'BEGIN PUBLIC KEY' in open(path, 'rb').read() else []
+    der = openssl('pkey', *half, '-in', path, '-pubout', '-outform', 'DER')
     assert len(der) == 91 and der[26] == 4      # a P-256 key ends with 4, x, y
     return der[27:]
 

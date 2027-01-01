@@ -671,6 +671,8 @@ TuiDrawMsgBoxCommon(
     INT x1, x2, y1, y2;
     CHAR temp[260];
 
+    UiShowText();
+
     /* Find the height */
     for (i = 0; i < strlen(MessageText); i++)
     {

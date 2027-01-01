@@ -54,6 +54,26 @@ static void FreeThreadObject(
     IntDereferenceThreadInfo(pti);
 }
 
+/* Objects live in the heap of their desktop, so the desktop has to outlive them. The windows
+ * of the desktop itself (they belong to the desktop thread) go together with it. */
+VOID
+IntReferenceObjectDesktop(
+    _In_ PDESKTOP pDesk,
+    _In_ PTHREADINFO pti)
+{
+    if (pti != gptiDesktopThread)
+        ObReferenceObject(pDesk);
+}
+
+VOID
+IntDereferenceObjectDesktop(
+    _In_ PDESKTOP pDesk,
+    _In_ PTHREADINFO pti)
+{
+    if (pti != gptiDesktopThread)
+        ObDereferenceObject(pDesk);
+}
+
 _Success_(return!=NULL)
 static PVOID AllocDeskThreadObject(
     _In_ PDESKTOP pDesk,
@@ -77,6 +97,7 @@ static PVOID AllocDeskThreadObject(
 
     ObjHead->pSelf = ObjHead;
     ObjHead->rpdesk = pDesk;
+    IntReferenceObjectDesktop(pDesk, pti);
     ObjHead->pti = pti;
     IntReferenceThreadInfo(pti);
     *HandleOwner = pti;
@@ -94,6 +115,7 @@ static void FreeDeskThreadObject(
     PTHREADINFO pti = ObjHead->pti;
 
     DesktopHeapFree(pDesk, Object);
+    IntDereferenceObjectDesktop(pDesk, pti);
 
     pti->ppi->UserHandleCount--;
     IntDereferenceThreadInfo(pti);
@@ -123,6 +145,7 @@ static PVOID AllocDeskProcObject(
 
     ObjHead->pSelf = ObjHead;
     ObjHead->rpdesk = pDesk;
+    ObReferenceObject(pDesk);
     ObjHead->hTaskWow = (DWORD_PTR)ppi;
     ppi->UserHandleCount++;
     IntReferenceProcessInfo(ppi);
@@ -142,6 +165,7 @@ static void FreeDeskProcObject(
     IntDereferenceProcessInfo(ppi);
 
     DesktopHeapFree(pDesk, Object);
+    ObDereferenceObject(pDesk);
 }
 
 _Success_(return!=NULL)

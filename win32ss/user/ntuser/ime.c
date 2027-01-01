@@ -1553,6 +1553,7 @@ AllocInputContextObject(
 
     ObjHead->pSelf = ObjHead;
     ObjHead->rpdesk = pDesk;
+    IntReferenceObjectDesktop(pDesk, pti);
     ObjHead->pti = pti;
     IntReferenceThreadInfo(pti);
     *HandleOwner = pti;
@@ -1584,6 +1585,7 @@ UserFreeInputContext(_In_opt_ PVOID Object)
     }
 
     DesktopHeapFree(pDesk, Object);
+    IntDereferenceObjectDesktop(pDesk, pti);
 
     pti->ppi->UserHandleCount--;
     IntDereferenceThreadInfo(pti);

@@ -37,12 +37,13 @@
 
 #define SO_REUSE_RXTOALL                1
 
-/* FIXME: These MSS and TCP Window definitions assume an MTU
- * of 1500. We need to add some code to lwIP which would allow us
- * to change these values based upon the interface we are
- * using. Currently ReactOS only supports Ethernet so we're
- * fine for now but it does need to be fixed later when we
- * add support for other transport mediums */
+/* The most for an MTU of 1500. A connection takes less where the MTU of its
+ * interface is smaller, a VPN's for example. lwIP asks our routing table which
+ * interface that is, because its own idea is just the last one that came up. */
+struct netif;
+struct netif *TCPRouteInterface(unsigned int Destination);
+#define LWIP_HOOK_IP4_ROUTE(dest)       TCPRouteInterface((dest)->addr)
+
 #define TCP_MSS                         1460
 
 #define TCP_WND                         0xFFFF

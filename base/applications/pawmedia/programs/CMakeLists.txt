@@ -77,6 +77,41 @@ else()
     target_compile_definitions(ffmpeg PRIVATE PAWOS_HAS_NASM=0)
 endif()
 
+### dav1d (AV1 videos): an optional extra, so nothing asks for it here. "ninja dav1d" makes dav1d.dll
+
+set(_dv ${_3rd}/dav1d)
+include(${_dv}/files.cmake)
+list(TRANSFORM DAV1D_SOURCE PREPEND ${_dv}/)
+list(TRANSFORM DAV1D_BITDEPTH_SOURCE PREPEND ${_dv}/)
+add_library(dav1d SHARED EXCLUDE_FROM_ALL ${DAV1D_SOURCE})
+set_target_properties(dav1d PROPERTIES PREFIX "")
+target_compile_definitions(dav1d PRIVATE DAV1D_BUILDING_DLL)
+target_link_options(dav1d PRIVATE -static -s)
+foreach(_depth 8 16)
+    add_library(dav1d${_depth} OBJECT EXCLUDE_FROM_ALL ${DAV1D_BITDEPTH_SOURCE})
+    target_compile_definitions(dav1d${_depth} PRIVATE BITDEPTH=${_depth})
+    target_sources(dav1d PRIVATE $<TARGET_OBJECTS:dav1d${_depth}>)
+endforeach()
+foreach(_target dav1d dav1d8 dav1d16)
+    target_include_directories(${_target} PRIVATE ${_dv} ${_dv}/include ${_dv}/include/dav1d)
+    target_compile_options(${_target} PRIVATE -std=c99 -O3 -fomit-frame-pointer -ffast-math -mcmodel=small -w)
+    target_compile_definitions(${_target} PRIVATE PAWOS_HAS_NASM=$<BOOL:${NASM}>)
+endforeach()
+if(NASM)
+    foreach(_file ${DAV1D_NASM})
+        get_filename_component(_object ${_file} NAME_WE)
+        set(_object ${CMAKE_CURRENT_BINARY_DIR}/nasm/dav1d_${_object}.obj)
+        add_custom_command(OUTPUT ${_object}
+            COMMAND ${NASM} -f win64 -O2 -I${_dv}/ -I${_dv}/src/ -o ${_object} ${_dv}/${_file}
+            DEPENDS ${_dv}/${_file} ${_dv}/config.asm ${_dv}/src/ext/x86/x86inc.asm)
+        target_sources(dav1d PRIVATE ${_object})
+        set_source_files_properties(${_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    endforeach()
+endif()
+# FFmpeg gets stand-ins that find the library when it is there
+target_sources(ffmpeg PRIVATE av1.c)
+target_include_directories(ffmpeg PRIVATE ${_dv}/include)
+
 ### PDFium
 
 set(_pdf ${_3rd}/pdfium)
@@ -116,6 +151,10 @@ if(TEST_CISCO_URL)
     target_compile_definitions(pawplay PRIVATE "CISCO_URL=L\"${TEST_CISCO_URL}\"" "CISCO_HASH=\"${TEST_CISCO_HASH}\"")
 endif()
 
+add_program(pawlive live.cpp scenes.cpp h264.cpp cisco.cpp live.rc)
+target_include_directories(pawlive PRIVATE ${_3rd}/openh264)
+target_link_libraries(pawlive PRIVATE ffmpeg bzip2 gdiplus comctl32 shlwapi shell32 ole32 winmm wininet gdi32 user32 advapi32)
+
 add_program(pawread reader.cpp reader.rc)
 target_link_libraries(pawread PRIVATE pdfium comctl32 comdlg32 shlwapi shell32 ole32 msimg32 winspool gdi32 user32 advapi32)
 if(PAWOS_MAP)
@@ -128,7 +167,7 @@ set_target_properties(msauddecmft PROPERTIES PREFIX "")
 target_compile_definitions(msauddecmft PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_compile_options(msauddecmft PRIVATE -Wall -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections)
 target_link_options(msauddecmft PRIVATE -static -Wl,--gc-sections -s)
-target_link_libraries(msauddecmft PRIVATE ffmpeg mfplat mfuuid ole32)
+target_link_libraries(msauddecmft PRIVATE ffmpeg mfplat mfuuid ole32 shell32)
 
 set_source_files_properties(player.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/lang/en-US.rc;${CMAKE_CURRENT_SOURCE_DIR}/resource.h;${CMAKE_CURRENT_SOURCE_DIR}/player.ico;${CMAKE_CURRENT_SOURCE_DIR}/cisco-licence.txt")

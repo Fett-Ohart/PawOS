@@ -262,6 +262,13 @@ NtUserSetProp(
         goto Exit;
     }
 
+    /* PawOS: the shell's way to tell about moving wallpaper */
+    if (Atom && (Atom == AtomLiveIcons || Atom == AtomLiveBack))
+    {
+        Ret = IntLiveSetProp(Window, Atom, Data);
+        goto Exit;
+    }
+
     Ret = UserSetProp(Window, Atom, Data, FALSE);
 
     /* dwmapi's way to tell us about see-through popups */

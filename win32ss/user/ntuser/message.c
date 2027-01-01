@@ -602,16 +602,19 @@ IdlePing(VOID)
    }
 }
 
+/* WaitForInputIdle waits for the first time only that a process gets idle, later calls
+ * return at once whether it is idle or busy. So the event stays set from then on. */
 VOID FASTCALL
 IdlePong(VOID)
 {
-   PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+}
 
-   TRACE("IdlePong ppi %p\n", ppi);
-   if ( ppi && ppi->InputIdleEvent )
-   {
-      KeClearEvent(ppi->InputIdleEvent);
-   }
+/* A thread is about to sleep until there is a message for it */
+static VOID
+IntSetInputIdle(PTHREADINFO pti)
+{
+   if (pti->ppi && pti->ppi->InputIdleEvent)
+      KeSetEvent(pti->ppi->InputIdleEvent, IO_NO_INCREMENT, FALSE);
 }
 
 static BOOL is_message_broadcastable(UINT msg)
@@ -1161,7 +1164,7 @@ co_IntPeekMessage( PMSG Msg,
           posted to this threads message queue. If any we loop again.
         */
         if ((ProcessMask & QS_TIMER) &&
-            PostTimerMessages(Window))
+            PostTimerMessages(Window, MsgFilterMin, MsgFilterMax))
         {
             continue;
         }
@@ -1204,6 +1207,7 @@ co_IntWaitMessage( PWND Window,
         }
 
         /* Nothing found. Wait for new messages. */
+        IntSetInputIdle(pti);
         Status = co_MsqWaitForNewMessages( pti,
                                            Window,
                                            MsgFilterMin,
@@ -1317,6 +1321,7 @@ co_IntGetPeekMessage( PMSG pMsg,
 
         if ( bGMSG )
         {
+            IntSetInputIdle(pti);
             Status = co_MsqWaitForNewMessages( pti,
                                                Window,
                                                MsgFilterMin,
@@ -1424,7 +1429,7 @@ UserPostMessage( HWND Wnd,
 
         if (!is_message_broadcastable(Msg)) return TRUE;
 
-        DesktopWindow = UserGetDesktopWindow();
+        DesktopWindow = UserGetOwnDesktopWindow();
         List = IntWinListChildren(DesktopWindow);
 
         if (List != NULL)
@@ -1725,7 +1730,7 @@ co_IntSendMessageTimeout( HWND hWnd,
 
     if (!is_message_broadcastable(Msg)) return TRUE;
 
-    DesktopWindow = UserGetDesktopWindow();
+    DesktopWindow = UserGetOwnDesktopWindow();
     if (NULL == DesktopWindow)
     {
        EngSetLastError(ERROR_INTERNAL_ERROR);
@@ -2109,7 +2114,7 @@ UserSendNotifyMessage( HWND hWnd,
         PWND DesktopWindow;
         ULONG i;
 
-        DesktopWindow = UserGetDesktopWindow();
+        DesktopWindow = UserGetOwnDesktopWindow();
         List = IntWinListChildren(DesktopWindow);
 
         if (List != NULL)
@@ -2283,7 +2288,16 @@ NtUserPostMessage(HWND hWnd,
 
     UserEnterExclusive();
 
-    ret = UserPostMessage(hWnd, Msg, wParam, lParam);
+    if (hWnd && hWnd == hwndSAS && gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS)
+    {
+        /* Only Winlogon and the system talk to Winlogon */
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        ret = FALSE;
+    }
+    else
+    {
+        ret = UserPostMessage(hWnd, Msg, wParam, lParam);
+    }
 
     UserLeave();
 
@@ -2310,7 +2324,8 @@ NtUserPostThreadMessage(DWORD idThread,
         pThread = (PTHREADINFO)peThread->Tcb.Win32Thread;
         if( !pThread ||
             !pThread->MessageQueue ||
-            (pThread->TIF_flags & TIF_INCLEANUP))
+            (pThread->TIF_flags & TIF_INCLEANUP) ||
+            IntIsDesktopOfSomebodyElse(pThread->rpdesk))
         {
             ObDereferenceObject( peThread );
             goto exit;
@@ -2540,6 +2555,14 @@ NtUserMessageCall( HWND hWnd,
     USER_REFERENCE_ENTRY Ref;
 
     UserEnterExclusive();
+
+    if (hWnd && hWnd == hwndSAS && gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS)
+    {
+        /* Only Winlogon and the system talk to Winlogon */
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return FALSE;
+    }
 
     switch(dwType)
     {
@@ -2778,7 +2801,7 @@ NtUserMessageCall( HWND hWnd,
                ULONG i;
                UINT fuFlags;
 
-               pwndDesk = UserGetDesktopWindow();
+               pwndDesk = UserGetOwnDesktopWindow();
                List = IntWinListChildren(pwndDesk);
 
                if (parm.flags & BSF_QUERY)

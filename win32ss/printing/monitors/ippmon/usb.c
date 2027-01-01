@@ -509,42 +509,61 @@ FindSerial(PWSTR pwszId)
     return NULL;
 }
 
+/** Adds a printer that gets its own language over the cable. */
+static VOID
+IntroduceByCable(PUSB_PRINTER pPrinter, PFOUND_PRINTER pFound)
+{
+    PWSTR p, pwszEnd;
+
+    StringCchCopyW(pFound->Endpoint.wszHost, _countof(pFound->Endpoint.wszHost), L"usb");
+    StringCchCopyW(pFound->Endpoint.wszPath, _countof(pFound->Endpoint.wszPath), L"/");
+
+    /* Two of the same kind differ in their serial number, if they have one */
+    StringCchPrintfW(pFound->wszUuid, _countof(pFound->wszUuid), L"usb-%04x-%04x%s", pPrinter->Info.idVendor, pPrinter->Info.idProduct,
+                     pPrinter->Info.bHasLanguage ? L"-own" : L"");
+    p = FindSerial(pFound->Endpoint.wszId);
+    if (p)
+    {
+        pwszEnd = p + wcscspn(p, L";");
+        StringCchCatW(pFound->wszUuid, _countof(pFound->wszUuid), L"-");
+        StringCchCatNW(pFound->wszUuid, _countof(pFound->wszUuid), p, pwszEnd - p);
+    }
+
+    HandleFound(pFound);
+}
+
 /** A printer from before IPP: if one of the drivers knows it, it is ready to use. */
 static VOID
 IntroduceOld(PUSB_PRINTER pPrinter)
 {
     FOUND_PRINTER Found;
     PRINTER_INFO Info;
-    PWSTR p, pwszEnd;
 
     ZeroMemory(&Found, sizeof(Found));
-    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL) || !ChooseDriver(&Found.Endpoint))
+    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL))
+    {
+        ERR("The USB printer %04x:%04x doesn't tell its name\n", pPrinter->Info.idVendor, pPrinter->Info.idProduct);
+        return;
+    }
+    if (!ChooseDriver(&Found.Endpoint))
     {
         ERR("No driver for the USB printer %04x:%04x, it calls itself \"%S\"\n",
             pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszId);
-        return;
+        StringCchCopyW(Found.Endpoint.wszDriver, _countof(Found.Endpoint.wszDriver), NO_DRIVER);
     }
-    if (QueryPrinter(&Found.Endpoint, &Info) != ERROR_SUCCESS)
-        return;
-    ERR("The USB printer %04x:%04x works with %S as \"%S\"\n",
-        pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszDriver, Info.wszModel);
-
-    StringCchCopyW(Found.Endpoint.wszHost, _countof(Found.Endpoint.wszHost), L"usb");
-    StringCchCopyW(Found.Endpoint.wszPath, _countof(Found.Endpoint.wszPath), L"/");
-
-    /* Two of the same kind differ in their serial number, if they have one */
-    StringCchPrintfW(Found.wszUuid, _countof(Found.wszUuid), L"usb-%04x-%04x", pPrinter->Info.idVendor, pPrinter->Info.idProduct);
-    p = FindSerial(Found.Endpoint.wszId);
-    if (p)
+    else if (QueryPrinter(&Found.Endpoint, &Info) != ERROR_SUCCESS)
     {
-        pwszEnd = p + wcscspn(p, L";");
-        StringCchCatW(Found.wszUuid, _countof(Found.wszUuid), L"-");
-        StringCchCatNW(Found.wszUuid, _countof(Found.wszUuid), p, pwszEnd - p);
+        return;
+    }
+    else
+    {
+        ERR("The USB printer %04x:%04x works with %S as \"%S\"\n",
+            pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszDriver, Info.wszModel);
+        StringCchCopyW(Found.wszName, _countof(Found.wszName), Info.wszModel);
+        FreePrinterInfo(&Info);
     }
 
-    StringCchCopyW(Found.wszName, _countof(Found.wszName), Info.wszModel);
-    FreePrinterInfo(&Info);
-    HandleFound(&Found);
+    IntroduceByCable(pPrinter, &Found);
 }
 
 static PUSB_PRINTER
@@ -651,6 +670,9 @@ Introduce(PUSB_PRINTER pPrinter)
     StringCchCopyW(Found.Endpoint.wszHost, _countof(Found.Endpoint.wszHost), L"127.0.0.1");
     StringCchCopyW(Found.Endpoint.wszPath, _countof(Found.Endpoint.wszPath), L"/ipp/print");
     Found.Endpoint.wPort = pPrinter->wPort;
+    /* So that the two ways to a printer can be told to belong together */
+    if (pPrinter->Info.bHasLanguage && !ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL))
+        Found.Endpoint.wszId[0] = 0;
 
     /* Right after the start some printers need a while */
     for (i = 0; i < 5; i++)
@@ -673,6 +695,21 @@ Introduce(PUSB_PRINTER pPrinter)
     FreePrinterInfo(&Info);
 
     HandleFound(&Found);
+}
+
+/** Printers with IPP mostly understand the driver of their maker as well. That needs a port of its own. */
+static VOID
+IntroduceLanguage(PUSB_PRINTER pPrinter)
+{
+    FOUND_PRINTER Found;
+
+    if (!pPrinter->Info.bHasLanguage)
+        return;
+    ZeroMemory(&Found, sizeof(Found));
+    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL))
+        return;
+    StringCchCopyW(Found.Endpoint.wszDriver, _countof(Found.Endpoint.wszDriver), NO_DRIVER);
+    IntroduceByCable(pPrinter, &Found);
 }
 
 /** Pulled out and plugged in again, a printer keeps its path, but our old handle leads nowhere. */
@@ -752,7 +789,10 @@ LookAround(PLIST_ENTRY pList)
 
         pPrinter->bSeen = TRUE;
         if (pPrinter->sListen != INVALID_SOCKET && !IsSecondInterface(pList, pPrinter))
+        {
             Introduce(pPrinter);
+            IntroduceLanguage(pPrinter);
+        }
         InsertTailList(pList, &pPrinter->Entry);
     }
     SetupDiDestroyDeviceInfoList(hInfo);

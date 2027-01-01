@@ -2,6 +2,7 @@ static const FFCodecParser * const parser_list[] = {
     &ff_aac_parser,
     &ff_aac_latm_parser,
     &ff_ac3_parser,
+    &ff_av1_parser,
     &ff_flac_parser,
     &ff_h263_parser,
     &ff_h264_parser,

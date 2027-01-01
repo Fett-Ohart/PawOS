@@ -419,9 +419,14 @@ CmpDoCreate(IN PHHIVE Hive,
     LARGE_INTEGER TimeStamp;
     PCM_KEY_NODE KeyNode;
 
-    /* Make sure the KCB is locked and lock the flusher */
+    /*
+     * Make sure the KCB is locked and lock the flusher. Exclusively, because
+     * the registry lock is only shared here: two processors creating keys under
+     * different parents would otherwise allocate cells and set dirty bits in
+     * the same hive at the same time.
+     */
     CMP_ASSERT_KCB_LOCK(ParentKcb);
-    CmpLockHiveFlusherShared((PCMHIVE)Hive);
+    CmpLockHiveFlusherExclusive((PCMHIVE)Hive);
 
     /* Bail out on read-only KCBs */
     if (ParentKcb->ExtFlags & CM_KCB_READ_ONLY_KEY)
@@ -903,10 +908,10 @@ CmpCreateLinkNode(IN PHHIVE Hive,
         return STATUS_ACCESS_DENIED;
     }
 
-    /* Make sure the KCB is locked and lock the flusher */
+    /* Make sure the KCB is locked and lock both flushers, like CmpDoCreate */
     CMP_ASSERT_KCB_LOCK(ParentKcb);
-    CmpLockHiveFlusherShared((PCMHIVE)Hive);
-    CmpLockHiveFlusherShared((PCMHIVE)Context->ChildHive.KeyHive);
+    CmpLockHiveFlusherExclusive((PCMHIVE)Hive);
+    CmpLockHiveFlusherExclusive((PCMHIVE)Context->ChildHive.KeyHive);
 
     /* Bail out on read-only KCBs */
     if (ParentKcb->ExtFlags & CM_KCB_READ_ONLY_KEY)

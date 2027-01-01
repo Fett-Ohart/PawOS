@@ -589,6 +589,7 @@ public:
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
     MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
     MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSysColorChange)
+    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
     MESSAGE_HANDLER(CWM_GETISHELLBROWSER, OnGetShellBrowser)
     MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
@@ -604,7 +605,6 @@ public:
     MESSAGE_HANDLER(SHV_PAWBROWSE, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWCHANGED, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWSIDE, OnPawSide)
-    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
     END_MSG_MAP()
 
     BEGIN_COM_MAP(CDefView)
@@ -3117,7 +3117,8 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
             break;
         case SHCNE_UPDATEDIR:
         case SHCNE_ATTRIBUTES:
-            if (child0)
+            // PawOS: this folder itself (as Network Connections below My Computer), not something in it
+            if (child0 && !(lEvent == SHCNE_UPDATEDIR && ILIsEqual(Pidls[0], m_pidlParent)))
                 LV_UpdateItem(child0);
             else
                 Refresh();
@@ -3397,6 +3398,7 @@ HRESULT WINAPI CDefView::Refresh()
 
     m_ListView.DeleteAllItems();
     FillList();
+    UpdateStatusbar(); // PawOS: the number of objects can be another one now
 
     return S_OK;
 }

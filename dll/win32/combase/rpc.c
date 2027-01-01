@@ -432,7 +432,7 @@ static DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
 static HRESULT create_local_service(REFCLSID rclsid)
 {
     HRESULT hr;
-    WCHAR buf[CHARS_IN_GUID];
+    WCHAR buf[257]; /* service names have up to 256 characters */
     HKEY hkey;
     LONG r;
     DWORD type, sz;
@@ -455,16 +455,16 @@ static HRESULT create_local_service(REFCLSID rclsid)
          * FIXME: I'm not really sure how to deal with the service parameters.
          *        I suspect that the string returned from RegQueryValueExW
          *        should be split into a number of arguments by spaces.
-         *        It would make more sense if ServiceParams contained a
+         *        It would make more sense if ServiceParameters contained a
          *        REG_MULTI_SZ here, but it's a REG_SZ for the services
          *        that I'm interested in for the moment.
          */
-        r = RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, NULL, &sz);
+        r = RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, NULL, &sz);
         if (r == ERROR_SUCCESS && type == REG_SZ && sz)
         {
             args[0] = calloc(1, sz);
             num_args++;
-            RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, (LPBYTE)args[0], &sz);
+            RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, (LPBYTE)args[0], &sz);
         }
         r = start_local_service(buf, num_args, (LPCWSTR *)args);
         if (r != ERROR_SUCCESS)
@@ -646,8 +646,8 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
 
     while (tries++ < MAXTRIES)
     {
-        DWORD index, start_ticks;
-        HANDLE process = 0;
+        DWORD index, start_ticks, elapsed;
+        HANDLE process = 0, handle;
 
         if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
             break;
@@ -659,19 +659,25 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
                 return hr;
         }
 
+        /* A service has no process handle to wait for. CoWaitForMultipleHandles() refuses an empty
+         * list at once, and a busy loop keeps the server itself from starting: wait for an event
+         * that never comes, so that messages still get handled. */
+        if (!(handle = process) && !(handle = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            return E_OUTOFMEMORY;
+
         /* Wait for one second, even if messages arrive. */
         start_ticks = GetTickCount();
-        do
+        while ((elapsed = GetTickCount() - start_ticks) < 1000)
         {
-            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
+            if (CoWaitForMultipleHandles(0, 1000 - elapsed, 1, &handle, &index) == S_OK && process && !index)
             {
                 WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
-                CloseHandle(process);
+                CloseHandle(handle);
                 return E_NOINTERFACE;
             }
-        } while (GetTickCount() - start_ticks < 1000);
+        }
 
-        if (process) CloseHandle(process);
+        CloseHandle(handle);
     }
 
     if (!objref || tries >= MAXTRIES)
@@ -1875,6 +1881,246 @@ static HRESULT unmarshal_ORPCTHAT(RPC_MESSAGE *msg, ORPCTHAT *orpcthat,
     return S_OK;
 }
 
+/* The context of a call that is being served: who called, and working in the caller's name.
+ * It can outlive the call, the binding can't. */
+struct server_call_context
+{
+    IServerSecurity IServerSecurity_iface;
+    ICallingProcessInfo ICallingProcessInfo_iface;
+    LONG refs;
+    RPC_BINDING_HANDLE binding; /* NULL for calls within this process */
+    BOOL local;
+    BOOL active;
+    BOOL impersonating;
+};
+
+static inline struct server_call_context *context_from_IServerSecurity(IServerSecurity *iface)
+{
+    return CONTAINING_RECORD(iface, struct server_call_context, IServerSecurity_iface);
+}
+
+static inline struct server_call_context *context_from_ICallingProcessInfo(ICallingProcessInfo *iface)
+{
+    return CONTAINING_RECORD(iface, struct server_call_context, ICallingProcessInfo_iface);
+}
+
+static HRESULT WINAPI server_security_QueryInterface(IServerSecurity *iface, REFIID riid, void **obj)
+{
+    struct server_call_context *context = context_from_IServerSecurity(iface);
+
+    TRACE("%p, %s, %p\n", iface, debugstr_guid(riid), obj);
+
+    if (!obj) return E_POINTER;
+
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IServerSecurity))
+        *obj = &context->IServerSecurity_iface;
+    else if (IsEqualIID(riid, &IID_ICallingProcessInfo))
+        *obj = &context->ICallingProcessInfo_iface;
+    else
+    {
+        *obj = NULL;
+        return E_NOINTERFACE;
+    }
+
+    InterlockedIncrement(&context->refs);
+    return S_OK;
+}
+
+static ULONG WINAPI server_security_AddRef(IServerSecurity *iface)
+{
+    return InterlockedIncrement(&context_from_IServerSecurity(iface)->refs);
+}
+
+static ULONG WINAPI server_security_Release(IServerSecurity *iface)
+{
+    struct server_call_context *context = context_from_IServerSecurity(iface);
+    ULONG refs = InterlockedDecrement(&context->refs);
+
+    if (!refs) free(context);
+    return refs;
+}
+
+static HRESULT WINAPI server_security_QueryBlanket(IServerSecurity *iface, DWORD *authn_service,
+        DWORD *authz_service, OLECHAR **servername, DWORD *authn_level, DWORD *imp_level,
+        void **privs, DWORD *capabilities)
+{
+    struct server_call_context *context = context_from_IServerSecurity(iface);
+
+    TRACE("%p\n", iface);
+
+    if (!context->active) return RPC_E_CALL_COMPLETE;
+
+    /* Calls come over local pipes only */
+    if (authn_service) *authn_service = RPC_C_AUTHN_WINNT;
+    if (authz_service) *authz_service = RPC_C_AUTHZ_NONE;
+    if (servername) *servername = NULL;
+    if (authn_level) *authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
+    if (imp_level) *imp_level = RPC_C_IMP_LEVEL_IMPERSONATE;
+    if (privs) *privs = NULL;
+    if (capabilities) *capabilities = EOAC_NONE;
+    return S_OK;
+}
+
+static HRESULT WINAPI server_security_ImpersonateClient(IServerSecurity *iface)
+{
+    struct server_call_context *context = context_from_IServerSecurity(iface);
+    RPC_STATUS status;
+
+    TRACE("%p\n", iface);
+
+    if (!context->active) return RPC_E_CALL_COMPLETE;
+
+    if (context->local)
+    {
+        if (!ImpersonateSelf(SecurityImpersonation))
+            return HRESULT_FROM_WIN32(GetLastError());
+    }
+    else
+    {
+        status = RpcImpersonateClient(context->binding);
+        if (status != RPC_S_OK)
+        {
+            WARN("RpcImpersonateClient failed with error %ld\n", status);
+            return HRESULT_FROM_WIN32(status);
+        }
+    }
+
+    context->impersonating = TRUE;
+    return S_OK;
+}
+
+static HRESULT WINAPI server_security_RevertToSelf(IServerSecurity *iface)
+{
+    struct server_call_context *context = context_from_IServerSecurity(iface);
+    RPC_STATUS status;
+
+    TRACE("%p\n", iface);
+
+    if (!context->active) return RPC_E_CALL_COMPLETE;
+    if (!context->impersonating) return S_OK;
+
+    if (context->local)
+    {
+        if (!RevertToSelf())
+            return HRESULT_FROM_WIN32(GetLastError());
+    }
+    else
+    {
+        status = RpcRevertToSelfEx(context->binding);
+        if (status != RPC_S_OK)
+            return HRESULT_FROM_WIN32(status);
+    }
+
+    context->impersonating = FALSE;
+    return S_OK;
+}
+
+static BOOL WINAPI server_security_IsImpersonating(IServerSecurity *iface)
+{
+    return context_from_IServerSecurity(iface)->impersonating;
+}
+
+static const IServerSecurityVtbl server_security_vtbl =
+{
+    server_security_QueryInterface,
+    server_security_AddRef,
+    server_security_Release,
+    server_security_QueryBlanket,
+    server_security_ImpersonateClient,
+    server_security_RevertToSelf,
+    server_security_IsImpersonating
+};
+
+static HRESULT WINAPI calling_process_QueryInterface(ICallingProcessInfo *iface, REFIID riid, void **obj)
+{
+    struct server_call_context *context = context_from_ICallingProcessInfo(iface);
+    return IServerSecurity_QueryInterface(&context->IServerSecurity_iface, riid, obj);
+}
+
+static ULONG WINAPI calling_process_AddRef(ICallingProcessInfo *iface)
+{
+    struct server_call_context *context = context_from_ICallingProcessInfo(iface);
+    return IServerSecurity_AddRef(&context->IServerSecurity_iface);
+}
+
+static ULONG WINAPI calling_process_Release(ICallingProcessInfo *iface)
+{
+    struct server_call_context *context = context_from_ICallingProcessInfo(iface);
+    return IServerSecurity_Release(&context->IServerSecurity_iface);
+}
+
+static HRESULT WINAPI calling_process_OpenCallerProcessHandle(ICallingProcessInfo *iface,
+        DWORD access, HANDLE *handle)
+{
+    struct server_call_context *context = context_from_ICallingProcessInfo(iface);
+    ULONG pid = GetCurrentProcessId();
+    RPC_STATUS status;
+
+    TRACE("%p, %#lx, %p\n", iface, access, handle);
+
+    if (!handle) return E_INVALIDARG;
+    *handle = NULL;
+
+    if (!context->active) return RPC_E_CALL_COMPLETE;
+
+    if (!context->local)
+    {
+        status = I_RpcBindingInqLocalClientPID(context->binding, &pid);
+        if (status != RPC_S_OK)
+        {
+            WARN("no caller process, error %ld\n", status);
+            return HRESULT_FROM_WIN32(status);
+        }
+    }
+
+    if (!(*handle = OpenProcess(access, FALSE, pid)))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    return S_OK;
+}
+
+static const ICallingProcessInfoVtbl calling_process_vtbl =
+{
+    calling_process_QueryInterface,
+    calling_process_AddRef,
+    calling_process_Release,
+    calling_process_OpenCallerProcessHandle
+};
+
+static HRESULT invoke_with_context(struct dispatch_params *params, struct tlsdata *tlsdata,
+        const struct message_state *message_state)
+{
+    struct server_call_context *context;
+    IUnknown *old_context;
+    HRESULT hr;
+
+    if (!(context = calloc(1, sizeof(*context))))
+        return E_OUTOFMEMORY;
+
+    context->IServerSecurity_iface.lpVtbl = &server_security_vtbl;
+    context->ICallingProcessInfo_iface.lpVtbl = &calling_process_vtbl;
+    context->refs = 1;
+    context->local = message_state->bypass_rpcrt;
+    context->binding = message_state->binding_handle;
+    context->active = TRUE;
+
+    old_context = tlsdata->call_state;
+    tlsdata->call_state = (IUnknown *)&context->IServerSecurity_iface;
+
+    hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
+
+    tlsdata->call_state = old_context;
+
+    /* Never leave the thread working in the caller's name */
+    if (context->impersonating)
+        IServerSecurity_RevertToSelf(&context->IServerSecurity_iface);
+    context->active = FALSE;
+    context->binding = NULL;
+    IServerSecurity_Release(&context->IServerSecurity_iface);
+
+    return hr;
+}
+
 void rpc_execute_call(struct dispatch_params *params)
 {
     struct message_state *message_state = NULL;
@@ -1979,7 +2225,7 @@ void rpc_execute_call(struct dispatch_params *params)
     old_causality_id = tlsdata->causality_id;
     tlsdata->causality_id = orpcthis.cid;
     tlsdata->pending_call_count_server++;
-    params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
+    params->hr = invoke_with_context(params, tlsdata, message_state);
     tlsdata->pending_call_count_server--;
     tlsdata->causality_id = old_causality_id;
 

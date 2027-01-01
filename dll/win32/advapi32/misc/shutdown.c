@@ -292,7 +292,7 @@ InitiateSystemShutdownExW(LPWSTR lpMachineName,
 /******************************************************************************
  * InitiateShutdownW [ADVAPI32.@]
  *
- * @unimplemented
+ * Installing updates and starting the programs again afterwards are left out.
  */
 DWORD WINAPI
 InitiateShutdownW(LPWSTR lpMachineName,
@@ -301,8 +301,18 @@ InitiateShutdownW(LPWSTR lpMachineName,
                   DWORD dwShutdownFlags,
                   DWORD dwReason)
 {
-    UNIMPLEMENTED;
-    return ERROR_SUCCESS;
+    if ((dwShutdownFlags & SHUTDOWN_RESTART) && (dwShutdownFlags & (SHUTDOWN_POWEROFF | SHUTDOWN_NOREBOOT)))
+        return ERROR_INVALID_PARAMETER;
+
+    if (InitiateSystemShutdownExW(lpMachineName,
+                                  lpMessage,
+                                  dwGracePeriod,
+                                  (dwShutdownFlags & (SHUTDOWN_FORCE_OTHERS | SHUTDOWN_FORCE_SELF)) != 0,
+                                  (dwShutdownFlags & (SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS)) != 0,
+                                  dwReason))
+        return ERROR_SUCCESS;
+
+    return GetLastError();
 }
 
 /******************************************************************************

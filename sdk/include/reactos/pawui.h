@@ -93,6 +93,13 @@ void PawUi_Switch(PCPAWUI Ui, HDC hdc, const RECT *Rect, UINT State);
 /* A thin bar that is filled to Permille / 1000. Color: Ui->Accent, or Ui->Danger for "almost full". */
 void PawUi_Bar(PCPAWUI Ui, HDC hdc, const RECT *Rect, INT Permille, COLORREF Color);
 
+/*
+ * The picture somebody chose for their account (needs advapi32), NULL if they have none. The path without
+ * a name is the folder with everybody's pictures.
+ */
+HBITMAP PawUi_UserPicture(PCWSTR User);
+BOOL PawUi_UserPicturePath(PCWSTR User, PWSTR Path, INT Count);
+
 #ifdef __cplusplus
 }
 #endif

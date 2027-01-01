@@ -91,6 +91,9 @@
 #define IDS_MEMORY_LOADING  1106
 #define IDS_NO_LIST         1107
 #define IDS_NO_LIST_SUB     1108
+#define IDS_FIREWALL_SHARE  1270
+#define IDS_FIREWALL_SHARES 1271
+#define IDS_VISITORS_HOME   1272
 
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111
@@ -133,6 +136,9 @@
 #define IDS_ERASE_TITLE     1159
 #define IDS_ERASE_SUB       1160
 #define IDS_ERASE_KEEP      1161
+#define IDS_TIP_SCRUB       1280
+#define IDS_TIP_DONE        1281
+#define IDS_TIP_FAILED      1282
 
 /* IDS_BARK + PAWGUARD_BARK_ */
 #define IDS_BARK            1170

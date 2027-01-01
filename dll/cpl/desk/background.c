@@ -45,6 +45,9 @@ typedef struct
     TCHAR szFilename[MAX_PATH];
     TCHAR szDisplayName[256];
 
+    /* For a live wallpaper: "scene:..." or the video. szFilename is a scene's picture then, and empty for a video */
+    WCHAR szLive[MAX_PATH];
+
 } BackgroundItem;
 
 typedef struct _BACKGROUND_DATA
@@ -276,6 +279,93 @@ AddWallpapersFromDirectory(UINT uCounter, HWND hwndBackgroundList, BackgroundIte
 }
 
 
+/* The placement that counts: live wallpapers always fill the screen */
+static int
+GetPlacement(PBACKGROUND_DATA pData)
+{
+    return pData->backgroundItems[pData->backgroundSelection].szLive[0] ? PLACEMENT_FILL : pData->placementSelection;
+}
+
+
+static VOID
+AddLiveItem(HWND hwndList, PBACKGROUND_DATA pData, PCWSTR Source, PCWSTR Name, PCWSTR Picture, BOOL bSelect)
+{
+    BackgroundItem *backgroundItem;
+    SHFILEINFOW sfi;
+    LV_ITEM listItem;
+
+    if (pData->listViewItemCount >= MAX_BACKGROUNDS)
+        return;
+
+    backgroundItem = &pData->backgroundItems[pData->listViewItemCount];
+    backgroundItem->bWallpaper = TRUE;
+    StringCchCopyW(backgroundItem->szLive, _countof(backgroundItem->szLive), Source);
+    StringCchCopyW(backgroundItem->szDisplayName, _countof(backgroundItem->szDisplayName), Name);
+    StringCchCopyW(backgroundItem->szFilename, _countof(backgroundItem->szFilename), Picture);
+
+    ZeroMemory(&listItem, sizeof(listItem));
+    listItem.mask       = LVIF_TEXT | LVIF_PARAM | LVIF_STATE;
+    listItem.pszText    = backgroundItem->szDisplayName;
+    listItem.iItem      = pData->listViewItemCount;
+    listItem.lParam     = pData->listViewItemCount;
+    if (SHGetFileInfoW(*Picture ? Picture : Source, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON))
+    {
+        listItem.mask  |= LVIF_IMAGE;
+        listItem.iImage = ImageList_AddIcon(ListView_GetImageList(hwndList, LVSIL_SMALL), sfi.hIcon);
+        DestroyIcon(sfi.hIcon);
+    }
+    pData->listViewItemCount++;
+    (void)ListView_InsertItem(hwndList, &listItem);
+    if (bSelect)
+    {
+        ListView_SetItemState(hwndList, listItem.iItem, LVIS_SELECTED, LVIS_SELECTED);
+        ListView_EnsureVisible(hwndList, listItem.iItem, FALSE);
+    }
+}
+
+
+static VOID
+AddLiveVideo(HWND hwndList, PBACKGROUND_DATA pData, PCWSTR Video)
+{
+    WCHAR szTitle[200], szFormat[50], szName[256];
+
+    StringCchCopyW(szTitle, _countof(szTitle), PathFindFileNameW(Video));
+    PathRemoveExtensionW(szTitle);
+    LoadStringW(hApplet, IDS_LIVE_VIDEO, szFormat, _countof(szFormat));
+    StringCchPrintfW(szName, _countof(szName), szFormat, szTitle);
+    AddLiveItem(hwndList, pData, Video, szName, L"", TRUE);
+}
+
+
+/* The scenes, and the video that is on the desktop now. TRUE if one of them is the wallpaper */
+static BOOL
+AddLiveItems(HWND hwndList, PBACKGROUND_DATA pData)
+{
+    WCHAR szCurrent[MAX_PATH], szSource[MAX_PATH], szName[256], szPicture[MAX_PATH];
+    BOOL bCurrent = Live_GetCurrent(szCurrent), bFound = FALSE;
+    UINT i;
+
+    if (!Live_IsThere())
+        return FALSE;
+
+    if (bCurrent && _wcsnicmp(szCurrent, L"scene:", 6))
+    {
+        AddLiveVideo(hwndList, pData, szCurrent);
+        bFound = TRUE;
+    }
+    for (i = 0; i < LIVE_SCENES; i++)
+    {
+        BOOL bSelect;
+        if (!Live_GetScene(i, szSource, szName, _countof(szName), szPicture))
+            continue;
+        bSelect = bCurrent && !_wcsicmp(szCurrent, szSource);
+        AddLiveItem(hwndList, pData, szSource, szName, szPicture, bSelect);
+        bFound = bFound || bSelect;
+    }
+    return bFound;
+}
+
+
 /* Add the images in the C:\ReactOS, the wallpaper directory and the current wallpaper if any */
 static VOID
 AddListViewItems(HWND hwndDlg, PBACKGROUND_DATA pData)
@@ -300,6 +390,7 @@ AddListViewItems(HWND hwndDlg, PBACKGROUND_DATA pData)
     HICON hIcon;
     INT cx, cy;
     HINSTANCE hShell32;
+    BOOL bLive;
 
     hwndBackgroundList = GetDlgItem(hwndDlg, IDC_BACKGROUND_LIST);
 
@@ -349,8 +440,12 @@ AddListViewItems(HWND hwndDlg, PBACKGROUND_DATA pData)
 
     pData->listViewItemCount++;
 
+    /* The live wallpapers. If one of them is on the desktop, its still picture isn't listed */
+    bLive = AddLiveItems(hwndBackgroundList, pData);
+
     /* Add current wallpaper if any */
-    result = RegOpenKeyEx(HKEY_CURRENT_USER, TEXT("Control Panel\\Desktop"), 0, KEY_QUERY_VALUE, &regKey);
+    wallpaperFilename[0] = UNICODE_NULL;
+    result = bLive ? ERROR_FILE_NOT_FOUND : RegOpenKeyEx(HKEY_CURRENT_USER, TEXT("Control Panel\\Desktop"), 0, KEY_QUERY_VALUE, &regKey);
     if (result == ERROR_SUCCESS)
     {
         result = RegQueryValueEx(regKey, TEXT("Wallpaper"), 0, &varType, (LPBYTE)wallpaperFilename, &bufferSize);
@@ -387,50 +482,48 @@ AddListViewItems(HWND hwndDlg, PBACKGROUND_DATA pData)
                 }
             }
 
-            if (!SHGetFileInfoW(wallpaperFilename, 0, &sfi, sizeof(sfi),
-                                SHGFI_ICON | SHGFI_SMALLICON | SHGFI_DISPLAYNAME))
+            /* Is its file gone? Then it isn't in the list, but all the others are */
+            if (SHGetFileInfoW(wallpaperFilename, 0, &sfi, sizeof(sfi),
+                               SHGFI_ICON | SHGFI_SMALLICON | SHGFI_DISPLAYNAME))
             {
-                RegCloseKey(regKey);
-                return;
+                sfi.iIcon = ImageList_AddIcon(himl, sfi.hIcon);
+                DestroyIcon(sfi.hIcon);
+
+                backgroundItem = &pData->backgroundItems[pData->listViewItemCount];
+                backgroundItem->bWallpaper = TRUE;
+
+                hr = StringCbCopy(backgroundItem->szDisplayName, sizeof(backgroundItem->szDisplayName), sfi.szDisplayName);
+                if (FAILED(hr))
+                {
+                    RegCloseKey(regKey);
+                    return;
+                }
+
+                PathRemoveExtension(backgroundItem->szDisplayName);
+
+                hr = StringCbCopy(backgroundItem->szFilename, sizeof(backgroundItem->szFilename), wallpaperFilename);
+                if (FAILED(hr))
+                {
+                    RegCloseKey(regKey);
+                    return;
+                }
+
+                ZeroMemory(&listItem, sizeof(listItem));
+                listItem.mask       = LVIF_TEXT | LVIF_PARAM | LVIF_STATE | LVIF_IMAGE;
+                listItem.state      = 0;
+                listItem.pszText    = backgroundItem->szDisplayName;
+                listItem.iImage     = sfi.iIcon;
+                listItem.iItem      = pData->listViewItemCount;
+                listItem.lParam     = pData->listViewItemCount;
+                (void)ListView_InsertItem(hwndBackgroundList, &listItem);
+
+                ListView_SetItemState(hwndBackgroundList,
+                                      pData->listViewItemCount,
+                                      LVIS_SELECTED,
+                                      LVIS_SELECTED);
+                i++;
+                pData->listViewItemCount++;
             }
-
-            sfi.iIcon = ImageList_AddIcon(himl, sfi.hIcon);
-            DestroyIcon(sfi.hIcon);
-
-            backgroundItem = &pData->backgroundItems[pData->listViewItemCount];
-            backgroundItem->bWallpaper = TRUE;
-
-            hr = StringCbCopy(backgroundItem->szDisplayName, sizeof(backgroundItem->szDisplayName), sfi.szDisplayName);
-            if (FAILED(hr))
-            {
-                RegCloseKey(regKey);
-                return;
-            }
-
-            PathRemoveExtension(backgroundItem->szDisplayName);
-
-            hr = StringCbCopy(backgroundItem->szFilename, sizeof(backgroundItem->szFilename), wallpaperFilename);
-            if (FAILED(hr))
-            {
-                RegCloseKey(regKey);
-                return;
-            }
-
-            ZeroMemory(&listItem, sizeof(listItem));
-            listItem.mask       = LVIF_TEXT | LVIF_PARAM | LVIF_STATE | LVIF_IMAGE;
-            listItem.state      = 0;
-            listItem.pszText    = backgroundItem->szDisplayName;
-            listItem.iImage     = sfi.iIcon;
-            listItem.iItem      = pData->listViewItemCount;
-            listItem.lParam     = pData->listViewItemCount;
-            (void)ListView_InsertItem(hwndBackgroundList, &listItem);
-
-            ListView_SetItemState(hwndBackgroundList,
-                                  pData->listViewItemCount,
-                                  LVIS_SELECTED,
-                                  LVIS_SELECTED);
-            i++;
-            pData->listViewItemCount++;
         }
 
         RegCloseKey(regKey);
@@ -457,6 +550,9 @@ InitBackgroundDialog(HWND hwndDlg, PBACKGROUND_DATA pData)
     HKEY regKey;
     TCHAR szBuffer[3];
     DWORD bufferSize = sizeof(szBuffer);
+
+    if (Live_IsThere())
+        Live_CreateBatteryBox(hwndDlg);
 
     AddListViewItems(hwndDlg, pData);
 
@@ -649,6 +745,19 @@ OnBrowseButton(HWND hwndDlg, PBACKGROUND_DATA pData)
         return;
     }
 
+    /* Videos too, where there is something to show them */
+    if (Live_IsThere())
+    {
+        SIZE_T cch = _tcslen(extensions) + wcslen(Live_GetVideoTypes()) + 2;
+        LPTSTR both = HeapAlloc(GetProcessHeap(), 0, cch * sizeof(TCHAR));
+        if (both)
+        {
+            StringCchPrintf(both, cch, TEXT("%s;%s"), extensions, Live_GetVideoTypes());
+            HeapFree(GetProcessHeap(), 0, extensions);
+            extensions = both;
+        }
+    }
+
     buffersize = (_tcslen(extensions) * 2 + 6) * sizeof(TCHAR) + sizeof(filterdesc);
 
     filter = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, buffersize);
@@ -696,6 +805,17 @@ OnBrowseButton(HWND hwndDlg, PBACKGROUND_DATA pData)
 
     if (success)
     {
+        if (Live_IsThere() && Live_IsVideo(filename))
+        {
+            WCHAR szPreview[MAX_PATH];
+            LIVE_RESULT liveResult = Live_MakePreview(filename, szPreview);
+            if (liveResult == LIVE_OK)
+                AddLiveVideo(hwndBackgroundList, pData, filename);
+            else
+                Live_ShowProblem(hwndDlg, liveResult);
+            return;
+        }
+
         /* Check if there is already a entry that holds this filename */
         if (CheckListViewFilenameExists(hwndBackgroundList, ofn.lpstrFileTitle) != FALSE)
             return;
@@ -760,9 +880,16 @@ ListViewItemChanged(HWND hwndDlg, PBACKGROUND_DATA pData, int itemIndex)
 
     if (backgroundItem->bWallpaper != FALSE)
     {
-        pData->pWallpaperBitmap = DibLoadImage(backgroundItem->szFilename);
+        WCHAR szPicture[MAX_PATH];
 
-        if (pData->pWallpaperBitmap == NULL)
+        /* A video shows one of its pictures; without one it can still be the wallpaper that was picked before */
+        StringCchCopyW(szPicture, _countof(szPicture), backgroundItem->szFilename);
+        if (backgroundItem->szLive[0] && !szPicture[0])
+            Live_MakePreview(backgroundItem->szLive, szPicture);
+
+        pData->pWallpaperBitmap = DibLoadImage(szPicture);
+
+        if (pData->pWallpaperBitmap == NULL && !backgroundItem->szLive[0])
             return;
     }
 
@@ -772,7 +899,8 @@ ListViewItemChanged(HWND hwndDlg, PBACKGROUND_DATA pData, int itemIndex)
                    NULL, TRUE);
 
     EnableWindow(GetDlgItem(hwndDlg, IDC_PLACEMENT_COMBO),
-                 backgroundItem->bWallpaper);
+                 backgroundItem->bWallpaper && !backgroundItem->szLive[0]);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_LIVE_ON_BATTERY), backgroundItem->szLive[0] ? SW_SHOWNA : SW_HIDE);
 
     PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
 }
@@ -824,7 +952,7 @@ DrawBackgroundPreview(LPDRAWITEMSTRUCT draw, PBACKGROUND_DATA pData)
 
         SetStretchBltMode(hDC, COLORONCOLOR);
 
-        switch (pData->placementSelection)
+        switch (GetPlacement(pData))
         {
             case PLACEMENT_CENTER:
                 posX = (MONITOR_WIDTH - scaledWidth + 1) / 2;
@@ -1005,6 +1133,7 @@ static const struct
     { L"rainywindow",    L"Rainy Window.jpg" },
     { L"coppercoat",     L"Copper Coat.jpg" },
     { L"freshtracks",    L"Fresh Tracks.jpg" },
+    { L"seaglass",       L"Sea Glass.jpg" },
 };
 
 /* The place of a PawOS theme in the table above; its end for all others */
@@ -1036,7 +1165,7 @@ ReadDesktopValue(HKEY hKey, PCWSTR Name, PWSTR Buffer, DWORD cch)
            (type == REG_SZ || type == REG_EXPAND_SZ) && *Buffer;
 }
 
-static BOOL
+BOOL
 ConvertWallpaper(PCWSTR Source, PCWSTR Target)
 {
     struct GdiplusStartupInput Input = { 1, NULL, FALSE, FALSE };
@@ -1124,7 +1253,7 @@ SetThemeWallpaper(PCWSTR ThemeFile)
     /* Fill the screen, whatever its shape */
     RegSetValueExW(hKey, L"TileWallpaper", 0, REG_SZ, (PBYTE)L"0", 2 * sizeof(WCHAR));
     RegSetValueExW(hKey, L"WallpaperStyle", 0, REG_SZ, (PBYTE)L"10", 3 * sizeof(WCHAR));
-    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE);
+    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 
 Quit:
     RegCloseKey(hKey);
@@ -1374,6 +1503,11 @@ BackgroundPageProc(HWND hwndDlg,
                         }
                         break;
 
+                    case IDC_LIVE_ON_BATTERY:
+                        if (command == BN_CLICKED)
+                            PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+                        break;
+
                     case IDC_DESKTOP_CUSTOM:
                         if (command == BN_CLICKED)
                             OnCustomButton(hwndDlg, pData);
@@ -1397,9 +1531,22 @@ BackgroundPageProc(HWND hwndDlg,
                 switch(lpnm->code)
                 {
                     case PSN_APPLY:
+                        if (GetDlgItem(hwndDlg, IDC_LIVE_ON_BATTERY))
+                            Live_SetOnBattery(IsDlgButtonChecked(hwndDlg, IDC_LIVE_ON_BATTERY) == BST_CHECKED);
                         if (pData->bWallpaperChanged)
                         {
-                            SetWallpaper(pData);
+                            BackgroundItem *item = &pData->backgroundItems[pData->backgroundSelection];
+                            if (item->szLive[0])
+                            {
+                                LIVE_RESULT liveResult = Live_Set(item->szLive, item->szFilename);
+                                if (liveResult != LIVE_OK)
+                                    Live_ShowProblem(hwndDlg, liveResult);
+                            }
+                            else
+                            {
+                                Live_Clear();
+                                SetWallpaper(pData);
+                            }
                             s_WallpaperChosen = TRUE;
                         }
                         if (pData->bClrBackgroundChanged)

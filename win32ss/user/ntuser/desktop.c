@@ -187,6 +187,27 @@ IntDetachMessageQueue(PUSER_MESSAGE_QUEUE Queue)
     }
 }
 
+/* Frees one of the two windows every desktop has. They belong to the desktop thread, which
+ * never destroys them itself, and the deleting thread may have no message queue any more,
+ * so no messages are sent. Gives up the reference from IntCreateWindow that the desktop has
+ * kept. Returns FALSE if somebody still holds the window. */
+static BOOL
+IntFreeDesktopWindow(
+    _In_opt_ PWND pwnd)
+{
+    PTHREADINFO pti;
+    BOOL Freed;
+
+    if (pwnd == NULL)
+        return TRUE;
+
+    pti = pwnd->head.pti;
+    co_UserFreeWindow(pwnd, pti->ppi, pti, FALSE);
+    Freed = (pwnd->head.cLockObj == 1);
+    UserDereferenceObject(pwnd);
+    return Freed;
+}
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -194,18 +215,23 @@ IntDesktopObjectDelete(
 {
     PWIN32_DELETEMETHOD_PARAMETERS DeleteParameters = Parameters;
     PDESKTOP pdesk = (PDESKTOP)DeleteParameters->Object;
+    BOOL Freed = TRUE, Entered = UserIsEntered();
 
     TRACE("Deleting desktop object 0x%p\n", pdesk);
+
+    if (!Entered)
+        UserEnterExclusive();
 
     if (pdesk->pDeskInfo &&
         pdesk->pDeskInfo->spwnd)
     {
         ASSERT(pdesk->pDeskInfo->spwnd->spwndChild == NULL);
-        co_UserDestroyWindow(pdesk->pDeskInfo->spwnd);
+        Freed = IntFreeDesktopWindow(pdesk->pDeskInfo->spwnd);
+        pdesk->pDeskInfo->spwnd = NULL;
     }
 
-    if (pdesk->spwndMessage)
-        co_UserDestroyWindow(pdesk->spwndMessage);
+    Freed = IntFreeDesktopWindow(pdesk->spwndMessage) && Freed;
+    pdesk->spwndMessage = NULL;
 
     /* A queue that was active here must not remember a desktop that is gone */
     if (pdesk->ActiveMessageQueue)
@@ -214,8 +240,14 @@ IntDesktopObjectDelete(
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
 
-    /* Free the heap */
-    IntFreeDesktopHeap(pdesk);
+    /* Free the heap, unless one of the windows in it is still in use */
+    if (Freed)
+        IntFreeDesktopHeap(pdesk);
+    else
+        ERR("A window of desktop 0x%p is still in use, its heap stays\n", pdesk);
+
+    if (!Entered)
+        UserLeave();
 
     ObDereferenceObject(pdesk->rpwinstaParent);
 
@@ -595,6 +627,7 @@ IntResolveDesktop(
     BOOLEAN bUseDefaultWinSta = FALSE;
     BOOLEAN bInteractive = FALSE;
     BOOLEAN bAccessAllowed = FALSE;
+    PWINSTATION_OBJECT SeatWinSta;
 
     ASSERT(UserIsEnteredExclusive());
 
@@ -789,6 +822,19 @@ IntResolveDesktop(
 
 
     /*
+     * PawOS: many programs and services say "WinSta0" (or nothing) and mean
+     * "where this user is". For everybody but the first one that is another
+     * window station, see gSeatList.
+     */
+    SeatWinSta = NULL;
+    if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
+    {
+        SeatWinSta = IntFindSeatOfUser(&ProcessLuid);
+        if (SeatWinSta)
+            WinStaName = OBJECT_HEADER_TO_NAME_INFO(OBJECT_TO_OBJECT_HEADER(SeatWinSta))->Name;
+    }
+
+    /*
      * We are going to open either a window station or a desktop.
      * Even if this operation is done from kernel-mode, we should
      * "emulate" an opening from user-mode (i.e. using an ObjectAttributes
@@ -965,7 +1011,13 @@ IntResolveDesktop(
          * window station, and if so, perform an access check.
          */
         /* Check whether we are allowed to perform interactions */
-        if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
+        if (SeatWinSta)
+        {
+            /* The user is logged on, and this is their own one */
+            bAccessAllowed = TRUE;
+            Status = STATUS_SUCCESS;
+        }
+        else if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
         {
             LUID SystemLuid = SYSTEM_LUID;
 
@@ -1401,6 +1453,25 @@ IntGetThreadDesktopWindow(PTHREADINFO pti)
     return NULL;
 }
 
+/*
+ * The desktop that the calling program is on. With several people logged on
+ * that needn't be the one on the screen, and a message to all windows must not
+ * reach somebody else's. Winlogon and services mean the person at the PC.
+ */
+PWND FASTCALL
+UserGetOwnDesktopWindow(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (pti && pti->rpdesk && pti->rpdesk->pDeskInfo && pti->rpdesk->pDeskInfo->spwnd &&
+        !(pti->rpdesk->rpwinstaParent->Flags & WSS_NOIO) &&
+        gpidLogon != PsGetCurrentProcessId())
+    {
+        return pti->rpdesk->pDeskInfo->spwnd;
+    }
+    return UserGetDesktopWindow();
+}
+
 PWND FASTCALL co_GetDesktopWindow(PWND pWnd)
 {
     if (pWnd->head.rpdesk &&
@@ -1668,8 +1739,9 @@ co_IntShowDesktop(PDESKTOP Desktop, BOOL bRedraw)
                           UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
                           flags);
 
+    /* Every program paints when it gets to it: a hanging one must not hold up the switch */
     if (bRedraw)
-        co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
+        co_UserRedrawWindow(pwnd, NULL, 0, RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_INVALIDATE);
 
     return STATUS_SUCCESS;
 }
@@ -1685,6 +1757,9 @@ IntHideDesktop(PDESKTOP Desktop)
         return ERROR_INVALID_WINDOW_HANDLE;
     }
     DesktopWnd->style &= ~WS_VISIBLE;
+
+    /* A program that keeps its DC (games, players) would go on drawing on the screen */
+    DceResetActiveDCEs(DesktopWnd);
 
     return STATUS_SUCCESS;
 }
@@ -1829,7 +1904,7 @@ BOOL IntRegisterShellHookWindow(HWND hWnd)
 BOOL IntDeRegisterShellHookWindow(HWND hWnd)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = pti ? pti->rpdesk : NULL;
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
 
@@ -1860,20 +1935,23 @@ BOOL IntDeRegisterShellHookWindow(HWND hWnd)
 static VOID
 IntFreeDesktopHeap(IN OUT PDESKTOP Desktop)
 {
-    /* FIXME: Disable until unmapping works in mm */
-#if 0
-    if (Desktop->pheapDesktop != NULL)
-    {
-        MmUnmapViewInSessionSpace(Desktop->pheapDesktop);
-        Desktop->pheapDesktop = NULL;
-    }
+    NTSTATUS Status;
 
+    /* The section goes with its last view, so let go of it first */
     if (Desktop->hsectionDesktop != NULL)
     {
         ObDereferenceObject(Desktop->hsectionDesktop);
         Desktop->hsectionDesktop = NULL;
     }
-#endif
+
+    if (Desktop->pheapDesktop != NULL)
+    {
+        Status = MmUnmapViewInSessionSpace(Desktop->pheapDesktop);
+        if (!NT_SUCCESS(Status))
+            ERR("Could not unmap the heap of desktop 0x%p, Status 0x%lx\n", Desktop, Status);
+        Desktop->pheapDesktop = NULL;
+        Desktop->pDeskInfo = NULL;
+    }
 }
 
 static VOID
@@ -2635,7 +2713,7 @@ UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_O
     TRACE("UserInitializeDesktop desktop 0x%p with name %wZ\n", pdesk, DesktopName);
 
     /* Set desktop size, based on whether the WinSta is interactive or not */
-    if (pwinsta == InputWindowStation)
+    if (pwinsta == InputWindowStation || !(pwinsta->Flags & WSS_NOIO))
     {
         /* Check if the Desktop is named "Winlogon" */
         if (RtlEqualUnicodeString(DesktopName, &WinlogonDesktop, TRUE))
@@ -3368,7 +3446,9 @@ NtUserSwitchDesktop(HDESK hdesk)
         goto Exit;
     }
 
-    if (pdesk->rpwinstaParent != InputWindowStation)
+    /* PawOS: Winlogon also switches between the people who are logged on */
+    if (pdesk->rpwinstaParent != InputWindowStation &&
+        (gpidLogon != PsGetCurrentProcessId() || (pdesk->rpwinstaParent->Flags & WSS_NOIO)))
     {
         ObDereferenceObject(pdesk);
         ERR("Switching desktop 0x%p denied because desktop doesn't belong to the interactive winsta!\n", hdesk);
@@ -3394,10 +3474,20 @@ NtUserSwitchDesktop(HDESK hdesk)
     }
 
     /* Set the active desktop in the desktop's window station */
+    InputWindowStation = pdesk->rpwinstaParent;
     InputWindowStation->ActiveDesktop = pdesk;
 
     /* Set the global state */
     gpdeskInputDesktop = pdesk;
+
+    /*
+     * The keyboard goes to whatever was active on this desktop when it was
+     * left, and no longer to the desktop that is hidden now.
+     */
+    gpqForegroundPrev = NULL;
+    gpqForeground = pdesk->ActiveMessageQueue;
+    gptiForeground = (gpqForeground && gpqForeground->spwndActive) ? gpqForeground->spwndActive->head.pti : NULL;
+    ptiLastInput = NULL;
 
     /* Show the new desktop window */
     co_IntShowDesktop(pdesk, bRedrawDesktop);

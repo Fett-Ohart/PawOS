@@ -80,7 +80,8 @@ GetDpiForMonitorInternal(
 }
 
 /*
- * @stub
+ * PawOS works in real pixels everywhere, so both are the same. The other
+ * direction and the per-monitor ones come here too.
  */
 BOOL
 WINAPI
@@ -88,6 +89,5 @@ LogicalToPhysicalPoint(
     _In_ HWND hwnd, 
     _Inout_ POINT *point )
 {
-    UNIMPLEMENTED;
     return TRUE;
 }

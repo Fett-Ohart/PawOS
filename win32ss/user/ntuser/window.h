@@ -4,6 +4,9 @@ extern ATOM AtomMessage;
 extern ATOM AtomWndObj; /* WNDOBJ list */
 extern ATOM AtomLayer;
 extern ATOM AtomGlass;
+extern ATOM AtomLive;
+extern ATOM AtomLiveIcons;
+extern ATOM AtomLiveBack;
 extern ATOM AtomFlashWndState;
 extern BOOL g_bWindowSnapEnabled;
 

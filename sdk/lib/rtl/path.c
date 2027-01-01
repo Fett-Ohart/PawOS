@@ -1189,9 +1189,11 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
 
     /* Check for the presence or absence of the NT prefix "\\?\" form */
     // if (!RtlPrefixUnicodeString(&RtlpWin32NtRootSlash, &CapturedDosName, FALSE))
+    // Windows 7 and later also take a name that is an NT path already ("\??\C:\...") as it is
     if ((CapturedDosName.Length <= RtlpWin32NtRootSlash.Length) ||
         (CapturedDosName.Buffer[0] != RtlpWin32NtRootSlash.Buffer[0]) ||
-        (CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1]) ||
+        ((CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1]) &&
+         (CapturedDosName.Buffer[1] != RtlpDosDevicesPrefix.Buffer[1])) ||
         (CapturedDosName.Buffer[2] != RtlpWin32NtRootSlash.Buffer[2]) ||
         (CapturedDosName.Buffer[3] != RtlpWin32NtRootSlash.Buffer[3]))
     {

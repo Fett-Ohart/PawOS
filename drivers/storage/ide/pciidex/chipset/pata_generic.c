@@ -895,6 +895,10 @@ PciIdeFreeResources(
     {
         AtaChanEnableInterruptsSync(ChanData, FALSE);
 
+        /* The polling DPC uses the interrupt object, make sure that it doesn't run anymore */
+        KeCancelTimer(&ChanData->PollingTimer);
+        KeFlushQueuedDpcs();
+
         IoDisconnectInterrupt(ChanData->InterruptObject);
         ChanData->InterruptObject = NULL;
     }
@@ -1119,6 +1123,7 @@ PciIdeCreateChannelData(
         ChanData->TransferModeSupported = PIO_ALL | SWDMA_ALL | MWDMA_ALL | UDMA_ALL;
 
         KeInitializeDpc(&ChanData->PollingTimerDpc, PataPollingTimerDpc, ChanData);
+        KeInitializeTimer(&ChanData->PollingTimer);
 
         ChanData = (PVOID)((ULONG_PTR)ChanData + Size);
     }
@@ -1184,7 +1189,10 @@ PciIdeGetControllerProperties(
     {
         if ((Controller->Pci.BaseClass != PCI_CLASS_MASS_STORAGE_CTLR) ||
             ((Controller->Pci.SubClass != PCI_SUBCLASS_MSC_IDE_CTLR) &&
-             (Controller->Pci.SubClass != PCI_SUBCLASS_MSC_RAID_CTLR)))
+             (Controller->Pci.SubClass != PCI_SUBCLASS_MSC_RAID_CTLR)) ||
+            /* Intel RAID devices are never IDE controllers, see AhciMatchController() */
+            ((Controller->Pci.SubClass == PCI_SUBCLASS_MSC_RAID_CTLR) &&
+             (Controller->Pci.VendorID == PCI_VEN_INTEL)))
         {
             ERR("%04X:%04X.%02X: Unsupported controller\n",
                 Controller->Pci.VendorID,

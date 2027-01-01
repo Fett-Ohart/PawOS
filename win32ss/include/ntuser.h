@@ -910,6 +910,7 @@ typedef struct _SBINFOEX
 #define WNDS2_FORCENCPAINT              0X00400000
 #define WNDS2_FORCEFULLNCPAINTCLIPRGN   0X00800000
 #define WNDS2_FULLSCREENMODE            0X01000000
+#define WNDS2_PAWDESKTOP                0X02000000 /* PawOS: a window of the desktop with moving wallpaper, see live.c */
 #define WNDS2_PAWGLASS                  0X04000000 /* PawOS: see IntGlassBitBlt */
 #define WNDS2_CAPTIONTEXTTRUNCATED      0X08000000
 #define WNDS2_NOMINMAXANIMATERECTS      0X10000000
@@ -2117,7 +2118,10 @@ enum SimpleCallRoutines
     TWOPARAM_ROUTINE_SETPHYSCURSORPOS,
 #endif
     TWOPARAM_ROUTINE_UNHOOKWINDOWSHOOK,
-    TWOPARAM_ROUTINE_WOWCLEANUP
+    TWOPARAM_ROUTINE_WOWCLEANUP,
+
+    /* PawOS */
+    NOPARAM_ROUTINE_SWITCHUSER
 };
 
 DWORD_PTR
@@ -4140,6 +4144,9 @@ NtUserYieldTask(VOID);
 /* PawOS: values of the window property L"PawGlass" that dwmapi sets */
 #define PAWGLASS_ON  0x50470001
 #define PAWGLASS_OFF 0x50470000
+
+/* PawOS: there is a new picture behind the desktop icons (win32ss/user/ntuser/live.c) */
+#define WM_PAWLIVE_FRAME (WM_USER + 0x5057)
 
 BOOL
 NTAPI

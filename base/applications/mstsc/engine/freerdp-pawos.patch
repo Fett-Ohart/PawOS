@@ -1,0 +1,816 @@
+--- a/client/Windows/CMakeLists.txt
++++ a/client/Windows/CMakeLists.txt
+@@ -39,6 +39,8 @@
+     wf_floatbar.c
+     wf_floatbar.h
+     wf_defaults.h
++    wf_paw.c
++    wf_paw.h
+     wf_defaults.c
+     resource/wfreerdp.rc
+     resource/resource.h
+--- a/client/Windows/resource/paw.manifest
++++ a/client/Windows/resource/paw.manifest
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <assemblyIdentity type="win32" name="RunePaw.PawOS.RemoteDesktop" version="1.0.0.0" processorArchitecture="amd64"/>
++  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
++    <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
++  </trustInfo>
++  <dependency>
++    <dependentAssembly>
++      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="amd64" publicKeyToken="6595b64144ccf1df" language="*"/>
++    </dependentAssembly>
++  </dependency>
++  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
++    <application>
++      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
++    </application>
++  </compatibility>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
++    </windowsSettings>
++  </application>
++</assembly>
+--- a/client/Windows/resource/wfreerdp.rc
++++ a/client/Windows/resource/wfreerdp.rc
+@@ -1,6 +1,8 @@
+ 
+ #include "resource.h"
+ 
++1                      24                      "paw.manifest"
++
+ IDI_ICON1              ICON                    "FreeRDP.ico"
+ IDB_MINIMIZE           BITMAP                  "minimize.bmp"
+ IDB_MINIMIZE_ACT       BITMAP                  "minimize_active.bmp"
+--- a/client/Windows/wf_client.c
++++ a/client/Windows/wf_client.c
+@@ -63,6 +63,7 @@
+ #include "wf_rail.h"
+ #include "wf_channels.h"
+ #include "wf_graphics.h"
++#include "wf_paw.h"
+ 
+ #include "resource/resource.h"
+ 
+@@ -160,6 +161,7 @@
+ #endif
+ 
+ 		PostMessage(wfc->hwnd, WM_FREERDP_SHOWWINDOW, 0, 0);
++		paw_ready();
+ 		WLog_INFO(TAG, "Window is shown!");
+ 	}
+ 	return TRUE;
+@@ -372,7 +374,7 @@
+ 	BOOL port;
+ 	WCHAR* windowTitle = nullptr;
+ 	size_t size;
+-	WCHAR prefix[] = L"FreeRDP:";
++	WCHAR suffix[] = L"- Remote Desktop";
+ 
+ 	if (!settings)
+ 		return nullptr;
+@@ -384,17 +386,17 @@
+ 		                               nullptr);
+ 
+ 	port = (freerdp_settings_get_uint32(settings, FreeRDP_ServerPort) != 3389);
+-	size = strlen(name) + 16 + wcslen(prefix);
++	size = strlen(name) + 16 + wcslen(suffix);
+ 	windowTitle = calloc(size, sizeof(WCHAR));
+ 
+ 	if (!windowTitle)
+ 		return nullptr;
+ 
+ 	if (!port)
+-		_snwprintf_s(windowTitle, size, _TRUNCATE, L"%s %S", prefix, name);
++		_snwprintf_s(windowTitle, size, _TRUNCATE, L"%S %s", name, suffix);
+ 	else
+-		_snwprintf_s(windowTitle, size, _TRUNCATE, L"%s %S:%u", prefix, name,
+-		             freerdp_settings_get_uint32(settings, FreeRDP_ServerPort));
++		_snwprintf_s(windowTitle, size, _TRUNCATE, L"%S:%u %s", name,
++		             freerdp_settings_get_uint32(settings, FreeRDP_ServerPort), suffix);
+ 
+ 	return windowTitle;
+ }
+@@ -519,156 +521,6 @@
+ 	free(wfc->window_title);
+ }
+ 
+-static CREDUI_INFOW wfUiInfo = { sizeof(CREDUI_INFOW), nullptr, L"Enter your credentials",
+-	                             L"Remote Desktop Security", nullptr };
+-
+-static BOOL wf_authenticate_ex(freerdp* instance, char** username, char** password, char** domain,
+-                               rdp_auth_reason reason)
+-{
+-	wfContext* wfc;
+-	BOOL fSave;
+-	DWORD status;
+-	DWORD dwFlags;
+-	WCHAR UserNameW[CREDUI_MAX_USERNAME_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-	WCHAR UserW[CREDUI_MAX_USERNAME_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-	WCHAR DomainW[CREDUI_MAX_DOMAIN_TARGET_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-	WCHAR PasswordW[CREDUI_MAX_PASSWORD_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-
+-	WINPR_ASSERT(instance);
+-	WINPR_ASSERT(instance->context);
+-	WINPR_ASSERT(instance->context->settings);
+-
+-	wfc = (wfContext*)instance->context;
+-	WINPR_ASSERT(wfc);
+-
+-	WINPR_ASSERT(username);
+-	WINPR_ASSERT(domain);
+-	WINPR_ASSERT(password);
+-
+-	/* /from-stdin: delegate to the common CLI handler instead of prompting via GUI.
+-	 * Settings are fully parsed by the time auth callbacks fire, so this branch
+-	 * reliably observes the user's choice. */
+-	if (freerdp_settings_get_bool(instance->context->settings, FreeRDP_CredentialsFromStdin))
+-		return client_cli_authenticate_ex(instance, username, password, domain, reason);
+-
+-	const WCHAR auth[] = L"Target credentials requested";
+-	const WCHAR authPin[] = L"PIN requested";
+-	const WCHAR gwAuth[] = L"Gateway credentials requested";
+-	const WCHAR* titleW = auth;
+-
+-	fSave = FALSE;
+-	dwFlags = CREDUI_FLAGS_DO_NOT_PERSIST | CREDUI_FLAGS_EXCLUDE_CERTIFICATES |
+-	          CREDUI_FLAGS_USERNAME_TARGET_CREDENTIALS;
+-	switch (reason)
+-	{
+-		case AUTH_NLA:
+-			break;
+-		case AUTH_TLS:
+-		case AUTH_RDP:
+-			if ((*username) && (*password))
+-				return TRUE;
+-			break;
+-		case AUTH_SMARTCARD_PIN:
+-			dwFlags &= ~CREDUI_FLAGS_USERNAME_TARGET_CREDENTIALS;
+-			dwFlags |= CREDUI_FLAGS_PASSWORD_ONLY_OK | CREDUI_FLAGS_KEEP_USERNAME;
+-			titleW = authPin;
+-			if (*password)
+-				return TRUE;
+-			if (!(*username))
+-				*username = _strdup("PIN");
+-			break;
+-		case GW_AUTH_HTTP:
+-		case GW_AUTH_RDG:
+-		case GW_AUTH_RPC:
+-			titleW = gwAuth;
+-			break;
+-		default:
+-			return FALSE;
+-	}
+-
+-	if (*username)
+-	{
+-		(void)ConvertUtf8ToWChar(*username, UserNameW, ARRAYSIZE(UserNameW));
+-		(void)ConvertUtf8ToWChar(*username, UserW, ARRAYSIZE(UserW));
+-	}
+-
+-	if (*password)
+-		(void)ConvertUtf8ToWChar(*password, PasswordW, ARRAYSIZE(PasswordW));
+-
+-	if (*domain)
+-		(void)ConvertUtf8ToWChar(*domain, DomainW, ARRAYSIZE(DomainW));
+-
+-	if (_wcsnlen(PasswordW, ARRAYSIZE(PasswordW)) == 0)
+-	{
+-		if (!wfc->isConsole &&
+-		    freerdp_settings_get_bool(wfc->common.context.settings, FreeRDP_CredentialsFromStdin))
+-			WLog_ERR(TAG, "Flag for stdin read present but stdin is redirected; using GUI");
+-		if (wfc->isConsole &&
+-		    freerdp_settings_get_bool(wfc->common.context.settings, FreeRDP_CredentialsFromStdin))
+-			status = CredUICmdLinePromptForCredentialsW(titleW, nullptr, 0, UserNameW,
+-			                                            ARRAYSIZE(UserNameW), PasswordW,
+-			                                            ARRAYSIZE(PasswordW), &fSave, dwFlags);
+-		else
+-			status = CredUIPromptForCredentialsW(&wfUiInfo, titleW, nullptr, 0, UserNameW,
+-			                                     ARRAYSIZE(UserNameW), PasswordW,
+-			                                     ARRAYSIZE(PasswordW), &fSave, dwFlags);
+-		if (status != NO_ERROR)
+-		{
+-			WLog_ERR(TAG, "CredUIPromptForCredentials unexpected status: 0x%08lX", status);
+-			return FALSE;
+-		}
+-
+-		if ((dwFlags & CREDUI_FLAGS_KEEP_USERNAME) == 0)
+-		{
+-			status = CredUIParseUserNameW(UserNameW, UserW, ARRAYSIZE(UserW), DomainW,
+-			                              ARRAYSIZE(DomainW));
+-			if (status != NO_ERROR)
+-			{
+-				CHAR User[CREDUI_MAX_USERNAME_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-				CHAR UserName[CREDUI_MAX_USERNAME_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-				CHAR Domain[CREDUI_MAX_DOMAIN_TARGET_LENGTH + 1] = WINPR_C_ARRAY_INIT;
+-
+-				(void)ConvertWCharNToUtf8(UserNameW, ARRAYSIZE(UserNameW), UserName,
+-				                          ARRAYSIZE(UserName));
+-				(void)ConvertWCharNToUtf8(UserW, ARRAYSIZE(UserW), User, ARRAYSIZE(User));
+-				(void)ConvertWCharNToUtf8(DomainW, ARRAYSIZE(DomainW), Domain, ARRAYSIZE(Domain));
+-				WLog_ERR(TAG, "Failed to parse UserName: %s into User: %s Domain: %s", UserName,
+-				         User, Domain);
+-				return FALSE;
+-			}
+-		}
+-	}
+-
+-	*username = ConvertWCharNToUtf8Alloc(UserW, ARRAYSIZE(UserW), nullptr);
+-	if (!(*username))
+-	{
+-		WLog_ERR(TAG, "ConvertWCharNToUtf8Alloc failed", status);
+-		return FALSE;
+-	}
+-
+-	if (_wcsnlen(DomainW, ARRAYSIZE(DomainW)) > 0)
+-		*domain = ConvertWCharNToUtf8Alloc(DomainW, ARRAYSIZE(DomainW), nullptr);
+-	else
+-		*domain = _strdup("\0");
+-
+-	if (!(*domain))
+-	{
+-		free(*username);
+-		WLog_ERR(TAG, "strdup failed", status);
+-		return FALSE;
+-	}
+-
+-	*password = ConvertWCharNToUtf8Alloc(PasswordW, ARRAYSIZE(PasswordW), nullptr);
+-	if (!(*password))
+-	{
+-		free(*username);
+-		free(*domain);
+-		return FALSE;
+-	}
+-
+-	return TRUE;
+-}
+-
+ static WCHAR* wf_format_text(const WCHAR* fmt, ...)
+ {
+ 	int rc;
+@@ -924,60 +776,17 @@
+                                       const char* common_name, const char* subject,
+                                       const char* issuer, const char* fingerprint, DWORD flags)
+ {
+-	WCHAR* buffer;
+-	WCHAR* caption;
+-	int what = IDCANCEL;
+-
++	WINPR_UNUSED(subject);
++	WINPR_UNUSED(issuer);
+ #ifdef WITH_WINDOWS_CERT_STORE
+ 	if (flags & VERIFY_CERT_FLAG_FP_IS_PEM && !(flags & VERIFY_CERT_FLAG_MISMATCH))
+ 	{
+ 		if (wf_is_x509_certificate_trusted(common_name, subject, issuer, fingerprint) == S_OK)
+-		{
+ 			return 2;
+-		}
+ 	}
+ #endif
+-
+-	buffer = wf_format_text(
+-	    L"Certificate details:\n"
+-	    L"\tCommonName: %S\n"
+-	    L"\tSubject: %S\n"
+-	    L"\tIssuer: %S\n"
+-	    L"\tThumbprint: %S\n"
+-	    L"\tHostMismatch: %S\n"
+-	    L"\n"
+-	    L"The above X.509 certificate could not be verified, possibly because you do not have "
+-	    L"the CA certificate in your certificate store, or the certificate has expired. "
+-	    L"Please look at the OpenSSL documentation on how to add a private CA to the store.\n"
+-	    L"\n"
+-	    L"YES\tAccept permanently\n"
+-	    L"NO\tAccept for this session only\n"
+-	    L"CANCEL\tAbort connection\n",
+-	    common_name, subject, issuer, fingerprint,
+-	    flags & VERIFY_CERT_FLAG_MISMATCH ? "Yes" : "No");
+-	caption = wf_format_text(L"Verify certificate for %S:%hu", host, port);
+-
+-	WINPR_UNUSED(instance);
+-
+-	if (!buffer || !caption)
+-		goto fail;
+-
+-	what = MessageBoxW(nullptr, buffer, caption, MB_YESNOCANCEL);
+-fail:
+-	free(buffer);
+-	free(caption);
+-
+-	/* return 1 to accept and store a certificate, 2 to accept
+-	 * a certificate only for this session, 0 otherwise */
+-	switch (what)
+-	{
+-		case IDYES:
+-			return 1;
+-		case IDNO:
+-			return 2;
+-		default:
+-			return 0;
+-	}
++	return paw_ask_certificate(instance, host, port, common_name, fingerprint, FALSE,
++	                           (flags & VERIFY_CERT_FLAG_MISMATCH) != 0);
+ }
+ 
+ static DWORD wf_verify_changed_certificate_ex(freerdp* instance, const char* host, UINT16 port,
+@@ -986,53 +795,13 @@
+                                               const char* old_subject, const char* old_issuer,
+                                               const char* old_fingerprint, DWORD flags)
+ {
+-	WCHAR* buffer;
+-	WCHAR* caption;
+-	int what = IDCANCEL;
+-
+-	buffer = wf_format_text(
+-	    L"New Certificate details:\n"
+-	    L"\tCommonName: %S\n"
+-	    L"\tSubject: %S\n"
+-	    L"\tIssuer: %S\n"
+-	    L"\tThumbprint: %S\n"
+-	    L"\tHostMismatch: %S\n"
+-	    L"\n"
+-	    L"Old Certificate details:\n"
+-	    L"\tSubject: %S\n"
+-	    L"\tIssuer: %S\n"
+-	    L"\tThumbprint: %S"
+-	    L"The above X.509 certificate could not be verified, possibly because you do not have "
+-	    L"the CA certificate in your certificate store, or the certificate has expired. "
+-	    L"Please look at the OpenSSL documentation on how to add a private CA to the store.\n"
+-	    L"\n"
+-	    L"YES\tAccept permanently\n"
+-	    L"NO\tAccept for this session only\n"
+-	    L"CANCEL\tAbort connection\n",
+-	    common_name, subject, issuer, new_fingerprint,
+-	    flags & VERIFY_CERT_FLAG_MISMATCH ? "Yes" : "No", old_subject, old_issuer, old_fingerprint);
+-	caption = wf_format_text(L"Verify certificate change for %S:%hu", host, port);
+-
+-	WINPR_UNUSED(instance);
+-	if (!buffer || !caption)
+-		goto fail;
+-
+-	what = MessageBoxW(nullptr, buffer, caption, MB_YESNOCANCEL);
+-fail:
+-	free(buffer);
+-	free(caption);
+-
+-	/* return 1 to accept and store a certificate, 2 to accept
+-	 * a certificate only for this session, 0 otherwise */
+-	switch (what)
+-	{
+-		case IDYES:
+-			return 1;
+-		case IDNO:
+-			return 2;
+-		default:
+-			return 0;
+-	}
++	WINPR_UNUSED(subject);
++	WINPR_UNUSED(issuer);
++	WINPR_UNUSED(old_subject);
++	WINPR_UNUSED(old_issuer);
++	WINPR_UNUSED(old_fingerprint);
++	return paw_ask_certificate(instance, host, port, common_name, new_fingerprint, TRUE,
++	                           (flags & VERIFY_CERT_FLAG_MISMATCH) != 0);
+ }
+ 
+ static BOOL wf_present_gateway_message(freerdp* instance, UINT32 type, BOOL isDisplayMandatory,
+@@ -1075,8 +844,11 @@
+ 	freerdp* instance = (freerdp*)lpParam;
+ 	WINPR_ASSERT(instance);
+ 
++	BOOL connected = FALSE;
++
+ 	if (!freerdp_connect(instance))
+ 		goto end;
++	connected = TRUE;
+ 
+ 	rdpContext* context = instance->context;
+ 	WINPR_ASSERT(context);
+@@ -1195,6 +967,8 @@
+ end:
+ 	error = freerdp_get_last_error(instance->context);
+ 	WLog_DBG(TAG, "Main thread exited with %" PRIu32, error);
++	/* 0 tells mstsc.exe that there's nothing left to do */
++	error = paw_finished(instance, connected) ? 0 : 1;
+ 	ExitThread(error);
+ 	return error;
+ }
+@@ -1443,7 +1217,7 @@
+ 	instance->PreConnect = wf_pre_connect;
+ 	instance->PostConnect = wf_post_connect;
+ 	instance->PostDisconnect = wf_post_disconnect;
+-	instance->AuthenticateEx = wf_authenticate_ex;
++	instance->AuthenticateEx = paw_authenticate;
+ 	instance->GetAccessToken = client_failsafe_get_access_token;
+ 
+ #ifdef WITH_WINDOWS_CERT_STORE
+--- a/client/Windows/wf_event.c
++++ a/client/Windows/wf_event.c
+@@ -521,7 +521,21 @@
+ 				break;
+ 
+ 			case WM_ERASEBKGND:
+-				/* Say we handled it - prevents flickering */
++				/* Only what lies around the other desktop, the rest would flicker */
++				if (wfc->fullscreen && !freerdp_settings_get_bool(settings, FreeRDP_SmartSizing))
++				{
++					RECT client = WINPR_C_ARRAY_INIT;
++					const int saved = SaveDC((HDC)wParam);
++					GetClientRect(hWnd, &client);
++					ExcludeClipRect(
++					    (HDC)wParam, wfc->offset_x, wfc->offset_y,
++					    wfc->offset_x +
++					        (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
++					    wfc->offset_y +
++					        (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
++					FillRect((HDC)wParam, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
++					RestoreDC((HDC)wParam, saved);
++				}
+ 				return (LRESULT)1;
+ 
+ 			case WM_PAINT:
+--- a/client/Windows/wf_paw.c
++++ a/client/Windows/wf_paw.c
+@@ -0,0 +1,330 @@
++/* PawOS: the engine behind Remote Desktop Connection (mstsc.exe). GPL-2.0-or-later, Rune Paw 2026
++ *
++ * Everything people read, and the password. The rest of the engine is FreeRDP as it is. */
++
++#include <freerdp/config.h>
++
++#include <winpr/windows.h>
++#include <winpr/crt.h>
++#include <wincred.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include <freerdp/log.h>
++#include <freerdp/error.h>
++
++#include "wf_paw.h"
++
++#define TAG CLIENT_TAG("windows.paw")
++
++static const WCHAR g_Title[] = L"Remote Desktop Connection";
++static BOOL g_FromStore; /* the password came out of the store, so a wrong one has to leave it */
++static UINT32 g_Tries;
++
++void paw_ready(void)
++{
++	WCHAR name[128] = WINPR_C_ARRAY_INIT;
++	HANDLE event;
++
++	if (!GetEnvironmentVariableW(L"PAWRDP_READY", name, ARRAYSIZE(name)))
++		return;
++	event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
++	if (event)
++	{
++		SetEvent(event);
++		CloseHandle(event);
++	}
++}
++
++static int say(UINT flags, const WCHAR* format, const WCHAR* name)
++{
++	WCHAR line[2048] = WINPR_C_ARRAY_INIT;
++
++	_snwprintf(line, ARRAYSIZE(line) - 1, format, name);
++	paw_ready();
++	return MessageBoxW(nullptr, line, g_Title, flags | MB_SETFOREGROUND);
++}
++
++static void host_of(freerdp* instance, BOOL gateway, WCHAR* host, size_t count)
++{
++	const char* name = freerdp_settings_get_string(
++	    instance->context->settings, gateway ? FreeRDP_GatewayHostname : FreeRDP_ServerHostname);
++
++	host[0] = 0;
++	if (name)
++		(void)ConvertUtf8ToWChar(name, host, count);
++}
++
++/* "me@office.com" stays whole, "OFFICE\me" becomes two */
++static BOOL split_name(const WCHAR* full, char** username, char** domain)
++{
++	const WCHAR* slash = wcschr(full, L'\\');
++	char* user = ConvertWCharToUtf8Alloc(slash ? slash + 1 : full, nullptr);
++	char* dom = slash ? ConvertWCharNToUtf8Alloc(full, (size_t)(slash - full), nullptr) : _strdup("");
++
++	if (!user || !dom)
++	{
++		free(user);
++		free(dom);
++		return FALSE;
++	}
++	free(*username);
++	free(*domain);
++	*username = user;
++	*domain = dom;
++	return TRUE;
++}
++
++BOOL paw_authenticate(freerdp* instance, char** username, char** password, char** domain,
++                      rdp_auth_reason reason)
++{
++	WCHAR host[256] = WINPR_C_ARRAY_INIT;
++	WCHAR target[300] = WINPR_C_ARRAY_INIT;
++	WCHAR message[400] = WINPR_C_ARRAY_INIT;
++	WCHAR user[CREDUI_MAX_USERNAME_LENGTH + 1] = WINPR_C_ARRAY_INIT;
++	WCHAR pass[CREDUI_MAX_PASSWORD_LENGTH + 1] = WINPR_C_ARRAY_INIT;
++	CREDUI_INFOW info = { sizeof(info), nullptr, message, g_Title, nullptr };
++	DWORD flags = CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_EXCLUDE_CERTIFICATES |
++	              CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX;
++	const BOOL gateway = (reason == GW_AUTH_HTTP) || (reason == GW_AUTH_RDG) || (reason == GW_AUTH_RPC);
++	BOOL save = FALSE;
++	PCREDENTIALW stored = nullptr;
++	BOOL ok = FALSE;
++	DWORD status;
++
++	switch (reason)
++	{
++		case AUTH_TLS:
++		case AUTH_RDP:
++			/* The other computer shows its own window for this if there's nothing yet */
++			if (*username && *password)
++				return TRUE;
++			break;
++		case AUTH_NLA:
++		case GW_AUTH_HTTP:
++		case GW_AUTH_RDG:
++		case GW_AUTH_RPC:
++			break;
++		default:
++			return FALSE; /* smart cards: not yet */
++	}
++	if (*username && **username && *password && **password)
++		return TRUE;
++
++	host_of(instance, gateway, host, ARRAYSIZE(host));
++	/* The name Windows uses too, so "cmdkey" and administrators find it */
++	_snwprintf(target, ARRAYSIZE(target) - 1, L"TERMSRV/%s", host);
++
++	if (*username && **username)
++	{
++		size_t used = 0;
++		if (*domain && **domain)
++		{
++			(void)ConvertUtf8ToWChar(*domain, user, ARRAYSIZE(user) / 2);
++			wcscat(user, L"\\");
++			used = wcslen(user);
++		}
++		(void)ConvertUtf8ToWChar(*username, user + used, ARRAYSIZE(user) - used);
++	}
++
++	if (g_Tries++ == 0 && !GetEnvironmentVariableW(L"PAWRDP_PROMPT", nullptr, 0) &&
++	    CredReadW(target, CRED_TYPE_GENERIC, 0, &stored))
++	{
++		/* Saved for somebody else than the settings name: ask */
++		if (stored->UserName && (!*user || !_wcsicmp(user, stored->UserName)) && stored->CredentialBlobSize &&
++		    stored->CredentialBlobSize / sizeof(WCHAR) < ARRAYSIZE(pass))
++		{
++			memcpy(pass, stored->CredentialBlob, stored->CredentialBlobSize);
++			wcsncpy(user, stored->UserName, ARRAYSIZE(user) - 1);
++			g_FromStore = TRUE;
++		}
++		CredFree(stored);
++	}
++
++	if (!*pass)
++	{
++		_snwprintf(message, ARRAYSIZE(message) - 1,
++		           gateway ? L"Type your name and password for the gateway %s."
++		                   : L"Type your name and password for %s.",
++		           host);
++		paw_ready();
++		status = CredUIPromptForCredentialsW(&info, target, nullptr, 0, user, ARRAYSIZE(user), pass,
++		                                     ARRAYSIZE(pass), &save, flags | CREDUI_FLAGS_ALWAYS_SHOW_UI);
++		if (status != NO_ERROR)
++		{
++			SecureZeroMemory(pass, sizeof(pass));
++			return FALSE;
++		}
++	}
++
++	free(*password);
++	*password = ConvertWCharToUtf8Alloc(pass, nullptr);
++	ok = *password && split_name(user, username, domain);
++	SecureZeroMemory(pass, sizeof(pass));
++	return ok;
++}
++
++DWORD paw_ask_certificate(freerdp* instance, const char* host, UINT16 port, const char* name,
++                          const char* fingerprint, BOOL changed, BOOL wrongName)
++{
++	WCHAR text[1600] = WINPR_C_ARRAY_INIT;
++	WCHAR whost[256] = WINPR_C_ARRAY_INIT;
++	WCHAR wname[256] = WINPR_C_ARRAY_INIT;
++	const UINT32 level =
++	    freerdp_settings_get_uint32(instance->context->settings, FreeRDP_AuthenticationLevel);
++	int answer;
++
++	WINPR_UNUSED(port);
++	WLog_INFO(TAG, "certificate of %s: %s", host, fingerprint);
++
++	(void)ConvertUtf8ToWChar(host, whost, ARRAYSIZE(whost));
++	(void)ConvertUtf8ToWChar(name ? name : "", wname, ARRAYSIZE(wname));
++
++	if (level == 1)
++	{
++		say(MB_ICONERROR,
++		    L"PawOS can't check if this is really %s, and your settings say not to connect then.\n\n"
++		    L"You can change that under Options, Advanced.",
++		    whost);
++		return 0;
++	}
++
++	if (changed)
++	{
++		answer = say(MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
++		             L"Careful: %s shows another ID than last time.\n\n"
++		             L"That's normal if Windows was installed again there, or if it's a new computer. "
++		             L"If not, somebody may be trying to get your password.\n\n"
++		             L"Connect anyway, and remember the new ID?",
++		             whost);
++		return answer == IDYES ? 1 : 0;
++	}
++
++	if (level == 0)
++		return 2;
++
++	_snwprintf(text, ARRAYSIZE(text) - 1,
++	           L"PawOS can't check if this is really %%s.\n\n%s%s%s"
++	           L"That's normal for a computer at home or in a small office. If you're connecting over "
++	           L"the internet and nobody told you about this, ask first.\n\n"
++	           L"Connect, and don't ask again for this computer?\n\n"
++	           L"Yes: connect and remember it\nNo: connect only this time\nCancel: don't connect",
++	           (wrongName && *wname) ? L"It calls itself " : L"",
++	           (wrongName && *wname && !wcschr(wname, L'%')) ? wname : L"",
++	           (wrongName && *wname) ? L".\n\n" : L"");
++	answer = say(MB_ICONQUESTION | MB_YESNOCANCEL, text, whost);
++	return answer == IDYES ? 1 : answer == IDNO ? 2 : 0;
++}
++
++static void forget_password(freerdp* instance)
++{
++	WCHAR host[256] = WINPR_C_ARRAY_INIT;
++	WCHAR target[300] = WINPR_C_ARRAY_INIT;
++
++	host_of(instance, FALSE, host, ARRAYSIZE(host));
++	_snwprintf(target, ARRAYSIZE(target) - 1, L"TERMSRV/%s", host);
++	(void)CredDeleteW(target, CRED_TYPE_GENERIC, 0);
++}
++
++BOOL paw_finished(freerdp* instance, BOOL connected)
++{
++	const UINT32 error = freerdp_get_last_error(instance->context);
++	const WCHAR* text = nullptr;
++	WCHAR host[256] = WINPR_C_ARRAY_INIT;
++	WCHAR number[64] = WINPR_C_ARRAY_INIT;
++	WCHAR line[600] = WINPR_C_ARRAY_INIT;
++
++	host_of(instance, FALSE, host, ARRAYSIZE(host));
++	WLog_INFO(TAG, "over: connected=%d error=0x%08" PRIx32, connected, error);
++
++	switch (error)
++	{
++		case FREERDP_ERROR_SUCCESS:
++			if (connected)
++				return TRUE;
++			break;
++
++		/* The person ended it, here or there */
++		case FREERDP_ERROR_CONNECT_CANCELLED:
++			return connected;
++		case FREERDP_ERROR_RPC_INITIATED_DISCONNECT:
++		case FREERDP_ERROR_RPC_INITIATED_LOGOFF:
++		case FREERDP_ERROR_RPC_INITIATED_DISCONNECT_BY_USER:
++		case FREERDP_ERROR_LOGOFF_BY_USER:
++			if (connected)
++				return TRUE;
++			break;
++
++		case FREERDP_ERROR_DISCONNECTED_BY_OTHER_CONNECTION:
++			text = L"Somebody else connected to %s, so your connection ended.";
++			break;
++		case FREERDP_ERROR_IDLE_TIMEOUT:
++			text = L"%s ended the connection because nothing happened for a while.";
++			break;
++
++		case FREERDP_ERROR_DNS_ERROR:
++		case FREERDP_ERROR_DNS_NAME_NOT_FOUND:
++			text = L"PawOS can't find a computer called %s.\n\n"
++			       L"Look for typing mistakes. If you're not in the same house or office, you may have to "
++			       L"connect the VPN first. The computer's address, like 192.168.1.20, sometimes works "
++			       L"when the name doesn't.";
++			break;
++		case FREERDP_ERROR_CONNECT_FAILED:
++			text = L"%s doesn't answer.\n\n"
++			       L"Is it switched on and awake? Is Remote Desktop allowed there? In Windows that's Settings, "
++			       L"System, Remote Desktop, and only the Pro versions of Windows have it.\n\n"
++			       L"If you're not in the same house or office, you may have to connect the VPN first.";
++			break;
++
++		case FREERDP_ERROR_AUTHENTICATION_FAILED:
++		case FREERDP_ERROR_CONNECT_LOGON_FAILURE:
++		case FREERDP_ERROR_CONNECT_WRONG_PASSWORD:
++			text = L"%s doesn't accept that name and password.\n\n"
++			       L"Use the password, not a PIN: PINs only work in front of that computer. For a Microsoft "
++			       L"account, the name is its e-mail address.";
++			if (g_FromStore)
++				forget_password(instance);
++			break;
++		case FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED:
++		case FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE:
++		case FREERDP_ERROR_CONNECT_PASSWORD_CERTAINLY_EXPIRED:
++			text = L"Your password for %s is too old and has to be changed first, "
++			       L"in front of a computer there.";
++			break;
++		case FREERDP_ERROR_CONNECT_ACCOUNT_LOCKED_OUT:
++			text = L"%s locked this name after too many wrong passwords. Try again in half an hour.";
++			break;
++		case FREERDP_ERROR_CONNECT_ACCOUNT_DISABLED:
++		case FREERDP_ERROR_CONNECT_ACCOUNT_EXPIRED:
++			text = L"This name is switched off on %s.";
++			break;
++		case FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION:
++			text = L"%s doesn't let this name in from outside. That happens with names that have no password.";
++			break;
++		case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
++		case FREERDP_ERROR_CONNECT_LOGON_TYPE_NOT_GRANTED:
++		case FREERDP_ERROR_SERVER_INSUFFICIENT_PRIVILEGES:
++		case FREERDP_ERROR_SERVER_DENIED_CONNECTION:
++			text = L"The name and password are right, but this name may not use Remote Desktop on %s. "
++			       L"Whoever looks after that computer can allow it.";
++			break;
++		case FREERDP_ERROR_CONNECT_TARGET_BOOTING:
++			text = L"%s is still starting. Try again in a minute.";
++			break;
++		default:
++			break;
++	}
++
++	if (!text)
++		text = connected ? L"The connection to %s was lost.\n\n(Number for searching: "
++		                 : L"The connection to %s didn't work.\n\n(Number for searching: ";
++	wcsncpy(line, text, ARRAYSIZE(line) - 64);
++	if (line[wcslen(line) - 1] == L' ')
++	{
++		_snwprintf(number, ARRAYSIZE(number) - 1, L"0x%08X)", error);
++		wcscat(line, number);
++	}
++	say(MB_ICONWARNING, line, host);
++	/* mstsc.exe shows its window again for a connection that never was */
++	return connected;
++}
+--- a/client/Windows/wf_paw.h
++++ a/client/Windows/wf_paw.h
+@@ -0,0 +1,17 @@
++/* PawOS: the engine behind Remote Desktop Connection (mstsc.exe). GPL-2.0-or-later, Rune Paw 2026 */
++#pragma once
++
++#include "wf_client.h"
++
++/* mstsc.exe shows "Connecting..." until we have something to show ourselves */
++void paw_ready(void);
++
++BOOL paw_authenticate(freerdp* instance, char** username, char** password, char** domain,
++                      rdp_auth_reason reason);
++
++/* 1: accept and remember, 2: only this time, 0: no */
++DWORD paw_ask_certificate(freerdp* instance, const char* host, UINT16 port, const char* name,
++                          const char* fingerprint, BOOL changed, BOOL wrongName);
++
++/* Says in plain words why it's over, if there's anything to say. TRUE: nothing went wrong */
++BOOL paw_finished(freerdp* instance, BOOL connected);
+--- a/libfreerdp/crypto/tls.c
++++ a/libfreerdp/crypto/tls.c
+@@ -2144,10 +2144,11 @@
+ 				case 1:
+ 
+ 					/* user accepted certificate, add entry in known_hosts file */
+-					verification_status = freerdp_certificate_store_save_data(
+-					                          tls->certificate_store, certificate_data)
+-					                          ? 1
+-					                          : -1;
++					/* PawOS: running from a disc there's nowhere to write it. The person said yes, and
++					 * will be asked again next time */
++					if (!freerdp_certificate_store_save_data(tls->certificate_store, certificate_data))
++						WLog_WARN(TAG, "The certificate can't be remembered");
++					verification_status = 1;
+ 					break;
+ 
+ 				case 2:
+--- a/winpr/libwinpr/sspi/TSSSP/tsssp.c
++++ a/winpr/libwinpr/sspi/TSSSP/tsssp.c
+@@ -36,7 +36,7 @@
+ 
+ #define TAG WINPR_TAG("sspi.TSSSP")
+ 
+-#if defined(_WIN32) && !defined(_UWP) && defined(WITH_NATIVE_SSPI)
++#if defined(_WIN32) && !defined(_UWP)
+ #define TSSSP_FORWARD_NATIVE 1
+ #endif
+ 

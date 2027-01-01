@@ -39,13 +39,16 @@ WINE_DEFAULT_DEBUG_CHANNEL(ippmon);
 #define MONITOR_NAME    L"PawOS Network Printers"
 
 /* Where a printer is */
+/* A USB printer that none of our drivers knows. Only the driver of its maker can print on it */
+#define NO_DRIVER   L"none"
+
 typedef struct _ENDPOINT
 {
     WCHAR wszHost[128];         /* Address as text, or a name */
     WCHAR wszPath[128];         /* Always begins with a slash */
     WORD wPort;
     BOOL bTls;
-    WCHAR wszDriver[32];        /* Older printers: the family of drivers that is for it. The host is "usb" */
+    WCHAR wszDriver[32];        /* Older printers: the family of drivers that is for it, or NO_DRIVER. The host is "usb" */
     WCHAR wszId[512];           /* and the name the printer has for itself */
 } ENDPOINT, *PENDPOINT;
 

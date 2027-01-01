@@ -570,6 +570,13 @@ static HWND SHELL_GetUsableDialogOwner(HWND hWnd)
 {
     // Explicitly block the shell desktop listview from becoming the owner (IContextMenu calling ShellExecute)
     HWND hProgman = GetShellWindow();
+    // With a moving wallpaper the listview lives in a WorkerW window (shelldesktop/CLiveDesktop.cpp)
+    HWND hRoot = hWnd ? GetAncestor(hWnd, GA_ROOT) : NULL;
+    if (hRoot && FindWindowExW(hRoot, NULL, L"SHELLDLL_DefView", NULL) &&
+        GetWindowThreadProcessId(hRoot, NULL) == GetWindowThreadProcessId(hProgman, NULL))
+    {
+        return NULL;
+    }
     if (hWnd && IsWindowVisible(hWnd) && hWnd != GetDesktopWindow() &&
         hWnd != hProgman && !IsChild(hProgman, hWnd))
     {
@@ -3037,7 +3044,9 @@ HRESULT WINAPI ShellExecCmdLine(
         }
         else
         {
-            if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES)
+            /* A name from "App Paths" ("firefox http://...") is not a file here: ShellExecuteEx finds it */
+            if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES &&
+                !(PathIsFileSpecW(szFile) && SHELL_TryAppPathW(szFile, szFile2, NULL)))
             {
                 SHFree(lpCommand);
 

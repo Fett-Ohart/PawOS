@@ -36,8 +36,8 @@ static BOOLEAN InbvMonitoring = FALSE;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
-static VOID
-VideoPortWin32kCallout(
+VOID
+IntVideoPortWin32kCallout(
     _In_ PVIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams)
 {
     if (!Win32kCallout)
@@ -263,7 +263,7 @@ InbvMonitorThread(
         CallbackParams.CalloutType = VideoFindAdapterCallout;
         // CallbackParams.PhysDisp = NULL;
         CallbackParams.Param = (ULONG_PTR)TRUE; // TRUE: Re-enable display; FALSE: Disable display.
-        VideoPortWin32kCallout(&CallbackParams);
+        IntVideoPortWin32kCallout(&CallbackParams);
     }
 
     // FIXME: See IntVideoPortInbvCleanup().
@@ -404,10 +404,11 @@ IntVideoPortDispatchOpen(
     if (DriverExtension->InitializationData.HwInitialize(&DeviceExtension->MiniPortDeviceExtension))
     {
         Status = STATUS_SUCCESS;
-        InterlockedIncrement((PLONG)&DeviceExtension->DeviceOpened);
 
         /* Query children, now that device is opened */
-        VideoPortEnumerateChildren(DeviceExtension->MiniPortDeviceExtension, NULL);
+        InterlockedIncrement((PLONG)&DeviceExtension->DeviceOpened);
+        if (DeviceExtension->PhysicalDeviceObject)
+            IoInvalidateDeviceRelations(DeviceExtension->PhysicalDeviceObject, BusRelations);
     }
     else
     {

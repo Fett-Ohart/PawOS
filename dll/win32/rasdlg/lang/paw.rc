@@ -1,0 +1,242 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_DIALING DIALOGEX 0, 0, 230, 84
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Network Connections"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON IDI_CONNECTION, IDC_STATIC, 10, 10, 20, 20
+    LTEXT "", IDC_TITLE, 40, 10, 180, 10, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT "", IDC_TEXT, 40, 24, 180, 34, SS_NOPREFIX
+    CONTROL "", IDC_PROGRESS, "msctls_progress32", PBS_MARQUEE, 10, 69, 96, 5
+    PUSHBUTTON "Try again", IDOK, 114, 64, 52, 14, NOT WS_VISIBLE
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 170, 64, 50, 14
+END
+
+IDD_LOGIN DIALOGEX 0, 0, 230, 126
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON IDI_CONNECTION, IDC_STATIC, 10, 10, 20, 20
+    LTEXT "", IDC_TITLE, 40, 14, 180, 10, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT "&User name:", IDC_STATIC, 10, 38, 50, 8
+    EDITTEXT IDC_USER, 64, 36, 156, 13, ES_AUTOHSCROLL
+    LTEXT "&Password:", IDC_STATIC, 10, 55, 50, 8
+    EDITTEXT IDC_PASSWORD, 64, 53, 156, 13, ES_AUTOHSCROLL | ES_PASSWORD
+    LTEXT "&Domain:", IDC_STATIC, 10, 72, 50, 8
+    EDITTEXT IDC_DOMAIN, 64, 70, 156, 13, ES_AUTOHSCROLL
+    AUTOCHECKBOX "&Save this user name and password", IDC_KEEP, 64, 88, 156, 10
+    DEFPUSHBUTTON "&Connect", IDOK, 58, 106, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 114, 106, 50, 14
+    PUSHBUTTON "P&roperties", IDC_PROPERTIES, 168, 106, 52, 14
+END
+
+IDD_FILEENTRY DIALOGEX 0, 0, 252, 206
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "General"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "", IDC_TEXT, 8, 10, 236, 46, SS_NOPREFIX
+    GROUPBOX "Connection file, without its secret keys", IDC_STATIC, 6, 62, 240, 118
+    EDITTEXT IDC_CONTENT, 14, 76, 224, 98, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL
+    PUSHBUTTON "Use &another file...", IDC_BROWSE, 164, 186, 82, 14
+END
+
+IDD_SERVERENTRY DIALOGEX 0, 0, 252, 206
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "General"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "&Host name or IP address of the server (such as vpn.example.com or 157.54.0.1):", IDC_STATIC, 8, 10, 236, 16
+    EDITTEXT IDC_SERVER, 8, 30, 236, 13, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Send &everything through this connection, also what goes to the internet", IDC_EVERYTHING, 8, 54, 236, 10
+    LTEXT "&Type of VPN:", IDC_STATIC, 8, 80, 50, 8
+    COMBOBOX IDC_KIND, 60, 78, 184, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+END
+
+IDD_STATUSPAGE DIALOGEX 0, 0, 252, 206
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "General"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Connection", IDC_STATIC, 6, 6, 240, 82
+    LTEXT "Status:", IDC_STATIC, 14, 22, 100, 8
+    LTEXT "", IDC_STATE, 120, 22, 120, 8
+    LTEXT "Duration:", IDC_STATIC, 14, 35, 100, 8
+    LTEXT "", IDC_DURATION, 120, 35, 120, 8
+    LTEXT "Server:", IDC_STATIC, 14, 48, 100, 8
+    LTEXT "", IDC_SERVER, 120, 48, 120, 8, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT "This PC's address there:", IDC_STATIC, 14, 61, 100, 8
+    LTEXT "", IDC_ADDRESS, 120, 61, 120, 8
+    LTEXT "The server was last heard:", IDC_STATIC, 14, 74, 100, 8
+    LTEXT "", IDC_HEARD, 120, 74, 120, 8
+    GROUPBOX "Activity", IDC_STATIC, 6, 98, 240, 44
+    LTEXT "Sent:", IDC_STATIC, 14, 114, 100, 8
+    LTEXT "", IDC_SENT, 120, 114, 120, 8
+    LTEXT "Received:", IDC_STATIC, 14, 127, 100, 8
+    LTEXT "", IDC_RECEIVED, 120, 127, 120, 8
+    PUSHBUTTON "&Properties", IDC_PROPERTIES, 8, 184, 60, 14
+    PUSHBUTTON "&Disconnect", IDC_HANGUP, 72, 184, 60, 14
+END
+
+IDD_PHONEBOOK DIALOGEX 0, 0, 250, 150
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Network Connections"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "&Choose a connection:", IDC_STATIC, 8, 8, 160, 8
+    LISTBOX IDC_LIST, 8, 20, 166, 122, LBS_NOTIFY | LBS_SORT | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "C&onnect", IDOK, 182, 20, 60, 14
+    PUSHBUTTON "&New...", IDC_NEW, 182, 42, 60, 14
+    PUSHBUTTON "&Properties", IDC_PROPERTIES, 182, 60, 60, 14
+    PUSHBUTTON "&Delete", IDC_DELETE, 182, 78, 60, 14
+    PUSHBUTTON "Close", IDCANCEL, 182, 128, 60, 14
+END
+
+IDD_WELCOME DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON IDI_CONNECTION, IDC_STATIC, 8, 8, 20, 20
+    LTEXT "Welcome to the New Connection Wizard", IDC_TITLE, 38, 13, 230, 10
+    LTEXT "This wizard helps you:", IDC_STATIC, 38, 36, 230, 8
+    LTEXT "•  Connect to the internet.", IDC_STATIC, 46, 50, 222, 8
+    LTEXT "•  Connect to a private network, such as the one at your workplace or at home, or to a VPN provider.", IDC_STATIC, 46, 62, 222, 18
+    LTEXT "To continue, click Next.", IDC_STATIC, 38, 94, 230, 8
+END
+
+IDD_WHAT DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "What do you want to do?", IDC_TITLE, 8, 8, 260, 10
+    AUTORADIOBUTTON "Connect to the &Internet", IDC_CHOICE1, 14, 30, 254, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Connect to the &network at my workplace, or to a VPN", IDC_CHOICE2, 14, 60, 254, 10
+    LTEXT "So you can browse the web and read e-mail.", IDC_STATIC, 26, 42, 242, 8
+    LTEXT "So you can work from somewhere else, reach your PCs at home, or go online through a VPN provider.", IDC_STATIC, 26, 72, 242, 18
+END
+
+IDD_INTERNET DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "PawOS goes online by itself", IDC_TITLE, 8, 8, 260, 10
+    LTEXT "With a cable, just plug it in: there's nothing to set up.", IDC_STATIC, 14, 30, 254, 8
+    LTEXT "With Wi-Fi, choose your network and type its password.", IDC_STATIC, 14, 44, 254, 8
+    AUTOCHECKBOX "&Show me the Wi-Fi networks now", IDC_CONNECTNOW, 14, 62, 254, 10
+    LTEXT "To close this wizard, click Finish.", IDC_STATIC, 14, 94, 254, 8
+END
+
+IDD_FILE DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Choose your connection file", IDC_TITLE, 8, 8, 260, 10
+    LTEXT "Your workplace, your router at home or your VPN provider gives you a WireGuard file. Its name ends with .conf.", IDC_STATIC, 14, 26, 254, 18
+    LTEXT "&File:", IDC_STATIC, 14, 53, 24, 8
+    EDITTEXT IDC_FILE, 40, 51, 168, 13, ES_AUTOHSCROLL | ES_READONLY
+    PUSHBUTTON "&Browse...", IDC_BROWSE, 214, 50, 54, 14
+    LTEXT "", IDC_TEXT, 14, 74, 254, 40, SS_NOPREFIX
+    LTEXT "The file is like a key to that network. Keep it to yourself, and don't put one file on two PCs.", IDC_STATIC, 14, 122, 254, 18
+END
+
+IDD_HOW DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "What did you get for this connection?", IDC_TITLE, 8, 8, 260, 10
+    AUTORADIOBUTTON "A &file (WireGuard)", IDC_CHOICE1, 14, 30, 254, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "The name of a &server, a user name and a password (IKEv2 or SSTP)", IDC_CHOICE2, 14, 60, 254, 10
+    LTEXT "Most VPN providers have one, and routers at home can make one.", IDC_STATIC, 26, 42, 242, 8
+    LTEXT "Many companies do it this way. PawOS finds out which of the two it is.", IDC_STATIC, 26, 72, 242, 8
+    LTEXT "Not sure? Ask the person who looks after that network which of the two it is.", IDC_STATIC, 14, 100, 254, 18
+END
+
+IDD_SERVER DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "What is the name of the server?", IDC_TITLE, 8, 8, 260, 10
+    LTEXT "Type its host name (such as vpn.example.com). An address such as 157.54.0.1 rarely works, because the server proves with its name that it's the right one.", IDC_STATIC, 14, 26, 254, 26
+    LTEXT "&Host name:", IDC_STATIC, 14, 62, 44, 8
+    EDITTEXT IDC_SERVER, 60, 60, 190, 13, ES_AUTOHSCROLL
+    LTEXT "You type your user name and password when you connect.", IDC_STATIC, 14, 86, 254, 8
+END
+
+IDD_NAME DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "What should this connection be called?", IDC_TITLE, 8, 8, 260, 10
+    LTEXT "For example the name of your company, or \042Home\042.", IDC_STATIC, 14, 30, 254, 8
+    LTEXT "&Name:", IDC_STATIC, 14, 50, 34, 8
+    EDITTEXT IDC_NAME, 50, 48, 200, 13, ES_AUTOHSCROLL
+END
+
+IDD_WHO DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Who may use this connection?", IDC_TITLE, 8, 8, 260, 10
+    AUTORADIOBUTTON "&Anyone who uses this PC", IDC_CHOICE1, 14, 30, 254, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&My use only", IDC_CHOICE2, 14, 46, 254, 10
+    LTEXT "Then it only shows up while you are signed in.", IDC_STATIC, 26, 58, 242, 8
+END
+
+IDD_DONE DIALOGEX 0, 0, 276, 150
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "New Connection Wizard"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON IDI_CONNECTION, IDC_STATIC, 8, 8, 20, 20
+    LTEXT "Completing the New Connection Wizard", IDC_TITLE, 38, 13, 230, 10
+    LTEXT "", IDC_TEXT, 38, 36, 230, 28, SS_NOPREFIX
+    AUTOCHECKBOX "Add a &shortcut to this connection to my desktop", IDC_SHORTCUT, 38, 70, 230, 10
+    AUTOCHECKBOX "&Connect now", IDC_CONNECTNOW, 38, 84, 230, 10
+    LTEXT "To create the connection and close this wizard, click Finish.", IDC_STATIC, 38, 106, 230, 8
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Network Connections"
+    IDS_CONNECTTITLE "Connect %1"
+    IDS_CONNECTING "Connecting to %1..."
+    IDS_SIGNINGIN "Signing in..."
+    IDS_FAILED "%1 isn't connected."
+    IDS_AGAIN "&Try again"
+    IDS_CLOSE "Close"
+    IDS_NOKIND "PawOS can't connect to this kind of server yet. It knows WireGuard, IKEv2 and SSTP."
+    IDS_PROPTITLE "%1 Properties"
+    IDS_FILTER "WireGuard files (*.conf)|*.conf|All files (*.*)|*.*|"
+    IDS_CHOOSEFILE "Choose a connection file"
+    IDS_BADLINE "PawOS doesn't understand line %1 of this file. Is it a WireGuard file, and is it complete?"
+    IDS_BADFILE "Something is missing in this file. A WireGuard file has a private key, the address of this PC and the key of the server."
+    IDS_CANTREAD "This file can't be opened.\n%1"
+    IDS_ALLTHROUGH "Server: %1. Everything that this PC sends goes through this connection, also to the internet."
+    IDS_SOMETHROUGH "Server: %1. Only what belongs to the other network goes through this connection: %2. The internet stays as it is."
+    IDS_NOV6 " IPv6 addresses in the file are left out, PawOS doesn't have IPv6 yet."
+    IDS_CONNECTED "Connected"
+    IDS_NOTCONNECTED "Not connected"
+    IDS_STATUSTITLE "%1 Status"
+    IDS_AGO "%1 seconds ago"
+    IDS_NEVER "Not yet"
+    IDS_REMOVE "Do you want to delete the connection \042%1\042?"
+    IDS_REMOVELIVE "\042%1\042 is connected. Do you want to disconnect and delete it?"
+    IDS_LISTCONNECTED "%1 (connected)"
+    IDS_WIZARD "New Connection Wizard"
+    IDS_NAMETAKEN "There's already a connection called \042%1\042. Please choose another name."
+    IDS_BADNAME "Please type a name. These can't be in it: \\ / : * ? < > | \042, and it can't begin with a dot."
+    IDS_DEFAULTNAME "VPN connection"
+    IDS_NOTSAVED "The connection couldn't be saved.\n%1"
+    IDS_RECONNECT "The new file is used the next time you connect."
+    IDS_AUTOMATIC "Automatic"
+    IDS_NOSERVER "Please type the server's name or address."
+END

@@ -123,6 +123,17 @@ extern RTL_RESOURCE SampResource;
 extern NT_PRODUCT_TYPE SampProductType;
 
 
+/* access.c */
+
+NTSTATUS
+SampCheckClientAccess(IN PSAM_DB_OBJECT ParentObject,
+                      IN SAM_DB_OBJECT_TYPE ObjectType,
+                      IN OUT PACCESS_MASK DesiredAccess);
+
+VOID
+SampProtectRegistry(VOID);
+
+
 /* alias.c */
 
 NTSTATUS

@@ -33,6 +33,7 @@
 @ stdcall CreateProxyArpEntry(long long long)
 @ stdcall DeleteIPAddress(long)
 @ stdcall DeleteIpForwardEntry(ptr)
+@ stdcall -version=0x600+ CreateUnicastIpAddressEntry(ptr)
 @ stdcall -version=0x600+ DeleteIpForwardEntry2(ptr)
 @ stdcall DeleteIpNetEntry(ptr)
 @ stdcall DeleteProxyArpEntry(long long long)
@@ -40,6 +41,7 @@
 @ stdcall EnableRouter(ptr ptr)
 @ stdcall FlushIpNetTable(long)
 @ stub FlushIpNetTableFromStack
+@ stdcall -version=0x600+ DeleteUnicastIpAddressEntry(ptr)
 @ stdcall -version=0x600+ FreeMibTable(ptr)
 @ stdcall GetAdapterIndex(wstr ptr)
 @ stdcall GetAdapterOrderMap()
@@ -108,8 +110,8 @@
 @ stub  GetUdpStatsFromStackEx
 @ stdcall GetUdpTable(ptr ptr long)
 @ stub GetUdpTableFromStack
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressEntry(ptr)
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressTable(long ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressTable(long ptr)
 @ stdcall GetUniDirectionalAdapterInfo(ptr ptr)
 @ stdcall Icmp6CreateFile()
 @ stdcall Icmp6ParseReplies(ptr long)
@@ -121,7 +123,9 @@
 @ stdcall IcmpSendEcho(ptr long ptr long ptr ptr long long)
 @ stdcall -stub -version=0x600+ if_indextoname(long ptr)
 @ stdcall -stub -version=0x600+ if_nametoindex(str)
+@ stdcall -version=0x600+ InitializeIpForwardEntry(ptr)
 @ stdcall -version=0x600+ InitializeIpInterfaceEntry(ptr)
+@ stdcall -version=0x600+ InitializeUnicastIpAddressEntry(ptr)
 @ stub InternalCreateIpForwardEntry
 @ stub InternalCreateIpNetEntry
 @ stub InternalDeleteIpForwardEntry
@@ -177,6 +181,7 @@
 @ stub SetIfEntryToStack
 @ stdcall SetIpForwardEntry(ptr)
 @ stdcall -version=0x600+ SetIpInterfaceEntry(ptr)
+@ stdcall -version=0x600+ SetUnicastIpAddressEntry(ptr)
 @ stdcall SetIpForwardEntryToStack(ptr)
 @ stub SetIpMultihopRouteEntryToStack
 @ stdcall SetIpNetEntry(ptr)

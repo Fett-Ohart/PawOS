@@ -38,9 +38,23 @@ first one's (`Device0_1` beside `Device0`). `HwGetVideoChildDescriptor` is asked
 `VIDEO_ENUM_INVALID_DEVICE` while no monitor is plugged in. The list of sizes is asked again too, because another monitor may
 be there. Our grafted Linux drivers do all that in `drivers/graft/video/video_glue.c`.
 
+**When a cable comes or goes,** the driver calls `VideoPortEnumerateChildren` once, at PASSIVE_LEVEL, for any screen of its card.
+From there:
+
+1. `videoprt` tells win32k (`VideoEnumChildPdoNotifyCallout`). That may come while somebody waits for the driver, so win32k only
+   sets an event and returns (`UserMonitorsChanged`).
+2. The raw input thread sends Winlogon `LN_MONITORS_CHANGED`.
+3. Winlogon (`monitors.c`) waits until nothing has changed for 0.7 seconds, then calls `ChangeDisplaySettingsEx` with
+   `CDS_MONITORS_CHANGED` in the name of the user, whose wallpaper it is.
+4. win32k asks every display for its monitor again, and arranges the screens only if that changes something:
+   a display without a monitor leaves the desktop, and comes back to its old place with its monitor. If no display in use has
+   a monitor left, the first one that has takes over. If there is no monitor at all, everything stays as it is.
+
+While the PC is locked the lock screen moves too, and the user's programs, on the desktop behind it, also get `WM_DISPLAYCHANGE`.
+
 ## Not there yet
 
 - Vulkan, OpenGL and DirectX programs over two screens weren't tried.
 - Every screen uses the same size of letters.
-- Nothing happens by itself when a screen is plugged in while PawOS runs. Win+P does it.
+- A graphics driver that doesn't call `VideoPortEnumerateChildren` still needs Win+P after plugging in.
 - All of this ran in QEMU with two of its cards, and with one pretend Intel laptop that has two sockets, not on a real PC yet.

@@ -22,6 +22,9 @@ IDI_NET_REC ICON "res/netrec.ico"
 IDI_NET_TRANS ICON "res/nettrans.ico"
 IDI_NET_TRANSREC ICON "res/nettrrec.ico"
 IDI_NET_SETUP ICON "res/netsetup.ico"
+IDI_NET_VPN ICON "res/netvpn.ico"
+IDI_NET_VPN_OFF ICON "res/netvpnoff.ico"
+IDI_NET_NEW ICON "res/netnew.ico"
 
 IDR_NETSHELL REGISTRY "res/netshell.rgs"
 
@@ -29,6 +32,8 @@ IDR_NETSHELL REGISTRY "res/netshell.rgs"
 
 /* UTF-8 */
 #pragma code_page(65001)
+
+#include "lang/paw.rc"
 
 #ifdef LANGUAGE_BG_BG
     #include "lang/bg-BG.rc"

@@ -244,6 +244,43 @@ NoteEvent(EVENT_KIND Kind, ULONG Bark, PCWSTR Name, PCWSTR Path)
     UnlockEvents(hMutex);
 }
 
+BOOL
+ForgetBarks(VOID)
+{
+    HANDLE hMutex = LockEvents();
+    PGUARD_EVENT All;
+    ULONG Count, i, Kept = 0;
+    LONG lError = ERROR_NOT_ENOUGH_MEMORY;
+    HKEY hKey;
+
+    All = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MAX_EVENTS * sizeof(*All));
+    if (All)
+    {
+        Count = LoadEvents(All, MAX_EVENTS);
+        for (i = 0; i < Count; i++)
+        {
+            if (All[i].Kind != EventBark)
+                All[Kept++] = All[i];
+        }
+        lError = ERROR_SUCCESS;
+        if (Kept != Count)
+        {
+            lError = RegOpenKeyExW(HKEY_CURRENT_USER, EVENT_KEY, 0, KEY_SET_VALUE, &hKey);
+            if (lError == ERROR_SUCCESS)
+            {
+                /* As long as before, so that zeros go over the old lines, then shorter */
+                ZeroMemory(All + Kept, (Count - Kept) * sizeof(*All));
+                RegSetValueExW(hKey, L"Lately", 0, REG_BINARY, (PBYTE)All, Count * sizeof(*All));
+                lError = RegSetValueExW(hKey, L"Lately", 0, REG_BINARY, (PBYTE)All, Kept * sizeof(*All));
+                RegCloseKey(hKey);
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, All);
+    }
+    UnlockEvents(hMutex);
+    return lError == ERROR_SUCCESS;
+}
+
 /* GOOD REASONS ***************************************************************/
 
 UINT
