@@ -1258,6 +1258,28 @@ SkipCheck:
         return STATUS_INVALID_IMAGE_FORMAT;
     }
 
+    /*
+     * A DLL for the other kind of processor (32-bit code in a 64-bit program, or the other
+     * way around) can't run here. Callers such as rundll32 go by the error and try the other
+     * kind of process. A .NET file holds no processor's code, so it stays welcome.
+     */
+    if (NtHeaders->FileHeader.Machine != IMAGE_FILE_MACHINE_NATIVE)
+    {
+        ULONG CorSize;
+
+        if (!RtlImageDirectoryEntryToData(ViewBase,
+                                          TRUE,
+                                          IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
+                                          &CorSize))
+        {
+            DPRINT1("LDR: %wZ is for another kind of processor (0x%x)\n",
+                    &FullDllName, NtHeaders->FileHeader.Machine);
+            NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+            NtClose(SectionHandle);
+            return STATUS_INVALID_IMAGE_FORMAT;
+        }
+    }
+
     // FIXME: .NET support is missing
 
     /* Allocate an entry */

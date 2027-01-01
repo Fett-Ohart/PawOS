@@ -10,6 +10,10 @@
 #include "sc.h"
 
 #include <conio.h>
+#include <io.h>
+#include <stdio.h>
+#include <wincon.h>
+#include <winuser.h>
 
 VOID MainUsage(VOID)
 {
@@ -36,9 +40,13 @@ VOID MainUsage(VOID)
     _T("\t  config         : Changes the configuration of a service (persistent).\n")
     _T("\t  description    : Changes the description of a service.\n")
     _T("\t  failure        : Changes the actions taken by a service upon failure.\n")
+    _T("\t  failureflag    : Runs the failure actions on a stop with an error, too.\n")
+    _T("\t  sidtype        : Changes the service SID type of a service.\n")
     _T("\t  qc             : Queries the configuration information for a service.\n")
     _T("\t  qdescription   : Queries the description for a service.\n")
     _T("\t  qfailure       : Queries the actions taken by a service upon failure.\n")
+    _T("\t  qfailureflag   : Queries the failure actions flag of a service.\n")
+    _T("\t  qsidtype       : Queries the service SID type of a service.\n")
     _T("\t  delete         : Deletes a service (from the registry).\n")
     _T("\t  create         : Creates a service (adds it to the registry).\n")
     _T("\t  control        : Sends a control to a service.\n")
@@ -53,6 +61,10 @@ VOID MainUsage(VOID)
 //    "\t                   be saved as the last-known-good boot configuration\n")
 //    "\t  Lock           : Locks the SCM Database\n")
 //    "\t  QueryLock      : Queries the LockStatus for the SCM Database\n")
+
+    /* Nobody can answer an installer's hidden window, and the installer would wait forever */
+    if (!_isatty(_fileno(stdin)) || !_isatty(_fileno(stdout)) || !IsWindowVisible(GetConsoleWindow()))
+        return;
 
     _tprintf(_T("\nWould you like to see help for the QUERY and QUERYEX commands? [ y | n ]: "));
     c = _getch(); // _gettch isn't defined in our tchar.h
@@ -288,4 +300,22 @@ VOID EnumDependUsage(VOID)
              _T("        Enumerates te Services that are dependent on this one.\n")
              _T("USAGE:\n")
              _T("        sc <server> EnumDepend <service display name> <bufsize>\n"));
+}
+
+VOID FailureFlagUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Runs the failure actions of a service also when it stops with an error.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> failureflag [service name] [0 | 1]\n")
+             _T("        sc <server> qfailureflag [service name]\n"));
+}
+
+VOID SidTypeUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Changes the service SID type of a service.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> sidtype [service name] [none | unrestricted | restricted]\n")
+             _T("        sc <server> qsidtype [service name]\n"));
 }

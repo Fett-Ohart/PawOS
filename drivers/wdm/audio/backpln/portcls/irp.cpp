@@ -93,6 +93,8 @@ PortClsPnp(
             if (!NT_SUCCESS(Status))
             {
                 DPRINT("StartDevice returned a failure code [0x%8x]\n", Status);
+                // a miniport that still needs the list has its own reference
+                resource_list->Release();
                 Irp->IoStatus.Status = Status;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
                 return Status;
@@ -128,6 +130,18 @@ PortClsPnp(
             PC_ASSERT(DeviceExt);
 
             PcDisableInterfaces(DeviceExt);
+
+            if (!DeviceExt->resources)
+            {
+                // the adapter driver never started this device, so nobody uses it:
+                // leave the stack, so that another driver can take the device
+                Irp->IoStatus.Status = STATUS_SUCCESS;
+                Status = PcForwardIrpSynchronous(DeviceObject, Irp);
+                PcRemoveAdapterDevice(DeviceObject);
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
+            }
 
             // FIXME more cleanup */
             if (DeviceExt->resources)

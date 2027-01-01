@@ -9,6 +9,17 @@
 
 #include "sc.h"
 
+/* Scripts look for the number of the error */
+static VOID
+ReportQueryError(LPCTSTR pszFunction)
+{
+    DWORD dwError = GetLastError();
+
+    _tprintf(_T("[SC] %s FAILED %lu:\n\n"), pszFunction, dwError);
+    SetLastError(dwError);
+    ReportLastError();
+}
+
 LPSERVICE_STATUS_PROCESS
 QueryService(LPCTSTR ServiceName)
 {
@@ -24,7 +35,7 @@ QueryService(LPCTSTR ServiceName)
                                SC_MANAGER_CONNECT);
     if (hSCManager == NULL)
     {
-        ReportLastError();
+        ReportQueryError(_T("OpenSCManager"));
         return NULL;
     }
 
@@ -62,7 +73,7 @@ QueryService(LPCTSTR ServiceName)
     return pServiceInfo;
 
 fail:
-    ReportLastError();
+    ReportQueryError(_T("EnumQueryServicesStatus:OpenService"));
     if (pServiceInfo) HeapFree(GetProcessHeap(), 0, pServiceInfo);
     if (hSc) CloseServiceHandle(hSc);
     if (hSCManager) CloseServiceHandle(hSCManager);
@@ -90,7 +101,7 @@ EnumServices(ENUM_SERVICE_STATUS_PROCESS **pServiceStatus,
                                SC_MANAGER_ENUMERATE_SERVICE);
     if (hSCManager == NULL)
     {
-        ReportLastError();
+        ReportQueryError(_T("EnumServicesStatus"));
         return 0;
     }
 
@@ -108,7 +119,7 @@ EnumServices(ENUM_SERVICE_STATUS_PROCESS **pServiceStatus,
                                    pszGroupName);
         if ((Ret == 0) && (GetLastError() != ERROR_MORE_DATA))
         {
-            ReportLastError();
+            ReportQueryError(_T("EnumServicesStatus"));
             return 0;
         }
 
@@ -137,7 +148,7 @@ EnumServices(ENUM_SERVICE_STATUS_PROCESS **pServiceStatus,
         }
     }
 
-    ReportLastError();
+    ReportQueryError(_T("EnumServicesStatus"));
     if (*pServiceStatus)
         HeapFree(GetProcessHeap(), 0, *pServiceStatus);
 
@@ -352,6 +363,10 @@ Query(LPCTSTR *ServiceArgs,
                          bExtended);
 
             HeapFree(GetProcessHeap(), 0, pStatus);
+        }
+        else
+        {
+            return FALSE;
         }
     }
     else

@@ -2342,6 +2342,16 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
     BOOLEAN surpriseRemoval = (DeviceNode->Flags & DNF_DEVICE_GONE) || reportedRemoval;
 
     /*
+     * A device that failed to start is not asked: Windows sends
+     * IRP_MN_REMOVE_DEVICE right away. Drivers fail IRP_MN_QUERY_REMOVE_DEVICE
+     * for a device that never ran (portcls does), which left its stack in
+     * place, and no new driver could be started for it until a restart.
+     */
+    BOOLEAN failedStart = !(DeviceNode->Flags & DNF_DEVICE_GONE) &&
+                          (DeviceNode->Flags & DNF_HAS_PROBLEM) &&
+                          DeviceNode->Problem == CM_PROB_FAILED_START;
+
+    /*
      * Remove children bottom-up before removing the parent.  Otherwise
      * IopFreeDeviceNode asserts on DeviceNode->Child == NULL when a
      * surprise-removed parent (e.g. USBSTOR) still has mounted children
@@ -2369,7 +2379,8 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
     if (reportedRemoval)
         PiSetDeviceStackRemovePending(DeviceNode->PhysicalDeviceObject, TRUE);
 
-    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, surpriseRemoval);
+    Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject,
+                                        surpriseRemoval || failedStart);
 
     if (surpriseRemoval)
     {
@@ -3160,7 +3171,11 @@ PipDeviceActionWorker(
                 {
                     DPRINT1("NOTE: attempt to start an already started/uninitialized device %wZ\n",
                             &deviceNode->InstancePath);
-                    status = STATUS_UNSUCCESSFUL;
+                    /* When the previous driver does not let go of the device,
+                     * the new one gets it at the next start */
+                    status = (deviceNode->State == DeviceNodeAwaitingQueuedRemoval)
+                             ? STATUS_PNP_REBOOT_REQUIRED
+                             : STATUS_UNSUCCESSFUL;
                 }
                 break;
 

@@ -374,6 +374,61 @@ BOOL RegisterBlankClass(HINSTANCE hInstance, HINSTANCE hPrevInstance)
     return (RegisterClassEx(&wcex) != (ATOM)0);
 }
 
+// A DLL with 32-bit code needs the 32-bit rundll32, and one with 64-bit code the 64-bit one.
+// Installers call either of them for either kind, so hand the command line over.
+static BOOL RunOtherRundll32(void)
+{
+    WCHAR szPath[MAX_PATH + 20];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    LPWSTR lpArgs = GetCommandLineW(), lpCommand;
+    UINT nLength;
+    BOOL bQuoted = FALSE;
+
+#ifdef _WIN64
+    nLength = GetSystemWow64DirectoryW(szPath, MAX_PATH);
+#else
+    BOOL bWow64 = FALSE;
+
+    if (!IsWow64Process(GetCurrentProcess(), &bWow64) || !bWow64)
+        return FALSE;
+    nLength = GetWindowsDirectoryW(szPath, MAX_PATH - 10);
+    if (nLength && nLength < MAX_PATH - 10)
+        lstrcatW(szPath, L"\\Sysnative");
+#endif
+    if (!nLength || nLength >= MAX_PATH)
+        return FALSE;
+    lstrcatW(szPath, L"\\rundll32.exe");
+
+    // Leave out our own name
+    for (; *lpArgs && (bQuoted || (*lpArgs != L' ' && *lpArgs != L'\t')); lpArgs++)
+        if (*lpArgs == L'"')
+            bQuoted = !bQuoted;
+
+    lpCommand = (LPWSTR)malloc((lstrlenW(szPath) + lstrlenW(lpArgs) + 3) * sizeof(WCHAR));
+    if (!lpCommand)
+        return FALSE;
+    lstrcpyW(lpCommand, L"\"");
+    lstrcatW(lpCommand, szPath);
+    lstrcatW(lpCommand, L"\"");
+    lstrcatW(lpCommand, lpArgs);
+
+    GetStartupInfoW(&si);
+    si.lpReserved = NULL;
+    si.cbReserved2 = 0;
+    si.lpReserved2 = NULL;
+    if (!CreateProcessW(szPath, lpCommand, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
+    {
+        free(lpCommand);
+        return FALSE;
+    }
+    free(lpCommand);
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    CloseHandle(pi.hProcess);
+    return TRUE;
+}
+
 int WINAPI _tWinMain(
   HINSTANCE hInstance,
   HINSTANCE hPrevInstance,
@@ -537,7 +592,7 @@ int WINAPI _tWinMain(
         // The dll function has finished executing, so unload it
         FreeLibrary(hDll);
     }
-    else {
+    else if (GetLastError() != ERROR_BAD_EXE_FORMAT || !RunOtherRundll32()) {
         // The dll could not be loaded; display an error message
         GetModuleTitle();
         LoadString( GetModuleHandle(NULL), IDS_DllNotLoaded, (LPTSTR) szMsg,RC_STRING_MAX_SIZE);

@@ -164,6 +164,9 @@ NtStatusToCrError(NTSTATUS Status)
         case STATUS_PLUGPLAY_QUERY_VETOED:
             return CR_REMOVE_VETOED;
 
+        case STATUS_PNP_REBOOT_REQUIRED:
+            return CR_NEED_RESTART;
+
         default:
             return CR_FAILURE;
     }
@@ -3365,6 +3368,24 @@ GenerateDeviceID(
 }
 
 
+/*
+ * Blanks are not allowed in a device instance ID. The PnP manager keeps the
+ * device under the name with underscores ("Root\\Unnamed_device\\0000"), so the
+ * key must have that name from the beginning: a second key with the blanks
+ * would be a second device of the same name at the next start.
+ */
+static
+VOID
+ReplaceBlanksInDeviceID(
+    _Inout_ LPWSTR pszDeviceID)
+{
+    for (; *pszDeviceID != UNICODE_NULL; pszDeviceID++)
+    {
+        if (*pszDeviceID == L' ')
+            *pszDeviceID = L'_';
+    }
+}
+
 /* Function 28 */
 DWORD
 WINAPI
@@ -3393,6 +3414,8 @@ PNP_CreateDevInst(
     /* Fail, if the parent device is not the root device */
     if (!IsRootDeviceInstanceID(pszParentDeviceID))
         return CR_INVALID_DEVINST;
+
+    ReplaceBlanksInDeviceID(pszDeviceID);
 
     if (ulFlags & CM_CREATE_DEVNODE_GENERATE_ID)
     {
