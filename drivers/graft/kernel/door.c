@@ -471,7 +471,13 @@ static int card_file(int card, const char *name, char *buf, int size, const char
 	if (!m) return -ENODEV;
 	page = (char *)__get_free_page(GFP_KERNEL | __GFP_ZERO); /* the drivers count on a whole page that starts at a page */
 	if (!page) return -ENOMEM;
-	r = graft_card_extra(m->dev, name, page, text);
+	r = -ENOENT;
+	if (!text && dev_is_pci(m->dev->dev)) { /* on Linux these two come from the PCI bus, not from the card's driver */
+		struct pci_dev *p = to_pci_dev(m->dev->dev);
+		if (!strcmp(name, "vendor")) r = scnprintf(page, PAGE_SIZE, "0x%04x\n", p->vendor);
+		else if (!strcmp(name, "device")) r = scnprintf(page, PAGE_SIZE, "0x%04x\n", p->device);
+	}
+	if (r == -ENOENT) r = graft_card_extra(m->dev, name, page, text);
 	if (r == -ENOENT) {
 		mutex_lock(&card_files_lock); /* so that the file can't go while it is asked */
 		a = file_find(m->dev->dev, name, &dev, &mode);
