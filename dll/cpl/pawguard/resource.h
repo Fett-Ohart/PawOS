@@ -240,6 +240,14 @@
 #define IDS_DRV_CARD_TAKEN_BACK 1360
 #define IDS_DRV_CARD_BACK   1361
 
+#define IDS_GONE            1370
+#define IDS_GONE_SUB        1371
+#define IDS_GONE_OFTEN      1372
+#define IDS_GONE_FAILED     1373
+#define IDS_GONE_START      1374
+#define IDS_GONE_AGAIN      1375
+#define IDS_GONE_OPEN       1376
+
 #define IDS_SEND_LINK       1400
 #define IDS_SEND_CARD       1401
 #define IDS_SEND            1402

@@ -1845,6 +1845,249 @@ ScmWaitForServiceConnect(PSERVICE Service)
 }
 
 
+/* SERVICES THAT END WITHOUT A WORD *******************************************/
+
+typedef struct _PROCESS_WATCH
+{
+    HANDLE hProcess;    /* Our own handle, so that the process ID can't be used again meanwhile */
+    HANDLE hWait;
+    DWORD dwProcessId;
+} PROCESS_WATCH, *PPROCESS_WATCH;
+
+typedef struct _SERVICE_FAILURE
+{
+    PSERVICE Service;   /* Referenced */
+    DWORD dwFailures;
+    BOOL bRestart;
+    DWORD dwDelay;
+} SERVICE_FAILURE, *PSERVICE_FAILURE;
+
+/*
+ * What should happen after that many failures? The last action counts for all further ones.
+ * INF files have the structure as it is on 32-bit Windows, and so has the registry of every Windows.
+ * ScmSetFailureActions() writes it the way it is in our memory.
+ */
+static BOOL
+ScmGetFailureAction(
+    _In_ PSERVICE Service,
+    _In_ DWORD dwFailures,
+    _Out_ PDWORD pdwResetPeriod,
+    _Out_ SC_ACTION *pAction)
+{
+    const DWORD cbSmall = 5 * sizeof(DWORD);
+    DWORD Buffer[128], dwType, cbBuffer = sizeof(Buffer), cActions, cbHeader;
+    HKEY hServiceKey;
+    DWORD dwError;
+
+    *pdwResetPeriod = INFINITE;
+    if (ScmOpenServiceKey(Service->lpServiceName, KEY_QUERY_VALUE, &hServiceKey) != ERROR_SUCCESS)
+        return FALSE;
+    ZeroMemory(Buffer, sizeof(Buffer));
+    dwError = RegQueryValueExW(hServiceKey, L"FailureActions", NULL, &dwType, (LPBYTE)Buffer, &cbBuffer);
+    RegCloseKey(hServiceKey);
+    if (dwError != ERROR_SUCCESS || dwType != REG_BINARY || cbBuffer < cbSmall)
+        return FALSE;
+
+    *pdwResetPeriod = Buffer[0];
+    cActions = Buffer[3];
+    cbHeader = cbSmall;
+    if (cActions == 0 || cActions > (cbBuffer - cbSmall) / sizeof(SC_ACTION) ||
+        cbSmall + cActions * sizeof(SC_ACTION) != cbBuffer)
+    {
+        if (cbBuffer < sizeof(SERVICE_FAILURE_ACTIONSW))
+            return FALSE;
+        cActions = ((LPSERVICE_FAILURE_ACTIONSW)Buffer)->cActions;
+        cbHeader = sizeof(SERVICE_FAILURE_ACTIONSW);
+        cActions = min(cActions, (cbBuffer - cbHeader) / sizeof(SC_ACTION));
+    }
+    if (cActions == 0 || dwFailures == 0)
+        return FALSE;
+
+    CopyMemory(pAction,
+               (LPBYTE)Buffer + cbHeader + (min(dwFailures, cActions) - 1) * sizeof(SC_ACTION),
+               sizeof(*pAction));
+    return TRUE;
+}
+
+/* The event log is a service too, so this must not hold any lock while it writes there */
+static DWORD WINAPI
+ScmFailureThread(PVOID pParam)
+{
+    SERVICE_FAILURE Failure = *(PSERVICE_FAILURE)pParam;
+    PSERVICE Service = Failure.Service;
+    WCHAR szFailures[16], szDelay[16];
+    LPCWSTR lpLogStrings[5] = { Service->lpDisplayName, szFailures, szDelay, L"1", L"Restart the service" };
+    DWORD dwError = ERROR_SUCCESS;
+    ULONG i;
+
+    HeapFree(GetProcessHeap(), 0, pParam);
+
+    StringCchPrintfW(szFailures, ARRAYSIZE(szFailures), L"%lu", Failure.dwFailures);
+    StringCchPrintfW(szDelay, ARRAYSIZE(szDelay), L"%lu", Failure.dwDelay);
+    ScmLogEvent(Failure.bRestart ? EVENT_SERVICE_CRASH : EVENT_SERVICE_CRASH_NO_ACTION,
+                EVENTLOG_ERROR_TYPE,
+                Failure.bRestart ? 5 : 2,
+                lpLogStrings);
+
+    if (Failure.bRestart)
+    {
+        Sleep(Failure.dwDelay);
+
+        /* Somebody may have the database locked, but not for long */
+        for (i = 0; i < 10 && !ScmShutdown; i++)
+        {
+            if (Service->bDeleted || Service->dwStartType == SERVICE_DISABLED)
+                break;
+
+            /* Does nothing if somebody started it meanwhile */
+            dwError = ScmStartService(Service, 0, NULL);
+            if (dwError != ERROR_SERVICE_DATABASE_LOCKED)
+                break;
+            Sleep(1000);
+        }
+        DPRINT1("Started '%S' again after it ended without a word (Error %lu)\n", Service->lpServiceName, dwError);
+    }
+
+    ScmLockDatabaseExclusive();
+    ScmDereferenceService(Service);
+    ScmUnlockDatabase();
+    return 0;
+}
+
+/* Called with the database locked exclusively */
+static VOID
+ScmServiceFailed(PSERVICE Service)
+{
+    ULONGLONG ullNow = GetTickCount64();
+    PSERVICE_FAILURE Failure;
+    DWORD dwResetPeriod;
+    SC_ACTION Action;
+    HANDLE hThread;
+
+    ScmGetFailureAction(Service, 1, &dwResetPeriod, &Action);
+    if (dwResetPeriod != INFINITE && ullNow - Service->ullLastFailure > dwResetPeriod * 1000ULL)
+        Service->dwFailures = 0;
+    Service->dwFailures++;
+    Service->ullLastFailure = ullNow;
+
+    Failure = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Failure));
+    if (Failure == NULL)
+        return;
+    Failure->Service = Service;
+    Failure->dwFailures = Service->dwFailures;
+
+    /* Commands and restarts of the whole PC aren't done */
+    if (ScmGetFailureAction(Service, Service->dwFailures, &dwResetPeriod, &Action) &&
+        Action.Type == SC_ACTION_RESTART)
+    {
+        Failure->bRestart = TRUE;
+        Failure->dwDelay = Action.Delay;
+    }
+
+    ScmReferenceService(Service);
+    hThread = CreateThread(NULL, 0, ScmFailureThread, Failure, 0, NULL);
+    if (hThread != NULL)
+    {
+        CloseHandle(hThread);
+        return;
+    }
+    HeapFree(GetProcessHeap(), 0, Failure);
+    ScmDereferenceService(Service);
+}
+
+/* A service's process is gone. Those of its services that never said that they stopped have failed. */
+static VOID CALLBACK
+ScmProcessEnded(
+    PVOID pParam,
+    BOOLEAN TimerOrWaitFired)
+{
+    PPROCESS_WATCH Watch = pParam;
+    PSERVICE_IMAGE Image = NULL;
+    PLIST_ENTRY Entry, NextEntry;
+    PSERVICE Service;
+
+    /* First this one, like everybody who starts or controls a service */
+    EnterCriticalSection(&ControlServiceCriticalSection);
+    ScmLockDatabaseExclusive();
+
+    for (Entry = ImageListHead.Flink; Entry != &ImageListHead && !ScmShutdown; Entry = Entry->Flink)
+    {
+        PSERVICE_IMAGE ThisImage = CONTAINING_RECORD(Entry, SERVICE_IMAGE, ImageListEntry);
+
+        if (ThisImage->hProcess != INVALID_HANDLE_VALUE && ThisImage->dwProcessId == Watch->dwProcessId)
+        {
+            Image = ThisImage;
+            break;
+        }
+    }
+
+    for (Entry = ServiceListHead.Flink; Image != NULL && Entry != &ServiceListHead; Entry = NextEntry)
+    {
+        NextEntry = Entry->Flink;
+        Service = CONTAINING_RECORD(Entry, SERVICE, ServiceListEntry);
+
+        /* Stopped ones are on their way out already, see ScmStopThread() */
+        if (Service->lpImage != Image || Service->Status.dwCurrentState == SERVICE_STOPPED)
+            continue;
+
+        DPRINT1("The process of '%S' ended without a word\n", Service->lpServiceName);
+        Service->Status.dwCurrentState = SERVICE_STOPPED;
+        Service->Status.dwControlsAccepted = 0;
+        Service->Status.dwWin32ExitCode = ERROR_PROCESS_ABORTED;
+        Service->Status.dwServiceSpecificExitCode = 0;
+        Service->Status.dwCheckPoint = 0;
+        Service->Status.dwWaitHint = 0;
+        Service->lpImage = NULL;
+        if (--Image->dwImageRunCount == 0)
+        {
+            ScmRemoveServiceImage(Image);
+            Image = NULL;
+        }
+
+        ScmServiceFailed(Service);
+
+        /* The reference that it had for running. This may delete it. */
+        ScmDereferenceService(Service);
+    }
+
+    ScmUnlockDatabase();
+    LeaveCriticalSection(&ControlServiceCriticalSection);
+
+    if (Watch->hWait != NULL)
+        UnregisterWaitEx(Watch->hWait, NULL);
+    CloseHandle(Watch->hProcess);
+    HeapFree(GetProcessHeap(), 0, Watch);
+}
+
+static VOID
+ScmWatchProcess(PSERVICE_IMAGE Image)
+{
+    PPROCESS_WATCH Watch;
+
+    /* The security services live in a process that we didn't start */
+    if (Image->hProcess == NULL || Image->hProcess == INVALID_HANDLE_VALUE)
+        return;
+
+    Watch = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Watch));
+    if (Watch == NULL)
+        return;
+    Watch->dwProcessId = Image->dwProcessId;
+    if (DuplicateHandle(GetCurrentProcess(), Image->hProcess, GetCurrentProcess(), &Watch->hProcess,
+                        SYNCHRONIZE, FALSE, 0))
+    {
+        /* Starting a service holds ControlServiceCriticalSection, so hWait is there before anybody reads it */
+        if (RegisterWaitForSingleObject(&Watch->hWait, Watch->hProcess, ScmProcessEnded, Watch, INFINITE,
+                                        WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION))
+        {
+            return;
+        }
+        CloseHandle(Watch->hProcess);
+    }
+    DPRINT1("Can't watch process %lu (Error %lu)\n", Watch->dwProcessId, GetLastError());
+    HeapFree(GetProcessHeap(), 0, Watch);
+}
+
+
 static DWORD
 ScmStartUserModeService(PSERVICE Service,
                         DWORD argc,
@@ -1969,6 +2212,7 @@ ScmStartUserModeService(PSERVICE Service,
     /* Get the process handle and ID */
     Service->lpImage->hProcess = ProcessInformation.hProcess;
     Service->lpImage->dwProcessId = ProcessInformation.dwProcessId;
+    ScmWatchProcess(Service->lpImage);
 
     /* Resume the main thread and close its handle */
     ResumeThread(ProcessInformation.hThread);
