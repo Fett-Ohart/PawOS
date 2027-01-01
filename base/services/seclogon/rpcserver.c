@@ -143,6 +143,9 @@ SeclCreateProcessWithLogonW(
         dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
     }
 
+    /* A program a person starts shows its own errors, a service doesn't */
+    dwCreationFlags |= CREATE_DEFAULT_ERROR_MODE;
+
     /* Create Process */
     rc = CreateProcessAsUserW(hToken,
                               pRequest->ApplicationName,

@@ -413,7 +413,8 @@ StartProgram(PRUN Run, PTASKNODE Action, BOOL Desktop)
     Startup.wShowWindow = SW_SHOWNORMAL;
     if (Desktop)
         Startup.lpDesktop = DesktopName;
-    Flags = PriorityClass(Run->Root) | (Desktop ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW);
+    Flags = PriorityClass(Run->Root) | (Desktop ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW) |
+            CREATE_DEFAULT_ERROR_MODE;
     if (Environment)
         Flags |= CREATE_UNICODE_ENVIRONMENT;
 
