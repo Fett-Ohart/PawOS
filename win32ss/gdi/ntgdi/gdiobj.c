@@ -1112,6 +1112,14 @@ GDIOBJ_vSetObjectAttr(POBJ pobj, PVOID pvObjAttr)
     /* Get the handle index */
     ulIndex = GDI_HANDLE_GET_INDEX(pobj->hHmgr);
 
+    /*
+     * An object that is being cleaned up has given its entry back already (see
+     * GDIOBJ_vDereferenceObject), and on another processor it may have a new owner.
+     * Wiping that one's attribute made programs crash or paint nothing at random.
+     */
+    if (gpentHmgr[ulIndex].einfo.pobj != pobj)
+        return;
+
     /* Set pointer to the usermode attribute */
     gpentHmgr[ulIndex].pUser = pvObjAttr;
 }
