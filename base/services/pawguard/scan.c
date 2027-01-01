@@ -53,9 +53,8 @@ PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1])
         StringCchPrintfW(Text + i * 2, 3, L"%02x", Hash[i]);
 }
 
-static
 BOOL
-TextToHash(PCSTR Text, BYTE *Hash)
+PgTextToHash(PCSTR Text, BYTE *Hash)
 {
     ULONG i;
 
@@ -140,7 +139,7 @@ PgLoadWanted(VOID)
         while (End > Line && (End[-1] == '\r' || End[-1] == ' ')) *--End = 0;
 
         /* hash, blank, level, blank, name */
-        if (End - Line < PG_HASH_SIZE * 2 + 4 || !TextToHash(Line, Entry->Hash))
+        if (End - Line < PG_HASH_SIZE * 2 + 4 || !PgTextToHash(Line, Entry->Hash))
             continue;
         Line += PG_HASH_SIZE * 2;
         if (Line[0] != ' ' || Line[1] < '0' || Line[1] > '3' || Line[2] != ' ')
@@ -394,7 +393,8 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
         LeaveCriticalSection(&WantedLock);
     }
 
-    if (Verdict == PAWGUARD_VERDICT_CLEAN && bEngines && !IsKnownClean(Finding->Hash))
+    if (Verdict == PAWGUARD_VERDICT_CLEAN && bEngines && !IsKnownClean(Finding->Hash) &&
+        !(Source->hDevice && PgDriverIsAllowed(Finding->Hash)))
         Verdict = AskEngines(Source, hEvent, Finding);
 
     if (Verdict == PAWGUARD_VERDICT_BAD && IsTrusted(Finding->Hash))

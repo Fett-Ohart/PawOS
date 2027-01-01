@@ -20,7 +20,7 @@ typedef struct _PAWGUARD_REQUEST
 {
     ULONGLONG Id;
     ULONG ProcessId;                    /* who wants to load it */
-    ULONG Reserved;
+    ULONG Driver;                       /* the kernel wants it for itself */
     WCHAR Path[PAWGUARD_MAX_PATH];      /* NT path, empty if it couldn't be found out */
 } PAWGUARD_REQUEST, *PPAWGUARD_REQUEST;
 
@@ -28,6 +28,7 @@ typedef struct _PAWGUARD_REQUEST
 #define PAWGUARD_VERDICT_BAD        1
 #define PAWGUARD_VERDICT_UNREADABLE 2   /* couldn't look inside. It starts, and counts as unchecked. */
 #define PAWGUARD_VERDICT_LOCKED     3   /* somebody locked the file against reading, so it doesn't start */
+#define PAWGUARD_VERDICT_UNKNOWN    4   /* only for drivers: nobody has allowed it yet, so it stays out */
 
 typedef struct _PAWGUARD_ANSWER
 {
@@ -100,6 +101,19 @@ typedef struct _PAWGUARD_START
 #define PAWGUARD_BARK_HABIT     4       /* a known program started a command tool for the first time */
 #define PAWGUARD_BARK_AUTOSTART 5       /* set itself to start with PawOS, and looks odd */
 
+/* What is known about a driver */
+#define PAWGUARD_DRIVER_PART    0       /* came with PawOS, or was there before the drivers were watched */
+#define PAWGUARD_DRIVER_ALLOWED 1
+#define PAWGUARD_DRIVER_WAITING 2       /* nobody has decided yet, so it stays out */
+#define PAWGUARD_DRIVER_REFUSED 3
+#define PAWGUARD_DRIVER_BAD     4       /* the scanner found something */
+
+/* How far PawGuardAskDriver is */
+#define PAWGUARD_ASK_WAIT       0
+#define PAWGUARD_ASK_YES        1
+#define PAWGUARD_ASK_NO         2
+#define PAWGUARD_ASK_BAD        3
+
 #define PAWGUARD_LEARN_DAYS     14      /* the dog only listens for this long before it uses what it learned */
 
 typedef enum _PAWGUARD_COMMAND
@@ -118,6 +132,13 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardNextBark,       /* Reply.Item: Level = PAWGUARD_BARK_, Path, Name = who started it. ERROR_NO_MORE_ITEMS */
     PawGuardAnswerBark,     /* Request.Id. Value: 0 = it's fine, 1 = stop it. Reply.Item if it was locked up. */
     PawGuardSetLessMemory,  /* Request.Value: 1 = leave part of the rules out. Kept for the next start. */
+    PawGuardAskDriver,      /* Request.Path (Win32): a driver or a folder with a driver package. Reply.Item.Id: a ticket */
+    PawGuardDriverAnswer,   /* Request.Id: the ticket. Reply.Value = PAWGUARD_ASK_. See askdriver.h */
+    PawGuardNextDriver,     /* Reply.Item: a driver to ask the user about. ERROR_NO_MORE_ITEMS */
+    PawGuardGetDriver,      /* Request.Value: index. Reply.Item: Level = PAWGUARD_DRIVER_, not the PART ones. ERROR_NO_MORE_ITEMS */
+    PawGuardSetDriver,      /* Request.Id, Value: 1 = allow, 0 = keep out. Counts for all drivers of its package.
+                               Reply.Value: 1 = only after a restart */
+    PawGuardSetDriverCheck, /* Request.Value: 0 = let every driver in, 1 = ask. Kept for the next start. */
 } PAWGUARD_COMMAND;
 
 typedef struct _PAWGUARD_CALL
@@ -154,6 +175,7 @@ typedef struct _PAWGUARD_REPLY
         ULONG Memory;                   /* what the scanner engines use now, in MB */
         ULONG Loading;                  /* an engine is still reading its rules */
         ULONG ListMissing;              /* a new PC: the first virus list hasn't arrived yet */
+        ULONG DriverCheck;              /* ask about unknown drivers */
         PAWGUARD_COUNTS Counts;
     } Status;
     PAWGUARD_ITEM Item;

@@ -1,6 +1,7 @@
 
 add_executable(pawguard
     dog.c
+    drivers.c
     engines.c
     fresh.c
     locker.c

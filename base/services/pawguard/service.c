@@ -30,9 +30,8 @@ static volatile LONG Enabled;
 /* ALERTS *********************************************************************/
 
 /* Locks a bad file up and puts it on the list for the window */
-static
 VOID
-HandleBadFile(PCWSTR NtPath, const PG_FINDING *Finding)
+PgHandleBadFile(PCWSTR NtPath, const PG_FINDING *Finding)
 {
     PAWGUARD_ITEM Item;
     BOOL bRepeat;
@@ -70,7 +69,7 @@ BadFileThread(PVOID Parameter)
 {
     PBAD_FILE Bad = Parameter;
 
-    HandleBadFile(Bad->Path, &Bad->Finding);
+    PgHandleBadFile(Bad->Path, &Bad->Finding);
     HeapFree(GetProcessHeap(), 0, Bad);
     return 0;
 }
@@ -107,7 +106,10 @@ WorkerThread(PVOID Parameter)
         Source.hDevice = hDevice;
         Source.Id = Request.Id;
         Answer.Id = Request.Id;
-        Answer.Verdict = PgScan(&Source, !PgIsEngine(Request.ProcessId), &Finding);
+        /* A driver is only compared, others wait for it. drivers.c has the engines look at it. */
+        Answer.Verdict = PgScan(&Source, !Request.Driver && !PgIsEngine(Request.ProcessId), &Finding);
+        if (Request.Driver && Answer.Verdict == PAWGUARD_VERDICT_CLEAN && !PgDriverMayLoad(Finding.Hash, Request.Path))
+            Answer.Verdict = PAWGUARD_VERDICT_UNKNOWN;
         Answer.Status = Finding.Status;
         DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
 
@@ -130,13 +132,15 @@ WorkerThread(PVOID Parameter)
 
 static
 VOID
-SwitchGuard(BOOL bOn)
+SwitchGuard(BOOL bOn, BOOL bTakeDrivers)
 {
     ULONG i;
 
     EnterCriticalSection(&SwitchLock);
     if (bOn && !Enabled)
     {
+        if (bTakeDrivers)
+            PgTakeLoadedDrivers();
         Enabled = TRUE;
         for (i = 0; i < WORKERS; i++)
             hWorkers[i] = CreateThread(NULL, 0, WorkerThread, NULL, 0, NULL);
@@ -224,7 +228,7 @@ CheckFile(PCWSTR Path, PULONG pBad)
 
     *pBad = Verdict == PAWGUARD_VERDICT_BAD;
     if (*pBad)
-        HandleBadFile(szNtPath, &Finding);
+        PgHandleBadFile(szNtPath, &Finding);
     return Verdict == PAWGUARD_VERDICT_UNREADABLE || Verdict == PAWGUARD_VERDICT_LOCKED ? ERROR_READ_FAULT : ERROR_SUCCESS;
 }
 
@@ -260,12 +264,13 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
             Reply->Status.Memory = PgEngineMemory(&bLoading);
             Reply->Status.Loading = bLoading;
             Reply->Status.ListMissing = PgListMissing();
+            Reply->Status.DriverCheck = PgDriverCheckOn();
             GetCounts(&Reply->Status.Counts);
             PgDogStatus(Reply);
             break;
 
         case PawGuardSetEnabled:
-            SwitchGuard(Call->Value != 0);
+            SwitchGuard(Call->Value != 0, TRUE);
             Reply->Error = PgWriteValue(L"Enabled", Call->Value != 0);
             break;
 
@@ -328,6 +333,38 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
 
         case PawGuardAnswerBark:
             Reply->Error = PgAnswerBark(Call->Id, Call->Value != 0, &Reply->Item);
+            break;
+
+        case PawGuardAskDriver:
+            /* With the scanner off nobody would be turned away either */
+            if (Enabled)
+                Reply->Error = PgAskDriver(Call->Path, &Reply->Item.Id);
+            else
+                Reply->Item.Id = 0;
+            break;
+
+        case PawGuardDriverAnswer:
+            if (!Enabled || !Call->Id)
+                Reply->Value = PAWGUARD_ASK_YES;
+            else
+                Reply->Error = PgDriverAnswer(Call->Id, &Reply->Value);
+            break;
+
+        case PawGuardNextDriver:
+            Reply->Error = PgNextDriver(&Reply->Item);
+            break;
+
+        case PawGuardGetDriver:
+            Reply->Error = PgGetDriver(Call->Value, &Reply->Item);
+            break;
+
+        case PawGuardSetDriver:
+            Reply->Error = PgSetDriver(Call->Id, Call->Value != 0, &Reply->Value);
+            break;
+
+        case PawGuardSetDriverCheck:
+            PgSetDriverCheck(Call->Value != 0);
+            Reply->Error = PgWriteValue(L"DriverCheck", Call->Value != 0);
             break;
 
         default:
@@ -452,12 +489,13 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     PgInitDog();
     PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", IsSmallPc()));
     PgInitFresh(hStopEvent);
+    PgInitDrivers(hStopEvent);
 
     hThread = CreateThread(NULL, 0, PipeThread, NULL, 0, NULL);
     if (hThread)
         CloseHandle(hThread);
     if (PgReadValue(L"Enabled", 1))
-        SwitchGuard(TRUE);
+        SwitchGuard(TRUE, FALSE);
     SetState(SERVICE_RUNNING);
 
     /* Look for a newer wanted list every now and then */
@@ -465,7 +503,7 @@ ServiceMain(DWORD argc, LPWSTR *argv)
         PgLoadWanted();
 
     PgSetDog(FALSE);
-    SwitchGuard(FALSE);
+    SwitchGuard(FALSE, FALSE);
     SetState(SERVICE_STOPPED);
 }
 

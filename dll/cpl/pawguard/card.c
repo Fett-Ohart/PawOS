@@ -28,6 +28,8 @@ typedef enum _CARD_ACTION
     CardDetails,
     CardFine,
     CardStopIt,
+    CardAllow,
+    CardRefuse,
 } CARD_ACTION;
 
 typedef struct _CARD
@@ -35,6 +37,8 @@ typedef struct _CARD
     UINT idWhy;                     /* a program that looks odd, else a caught file */
     ULONG Bark;                     /* the guard dog asks, PAWGUARD_BARK_ */
     ULONGLONG BarkId;
+    ULONGLONG DriverId;             /* a new driver, may it come in? */
+    BOOL bAllowed;                  /* yes, and it starts with the next restart */
     BOOL bFailed;
     ULONG Level;
     ULONG Done;
@@ -89,7 +93,14 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     PCWSTR Title, Sub;
     int y = CARD_PAD, cy;
 
-    if (Card->Bark)
+    if (Card->DriverId)
+    {
+        Title = Words(IDS_DRV_CARD, FileName(Card->Path), NULL);
+        Sub = Card->bFailed ? Words(IDS_FAILED, NULL, NULL) :
+              Card->bAllowed ? Words(IDS_DRV_CARD_DONE, NULL, NULL) :
+              Words(Card->Name[0] ? IDS_DRV_CARD_BY : IDS_DRV_CARD_ANON, Card->Name, NULL);
+    }
+    else if (Card->Bark)
     {
         BOOL bTool = Card->Bark == PAWGUARD_BARK_DOCUMENT || Card->Bark == PAWGUARD_BARK_HABIT;
 
@@ -112,8 +123,8 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     SpotCount = 0;
     if (bDraw)
     {
-        if (Card->Bark || Card->idWhy)
-            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->Bark ? IDP_DOG : IDP_APP, 44);
+        if (Card->DriverId || Card->Bark || Card->idWhy)
+            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->DriverId ? IDP_SCAN : Card->Bark ? IDP_DOG : IDP_APP, 44);
         else
             DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, SlideStep > 0 ? 0 : MovieFrame(dwArrived));
         CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
@@ -133,7 +144,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     }
     y += cy + 12;
 
-    if (!Card->idWhy && !Card->Bark)
+    if (!Card->idWhy && !Card->Bark && !Card->DriverId)
     {
         /* Three small bars: how bad it was */
         static const UINT Levels[] = { IDS_LEVEL_TEST, IDS_LEVEL_LOW, IDS_LEVEL_MEDIUM, IDS_LEVEL_SEVERE };
@@ -170,7 +181,22 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         }
     }
 
-    if (Card->Bark)
+    if (Card->DriverId)
+    {
+        int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
+
+        if (bDraw && Card->bAllowed)
+        {
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, IDS_CARD_OK, LookMain, CardClose);
+        }
+        else if (bDraw)
+        {
+            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_DRV_ALLOW, LookPlain, CardAllow);
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, IDS_DRV_KEEP, LookMain, CardRefuse);
+        }
+        y += 34;
+    }
+    else if (Card->Bark)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
         UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM ? IDS_BARK_LOCK :
@@ -283,7 +309,7 @@ ShowNextCard(HWND hwnd)
         SetTimer(hwnd, TIMER_SLIDE, 15, NULL);
 
         /* Good news goes away by itself. A question and a severe one stay. */
-        if (!Cards[0].idWhy && !Cards[0].Bark && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
+        if (!Cards[0].idWhy && !Cards[0].Bark && !Cards[0].DriverId && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
             SetTimer(hwnd, TIMER_AWAY, 9000, NULL);
     }
     ReleaseDC(NULL, hdcScreen);
@@ -339,6 +365,22 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
             }
             if (Reply.Item.Id)
                 NoteEvent(EventLocked, 0, Reply.Item.Name, Reply.Item.Path);
+            break;
+        }
+
+        case CardAllow:
+        case CardRefuse:
+        {
+            static PAWGUARD_REPLY Reply;
+            DWORD dwError = GuardCall(PawGuardSetDriver, Action == CardAllow, Cards[0].DriverId, NULL, &Reply);
+
+            Cards[0].bFailed = dwError != ERROR_SUCCESS;
+            Cards[0].bAllowed = dwError == ERROR_SUCCESS && Action == CardAllow && Reply.Value;
+            if (Cards[0].bFailed || Cards[0].bAllowed)
+            {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return;
+            }
             break;
         }
 
@@ -401,6 +443,16 @@ Listen(VOID)
         StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
         AddCard(&Card);
     }
+
+    while (GuardCall(PawGuardNextDriver, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
+        NoteEvent(EventDriver, 0, NULL, Reply.Item.Path);
+        ZeroMemory(&Card, sizeof(Card));
+        Card.DriverId = Reply.Item.Id;
+        StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
+        AboutFile(Card.Path, L"CompanyName", Card.Name, _countof(Card.Name));
+        AddCard(&Card);
+    }
     return TRUE;
 }
 
@@ -436,7 +488,7 @@ CardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 {
                     KillTimer(hwnd, TIMER_SLIDE);
                     dwArrived = GetTickCount();
-                    if (!Cards[0].idWhy && !Cards[0].Bark)
+                    if (!Cards[0].idWhy && !Cards[0].Bark && !Cards[0].DriverId)
                         SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
                 }
             }

@@ -49,6 +49,7 @@ VOID PgInitScan(VOID);
 VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
+BOOL PgTextToHash(PCSTR Text, BYTE *Hash);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
 ULONG PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
@@ -78,7 +79,25 @@ DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
 /* Not another word about this program */
 VOID PgItsFine(PCWSTR Path);
 
-/* service.c: numbers under PG_KEY */
+/* drivers.c: which drivers may load */
+VOID PgInitDrivers(HANDLE hStopEvent);
+/* Only compares. An unknown one is put on the list, and the user is asked later. */
+BOOL PgDriverMayLoad(const BYTE *Hash, PCWSTR NtPath);
+/* Somebody allowed it after the engines looked at it. They look again when there are new virus lists,
+   not when it loads. */
+BOOL PgDriverIsAllowed(const BYTE *Hash);
+DWORD PgAskDriver(PCWSTR Path, PULONGLONG Id);
+DWORD PgDriverAnswer(ULONGLONG Id, PULONG pAnswer);
+DWORD PgNextDriver(PPAWGUARD_ITEM Item);
+DWORD PgGetDriver(ULONG Index, PPAWGUARD_ITEM Item);
+DWORD PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart);
+VOID PgSetDriverCheck(BOOL bOn);
+BOOL PgDriverCheckOn(VOID);
+VOID PgTakeLoadedDrivers(VOID);
+
+/* service.c: locks a bad file up and puts it on the list for the window */
+VOID PgHandleBadFile(PCWSTR NtPath, const PG_FINDING *Finding);
+/* numbers under PG_KEY */
 DWORD PgReadValue(PCWSTR Name, DWORD dwDefault);
 DWORD PgWriteValue(PCWSTR Name, DWORD dwValue);
 

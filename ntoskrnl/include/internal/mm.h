@@ -1517,6 +1517,11 @@ NTAPI
 MiAskImageGate(
     _In_ PFILE_OBJECT FileObject);
 
+NTSTATUS
+NTAPI
+MiAskDriverGate(
+    _In_ HANDLE FileHandle);
+
 /* section.c *****************************************************************/
 
 #ifdef _WIN64

@@ -11,6 +11,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
 | The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
+| The drivers: knows which may load, asks about new ones | `base/services/pawguard/drivers.c` | Drivers are checked like programs |
 | The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
 | Fresh lists, once a day | `base/services/pawguard/fresh.c`, `engines/clam/pawfresh.c` | The lists get old |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
@@ -22,6 +23,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
 | Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
 | Locker | `%SystemRoot%\PawGuard\Locker` |
+| Known drivers, one a line: SHA-256, state (0 part of PawOS, 1 allowed, 2 waiting, 3 kept out, 4 bad), `+` if it came with the one before, time, path | `%SystemRoot%\PawGuard\Drivers\drivers.txt` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
 | How many folders are shared with the home network, for the firewall's text in the window | `HKLM\SYSTEM\CurrentControlSet\Services\pawshare\Parameters\Shares`, written by the Sharing tab |
@@ -130,6 +132,35 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 - Files under the Windows folder are stopped but never moved, so a mistake can't break the PC.
 - "Give it back" also trusts exactly that file from then on. Changed files are checked again.
 - Only the system and administrators can talk to the door and the checker.
+
+## Drivers
+
+A driver has full power over the PC, the guard included. So a new one waits until somebody says yes, signed or not.
+
+- **When a driver loads**, only its fingerprint is compared. `MmLoadSystemImage` asks through `MiAskDriverGate`. If a driver
+  needs another one, the kernel holds its load lock meanwhile, so nobody may wait for a person there. An unknown driver
+  is turned away with `STATUS_DRIVER_BLOCKED` (1275), looked at by the engines, and then a card asks.
+- **When a driver is installed**, the installer should ask first: `PawGuardAskAboutDriver` in
+  `sdk/include/reactos/drivers/pawguard/askdriver.h`. One question for a whole package. setupapi and newdev don't call it yet.
+- **"Allow it"** starts a driver without a device right away. One for a device starts with the next restart, and the card says so.
+- **Every answer** can be changed under "New drivers" in the window. That counts from the next restart.
+- **New virus lists** make the engines look again at all drivers that didn't come with PawOS. A find turns the driver away from
+  then on, even if it was allowed.
+
+PawOS's own drivers are known without a list on the disc: at the first start, everything in the system folder, in the list of
+services and in memory is taken as it is. The same happens when PawOS itself has changed, seen by the kernel's date and the
+date of the last update. What somebody has kept out stays out. Until that is done (a minute or two in an emulated PC), nobody
+is turned away.
+
+If the scanner or "Ask me about new drivers" is turned off, drivers come in without a question and count as allowed later.
+That way, turning it on again can't take away the driver that makes the picture. `DriverCheck` = 0 under the service's
+`Parameters` does the same.
+
+**For testers:** a driver of PawOS that you copied into a PC by hand is unknown there, and is turned away until you allow it.
+Copy the kernel too, or set `DriverCheck` to 0.
+
+Gaps: drivers that start before the checker (disk, file system, screen) aren't compared, only what is installed later. The name on
+the card is what the file says about itself; signatures aren't looked at yet. And an administrator's program can change the list.
 
 ## What it does not do yet
 
