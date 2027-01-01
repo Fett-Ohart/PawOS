@@ -88,6 +88,7 @@ def main():
         small = SETUP / f"thm{look['folder'].lower()}.bmp"
         if small.exists():  # Setup shows nine looks, Sea Glass waits on the Themes page
             im.resize((110, 69), Image.LANCZOS).save(small)
+            im.resize((220, 138), Image.LANCZOS).save(small.with_name(small.stem + 'x2.bmp'))
 
 
 if __name__ == '__main__':

@@ -10,7 +10,6 @@ from PIL import Image, ImageDraw
 
 K = 8  # drawn this many times bigger, then shrunk for smooth edges
 F = 1  # the size of everything: 1 = 100 %, 2 = 200 %. All numbers below are for 100 %
-ICONS = Path(__file__).resolve().parents[1] / 'icons' / 'art'
 DEFAULTS = dict(
     white='#ffffff',         # what a button turns towards when it gets lighter
     hot_text='#ffffff',      # letters on a button or menu line under the pointer
@@ -442,7 +441,7 @@ def paint(L, out, save, load):
     for n in ('', 'GROUPMENU'):
         put('TASKBANDFLASHBUTTON' + n, plate(**t, colors=L['go'], edge=(L['flash_edge'], .9)))
     go = []
-    orb = Image.open(ICONS / 'help.png').convert('RGBA')
+    orb = Image.open(Path(__file__).with_name('orb.png')).convert('RGBA')  # the paw on the Start button
     orb = orb.crop(orb.getchannel('A').point(lambda a: 255 * (a > 8)).getbbox())
     w_ = (255, 255, 255)
     for f, c in ((0, w_), (.18, w_), (.25, (0, 0, 0))):
