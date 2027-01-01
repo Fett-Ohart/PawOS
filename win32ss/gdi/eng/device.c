@@ -653,9 +653,17 @@ VideoPortCallout(
             break;
         }
 
+        case VideoEnumChildPdoNotifyCallout:
+        {
+            /* A monitor came or went. Only wake up somebody who can wait: whoever
+             * holds the user lock may be waiting for the thread we are in. */
+            UserMonitorsChanged();
+            CallbackParams->Status = STATUS_SUCCESS;
+            break;
+        }
+
         case VideoPowerNotifyCallout:
         case VideoDisplaySwitchCallout:
-        case VideoEnumChildPdoNotifyCallout:
         case VideoWakeupCallout:
         case VideoChangeDisplaySettingsCallout:
         case VideoPnpNotifyCallout:
@@ -795,6 +803,7 @@ EngpUpdateMonitorDevices(
 
     if (monitorCount > 0)
     {
+        pGraphicsDevice->bMonitorSeen = TRUE;
         pGraphicsDevice->pvMonDev = ExAllocatePoolZero(PagedPool,
                                                        monitorCount * sizeof(VIDEO_MONITOR_DEVICE),
                                                        GDITAG_GDEVICE);

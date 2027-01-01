@@ -1862,6 +1862,11 @@ SASWindowProc(
                     DispatchSAS(Session, WLX_SAS_TYPE_SCRNSVR_TIMEOUT);
                     break;
                 }
+                case LN_MONITORS_CHANGED:
+                {
+                    HandleMonitorsChanged(Session);
+                    break;
+                }
                 case LN_ACCESSNOTIFY:
                 {
                     HandleAccessNotify(Session, lParam);

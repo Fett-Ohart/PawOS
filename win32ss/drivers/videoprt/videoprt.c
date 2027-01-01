@@ -1678,12 +1678,19 @@ IntVideoPortEnumerateChildren(
     return STATUS_SUCCESS;
 }
 
+/*
+ * @implemented
+ *
+ * A miniport calls this when a monitor was plugged in or pulled out. Win32k then
+ * looks at the monitors of all displays again, also of the secondary ones.
+ */
 VP_STATUS
 NTAPI
 VideoPortEnumerateChildren(
     IN PVOID HwDeviceExtension,
     IN PVOID Reserved)
 {
+    VIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams;
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension;
 
     DeviceExtension = VIDEO_PORT_GET_DEVICE_EXTENSION(HwDeviceExtension);
@@ -1693,6 +1700,14 @@ VideoPortEnumerateChildren(
     {
         /* Trigger reenumeration by the PnP manager */
         IoInvalidateDeviceRelations(DeviceExtension->PhysicalDeviceObject, BusRelations);
+    }
+
+    /* While the device is being opened, win32k is about to look anyway */
+    if (DeviceExtension->DeviceOpened)
+    {
+        RtlZeroMemory(&CallbackParams, sizeof(CallbackParams));
+        CallbackParams.CalloutType = VideoEnumChildPdoNotifyCallout;
+        IntVideoPortWin32kCallout(&CallbackParams);
     }
 
     return NO_ERROR;

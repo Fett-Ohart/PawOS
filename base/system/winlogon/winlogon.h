@@ -404,6 +404,11 @@ StartSystemShutdown(
     IN BOOLEAN bRebootAfterShutdown,
     IN ULONG dwReason);
 
+/* monitors.c */
+VOID
+HandleMonitorsChanged(
+    _In_ PWLSESSION Session);
+
 /* access.c */
 VOID
 HandleAccessNotify(
