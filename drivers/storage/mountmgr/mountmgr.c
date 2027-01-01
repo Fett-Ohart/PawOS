@@ -351,6 +351,16 @@ QueryDeviceInformation(
 
     /* Check if it's removable & return to the user (if asked to) */
     IsRemovable = (FileObject->DeviceObject->Characteristics & FILE_REMOVABLE_MEDIA);
+
+    /*
+     * This is the bus driver's device, and most of them (usbstor, storport, scsiport) don't tell.
+     * A disc drive always is one. Taken for a fixed disk, it would be searched for a mount point
+     * database, and if it is unplugged meanwhile, the file system and we wait for each other forever.
+     */
+    if (DeviceObject->DeviceType == FILE_DEVICE_CD_ROM || DeviceObject->DeviceType == FILE_DEVICE_CD_ROM_FILE_SYSTEM)
+    {
+        IsRemovable = TRUE;
+    }
     if (Removable)
     {
         *Removable = IsRemovable;
