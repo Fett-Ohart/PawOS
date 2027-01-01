@@ -2746,6 +2746,19 @@ BOOL WINAPI SetupCopyOEMInfW(
         /* Devices get the files of the package from the driver store */
         if (!SETUP_StageDriverPackage(SourceInfFileName, pFileName))
             WARN("Cannot stage the driver package of %s\n", debugstr_w(SourceInfFileName));
+        else if (!SETUP_AskAboutDriverPackage(pFileName))
+        {
+            DWORD Error = GetLastError();
+
+            /* As if it had never been here, unless it was here before */
+            if (!AlreadyExists)
+            {
+                SETUP_DeleteDriverPackage(pFileName);
+                DeleteFileW(pFullFileName);
+            }
+            SetLastError(Error);
+            goto cleanup;
+        }
 
         len = strlenW(pFullFileName) + 1;
         if (RequiredSize)

@@ -222,6 +222,15 @@ PgIsMisused(const BYTE *Hash, PWSTR Name, ULONG cchName)
     return TRUE;
 }
 
+/* Does one of these lists have anything at all to say about it? */
+BOOL
+PgIsListed(const BYTE *Hash)
+{
+    WANTED Entry;
+
+    return FindWanted(Hash, &Entry);
+}
+
 ULONG
 PgKnownCount(VOID)
 {

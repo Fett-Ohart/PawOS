@@ -38,6 +38,7 @@ typedef struct _BARK
 {
     PAWGUARD_ITEM Item;
     BOOL bTold;                     /* the window knows */
+    DWORD dwTold;                   /* since when */
     ULONG ProcessId;
     ULONGLONG ProcessTime;
     WCHAR NtPath[PAWGUARD_MAX_PATH];
@@ -46,6 +47,7 @@ typedef struct _BARK
     HKEY hRoot;                     /* and where it starts with PawOS */
     WCHAR RunKey[256];
     WCHAR RunValue[256];
+    PAWGUARD_HELD Held;             /* PAWGUARD_BARK_SCRAMBLE */
 } BARK, *PBARK;
 
 static CRITICAL_SECTION DogLock;    /* for all of the below */
@@ -805,10 +807,137 @@ LockUpProgram(const BARK *Bark, PPAWGUARD_ITEM Item)
     {
         Finding.Level = PAWGUARD_LEVEL_MEDIUM;
         StringCchCopyW(Finding.Name, _countof(Finding.Name),
+                       Bark->Item.Level == PAWGUARD_BARK_SCRAMBLE ? L"Scrambled documents" :
                        Bark->Item.Level == PAWGUARD_BARK_DISGUISE ? L"Pretended to be a document" : L"Pretended to be a part of PawOS");
+        if (Bark->Item.Level == PAWGUARD_BARK_SCRAMBLE)
+            Finding.Level = PAWGUARD_LEVEL_SEVERE;
     }
     Finding.bByHand = TRUE;
     return PgLockUp(Bark->NtPath, &Finding, Item) ? ERROR_SUCCESS : ERROR_SHARING_VIOLATION;
+}
+
+/* PROGRAMS THAT SCRAMBLE DOCUMENTS ********************************************/
+
+/* This isn't the dog's work but the scanner's, so it is also there without the dog. The driver counts
+   and holds the program, and nothing is noted down. Only the question goes the dog's way. */
+static HANDLE hScramble;
+static volatile LONG bScramble;
+
+static
+HANDLE
+OpenDriver(VOID)
+{
+    return CreateFileW(PAWGUARD_WIN32_NAME, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_EXISTING, 0, NULL);
+}
+
+static
+DWORD
+WINAPI
+ScrambleThread(PVOID Parameter)
+{
+    static PAWGUARD_HELD Held;
+    WCHAR szPath[PAWGUARD_MAX_PATH], szDocument[PAWGUARD_MAX_PATH];
+    HANDLE hDevice = OpenDriver();
+    PBARK Bark;
+    DWORD cb;
+    ULONG i;
+
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    while (bScramble && DeviceIoControl(hDevice, IOCTL_PAWGUARD_NEXT_HELD, NULL, 0, &Held, sizeof(Held), &cb, NULL))
+    {
+        if (cb != sizeof(Held))
+            continue;
+        Held.Path[PAWGUARD_MAX_PATH - 1] = Held.Document[PAWGUARD_MAX_PATH - 1] = 0;
+        PgFriendlyPath(Held.Path, szPath, _countof(szPath));
+        PgFriendlyPath(Held.Document, szDocument, _countof(szDocument));
+
+        EnterCriticalSection(&DogLock);
+        /* An old question about it has lost its meaning */
+        for (i = 0; i < BarkCount; i++)
+        {
+            if (Barks[i].Item.Level == PAWGUARD_BARK_SCRAMBLE && !_wcsicmp(Barks[i].NtPath, Held.Path))
+            {
+                MoveMemory(Barks + i, Barks + i + 1, (--BarkCount - i) * sizeof(Barks[0]));
+                break;
+            }
+        }
+        /* Nobody can know that it's fine for all times to scramble documents, so that isn't looked up */
+        Bark = AddBark(PAWGUARD_BARK_SCRAMBLE, szPath, L"");
+        if (Bark)
+        {
+            Bark->Held = Held;
+            Bark->Item.Done = Held.Files;
+            StringCchCopyNW(Bark->Item.Name, _countof(Bark->Item.Name), FileName(szDocument), _countof(Bark->Item.Name) - 1);
+            StringCchCopyW(Bark->NtPath, _countof(Bark->NtPath), Held.Path);
+        }
+        LeaveCriticalSection(&DogLock);
+    }
+
+    /* This lets everybody go on who still waits for an answer */
+    CloseHandle(hDevice);
+    return 0;
+}
+
+VOID
+PgWatchDocuments(BOOL bOn)
+{
+    if (bOn && !hScramble && PgReadValue(L"Scramble", 1))
+    {
+        bScramble = TRUE;
+        hScramble = CreateThread(NULL, 0, ScrambleThread, NULL, 0, NULL);
+    }
+    else if (!bOn && hScramble)
+    {
+        bScramble = FALSE;
+        WaitForSingleObject(hScramble, 10000);
+        CloseHandle(hScramble);
+        hScramble = NULL;
+    }
+}
+
+static
+DWORD
+AnswerHeld(ULONGLONG Id, ULONG Answer)
+{
+    PAWGUARD_ANSWER Out = { Id, Answer, 0 };
+    HANDLE hDevice = OpenDriver();
+    DWORD cb, dwError = ERROR_SUCCESS;
+
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    /* If the driver doesn't know it any more, there is nothing left to answer */
+    if (!DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER_HELD, &Out, sizeof(Out), NULL, 0, &cb, NULL) &&
+        GetLastError() != ERROR_NOT_FOUND)
+    {
+        dwError = GetLastError();
+    }
+    CloseHandle(hDevice);
+    return dwError;
+}
+
+static
+DWORD
+StopScrambling(const BARK *Bark, PPAWGUARD_ITEM Item)
+{
+    DWORD dwError = AnswerHeld(Bark->Held.Id, PAWGUARD_HELD_STOP), dwStop;
+    ULONG i;
+
+    for (i = 0; i < Bark->Held.ProcessCount && i < PAWGUARD_MAX_HELD_IDS; i++)
+    {
+        dwStop = StopProcess(Bark->Held.Processes[i].Id, Bark->Held.Processes[i].Time);
+        if (dwStop != ERROR_SUCCESS)
+            dwError = dwStop;
+    }
+
+    /* A part of PawOS only did what somebody told it, such as a command tool with a script. Closing it is enough.
+       If another program can't be locked up, it's closed all the same, and its next try is noticed again. */
+    if (!IsPartOfPawOS(Bark->Item.Path))
+        LockUpProgram(Bark, Item);
+
+    /* If it still runs, it stays held */
+    return dwError == ERROR_SUCCESS ? AnswerHeld(Bark->Held.Id, PAWGUARD_HELD_DONE) : dwError;
 }
 
 DWORD
@@ -837,8 +966,10 @@ PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item)
     }
     else if (!bStopIt)
     {
+        if (Bark.Item.Level == PAWGUARD_BARK_SCRAMBLE)
+            dwError = AnswerHeld(Bark.Held.Id, PAWGUARD_HELD_MINE);
         /* For a command tool it's the one who opened it, the tool itself is a part of PawOS */
-        if (Bark.Item.Level != PAWGUARD_BARK_HABIT)
+        else if (Bark.Item.Level != PAWGUARD_BARK_HABIT)
             PgItsFine(Bark.Parent[0] ? Bark.Parent : Bark.Item.Path);
     }
     else switch (Bark.Item.Level)
@@ -855,6 +986,10 @@ PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item)
 
         case PAWGUARD_BARK_AUTOSTART:
             dwError = TakeOutOfAutostart(&Bark);
+            break;
+
+        case PAWGUARD_BARK_SCRAMBLE:
+            dwError = StopScrambling(&Bark, Item);
             break;
     }
     if (dwError != ERROR_SUCCESS)
@@ -888,9 +1023,12 @@ PgNextBark(PPAWGUARD_ITEM Item)
     EnterCriticalSection(&DogLock);
     for (i = 0; i < BarkCount; i++)
     {
-        if (!Barks[i].bTold)
+        /* Nobody may have been there to see it, and that program is held until there is an answer */
+        if (!Barks[i].bTold ||
+            (Barks[i].Item.Level == PAWGUARD_BARK_SCRAMBLE && GetTickCount() - Barks[i].dwTold > 5 * 60 * 1000))
         {
             Barks[i].bTold = TRUE;
+            Barks[i].dwTold = GetTickCount();
             *Item = Barks[i].Item;
             dwError = ERROR_SUCCESS;
             break;

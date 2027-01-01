@@ -337,6 +337,10 @@ SETUP_StageDriverPackage(
     _In_ PCWSTR SourceInf,
     _In_ PCWSTR OemInf);
 
+BOOL
+SETUP_AskAboutDriverPackage(
+    _In_ PCWSTR OemInf);
+
 VOID
 SETUP_DeleteDriverPackage(
     _In_ PCWSTR OemInf);

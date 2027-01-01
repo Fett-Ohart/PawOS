@@ -1001,6 +1001,8 @@
 @ stdcall ObSetSecurityObjectByPointer(ptr long ptr)
 @ fastcall ObfDereferenceObject(ptr)
 @ fastcall ObfReferenceObject(ptr)
+@ stdcall PawReadFileObject(ptr int64 ptr long ptr)
+@ stdcall PawSetFileWatch(ptr)
 @ stdcall PawSetImageGate(ptr)
 @ stdcall PawSetPathGate(ptr ptr)
 @ stdcall PfxFindPrefix(ptr ptr)

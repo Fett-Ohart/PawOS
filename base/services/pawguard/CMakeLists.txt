@@ -1,5 +1,6 @@
 
 add_executable(pawguard
+    checked.c
     dog.c
     drivers.c
     engines.c

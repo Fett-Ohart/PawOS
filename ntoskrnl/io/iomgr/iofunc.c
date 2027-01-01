@@ -3545,6 +3545,17 @@ IopReadWriteScatter(IN HANDLE FileHandle,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* Here the data is in pieces. The file guard looks at them when the file is closed. */
+    if (Write && PreviousMode != KernelMode)
+    {
+        Status = IopAskFileWatch(PawFileWriting, FileObject, NULL, 0, &Offset);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            return Status;
+        }
+    }
+
     if (Event)
     {
         Status = ObReferenceObjectByHandle(Event, EVENT_MODIFY_STATE, ExEventObjectType,
@@ -3853,6 +3864,17 @@ NtSetInformationFile(IN HANDLE FileHandle,
                                            NULL);
     }
     if (!NT_SUCCESS(Status)) return Status;
+
+    /* Let the file guard see what happens to documents, while nothing is locked yet */
+    if (PreviousMode != KernelMode)
+    {
+        Status = IopAskFileWatchSet(FileObject, FileInformationClass, FileInformation, Length);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            return Status;
+        }
+    }
 
     /* Check if this is a direct open or not */
     if (FileObject->Flags & FO_DIRECT_DEVICE_OPEN)
@@ -4726,6 +4748,22 @@ NtWriteFile(IN HANDLE FileHandle,
         /* Give the drivers something to understand */
         CapturedByteOffset.u.LowPart = FILE_WRITE_TO_END_OF_FILE;
         CapturedByteOffset.u.HighPart = -1;
+    }
+
+    /* Let the file guard see what happens to documents, while nothing is locked yet */
+    if (PreviousMode != KernelMode)
+    {
+        LARGE_INTEGER Place = CapturedByteOffset;
+
+        /* No offset: where the last one stopped. Below, that is only looked up under the lock. */
+        if (!ByteOffset && Place.QuadPart == 0)
+            Place.QuadPart = -2;
+        Status = IopAskFileWatch(PawFileWriting, FileObject, Buffer, Length, &Place);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            return Status;
+        }
     }
 
     /* Check for event */

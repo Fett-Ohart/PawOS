@@ -48,6 +48,7 @@ typedef struct _PAWGUARD_COUNTS
     ULONGLONG Checked;
     ULONGLONG Stopped;
     ULONGLONG Unchecked;                /* let through: no answer in time, or unreadable */
+    ULONGLONG Scrambled;                /* documents that became noise, whoever did it and for whatever reason */
 } PAWGUARD_COUNTS, *PPAWGUARD_COUNTS;
 
 #define PAWGUARD_CTL(Function, Access) \
@@ -79,6 +80,34 @@ typedef struct _PAWGUARD_START
 /* out: PAWGUARD_START, or nothing after a second without one */
 #define IOCTL_PAWGUARD_NEXT_START   PAWGUARD_CTL(4, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
+/* A program that turned several documents into noise, one after the other. It can't touch documents
+   until there is an answer. The driver only watches while somebody holds a handle that asked before. */
+#define PAWGUARD_MAX_HELD_IDS   16
+
+typedef struct _PAWGUARD_HELD
+{
+    ULONGLONG Id;
+    ULONG Files;                        /* how many were lost or nearly lost */
+    ULONG ProcessCount;
+    struct
+    {
+        ULONG Id;
+        ULONG Reserved;
+        ULONGLONG Time;                 /* when it was made */
+    } Processes[PAWGUARD_MAX_HELD_IDS]; /* the newest ones that took part */
+    WCHAR Path[PAWGUARD_MAX_PATH];      /* NT paths */
+    WCHAR Document[PAWGUARD_MAX_PATH];  /* the last one */
+} PAWGUARD_HELD, *PPAWGUARD_HELD;
+
+/* out: PAWGUARD_HELD, or nothing after a second without one */
+#define IOCTL_PAWGUARD_NEXT_HELD    PAWGUARD_CTL(5, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+/* in: PAWGUARD_ANSWER, the Verdict is one of these */
+#define IOCTL_PAWGUARD_ANSWER_HELD  PAWGUARD_CTL(6, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
+#define PAWGUARD_HELD_MINE  0           /* goes on, and isn't asked about for an hour */
+#define PAWGUARD_HELD_STOP  1           /* hears "no" from now on */
+#define PAWGUARD_HELD_DONE  2           /* after STOP: it's closed, so forget it */
+
 /* CHECKER <-> WINDOW *********************************************************/
 
 /* One message each way. Only administrators and the system may use it. */
@@ -101,6 +130,11 @@ typedef struct _PAWGUARD_START
 #define PAWGUARD_BARK_HABIT     4       /* a known program started a command tool for the first time */
 #define PAWGUARD_BARK_AUTOSTART 5       /* set itself to start with PawOS, and looks odd */
 #define PAWGUARD_BARK_SIGNED    6       /* the scanner doesn't like it, but it is signed by a known maker (Name) */
+#define PAWGUARD_BARK_SCRAMBLE  7       /* scrambles documents, and is held. Not from the dog, but from the scanner. */
+
+/* Item.Done of a driver */
+#define PAWGUARD_EARLY          1       /* it started before the guard */
+#define PAWGUARD_TAKEN_BACK     2       /* the driver review had checked it, and doesn't vouch for it any more */
 
 /* What is known about a driver */
 #define PAWGUARD_DRIVER_PART    0       /* came with PawOS, or was there before the drivers were watched */

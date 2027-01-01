@@ -144,6 +144,12 @@
 #define IDS_ERASE_KEEP      1161
 #define IDS_OPEN_FILE       1330
 #define IDS_OPEN_FILE_SUB   1331
+#define IDS_HELD            1340
+#define IDS_HELD_SUB        1341
+#define IDS_HELD_MINE       1342
+#define IDS_HELD_STOP       1343
+#define IDS_EV_HELD         1344
+#define IDS_EV_HELD_SUB     1345
 #define IDS_TIP_SCRUB       1280
 #define IDS_TIP_DONE        1281
 #define IDS_TIP_FAILED      1282
@@ -231,3 +237,5 @@
 #define IDS_EV_SIGNED_SUB   1318
 #define IDS_DRV_CARD_MISUSED 1319
 #define IDS_DRV_IS_MISUSED  1320
+#define IDS_DRV_CARD_TAKEN_BACK 1360
+#define IDS_DRV_CARD_BACK   1361

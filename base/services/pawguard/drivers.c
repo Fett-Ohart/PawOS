@@ -17,7 +17,9 @@
 
 #define MAX_DRIVERS     8192
 #define MAX_TICKETS     16
+#define MAX_PACKAGE     256         /* drivers in one. Any more only meet the door. */
 #define MAX_DEPTH       8
+#define STATE_BY_LIST   5                   /* only in the file: allowed, but not by a person */
 #define SERVICES_KEY    L"SYSTEM\\CurrentControlSet\\Services"
 #define OLD_START       L"PawGuardStart"    /* when a driver started before it was refused */
 #define UPDATES_KEY     L"SOFTWARE\\Rune Paw\\PawOS\\Updates"
@@ -31,6 +33,8 @@ typedef struct _DRIVER
     BOOL bLooked;                   /* the engines had a look since it came */
     BOOL bTold;                     /* the window knows */
     BOOL bEarly;                    /* it was running before the guard was */
+    BOOL bByList;                   /* nobody said yes to it, the checked list did */
+    BOOL bTakenBack;                /* the checked list had it, and has taken it back */
     BYTE Hash[PG_HASH_SIZE];
     PWSTR Path;                     /* Win32 */
 } DRIVER, *PDRIVER;
@@ -41,6 +45,8 @@ typedef struct _TICKET
     ULONGLONG Id;                   /* and the group of the new drivers in it */
     BOOL bWalked;
     BOOL bBad;
+    ULONG Count;
+    ULONGLONG Drivers[MAX_PACKAGE]; /* their Ids. The group isn't enough: the last one who asks takes it over. */
     WCHAR Path[PAWGUARD_MAX_PATH];
 } TICKET, *PTICKET;
 
@@ -86,6 +92,20 @@ FindHash(const BYTE *Hash)
 }
 
 /* Group 0 = on its own */
+static
+PDRIVER
+FindId(ULONGLONG Id)
+{
+    ULONG i;
+
+    for (i = 0; i < DriverCount; i++)
+    {
+        if (Drivers[i].Id == Id)
+            return &Drivers[i];
+    }
+    return NULL;
+}
+
 static
 PDRIVER
 AddDriver(const BYTE *Hash, PCWSTR Path, ULONG State, ULONGLONG Time, ULONGLONG Group)
@@ -167,7 +187,7 @@ LoadList(VOID)
     HANDLE hFile;
     PDRIVER Driver;
     ULONG State;
-    BOOL bSame;
+    BOOL bSame, bByList;
 
     hFile = CreateFileW(szList, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
@@ -193,13 +213,16 @@ LoadList(VOID)
                 continue;
             }
 
-            /* hash, blank, state, blank or + for "same package as the line before", time, blank, path */
-            if (!PgTextToHash(Line, Hash) || Line[64] != ' ' || Line[65] < '0' || Line[65] > '4' ||
+            /* hash, blank, state (5 = allowed by the checked list), blank or + for "same package as the line before", time, blank, path */
+            if (!PgTextToHash(Line, Hash) || Line[64] != ' ' || Line[65] < '0' || Line[65] > '5' ||
                 (Line[66] != ' ' && Line[66] != '+'))
             {
                 continue;
             }
             State = Line[65] - '0';
+            bByList = State == STATE_BY_LIST;
+            if (bByList)
+                State = PAWGUARD_DRIVER_ALLOWED;
             bSame = Line[66] == '+';
             Time = _strtoui64(Line + 67, &Blank, 16);
             if (*Blank != ' ' || !MultiByteToWideChar(CP_UTF8, 0, Blank + 1, -1, szPath, _countof(szPath)))
@@ -210,6 +233,7 @@ LoadList(VOID)
             if (!Driver)
                 break;
             Driver->bLooked = TRUE;
+            Driver->bByList = bByList;
             /* Asked once. From now on it is in the window, a card at every start would be a pest. */
             Driver->bTold = TRUE;
             LastGroup = Driver->Group;
@@ -247,7 +271,8 @@ SaveList(VOID)
             for (i = 0; i < DriverCount; i++)
             {
                 PgHashToText(Drivers[i].Hash, szHash);
-                StringCbPrintfA(Text + cbUsed, cbRoom - cbUsed, "%ls %lu%c%I64x ", szHash, Drivers[i].State,
+                StringCbPrintfA(Text + cbUsed, cbRoom - cbUsed, "%ls %lu%c%I64x ", szHash,
+                                Drivers[i].bByList ? STATE_BY_LIST : Drivers[i].State,
                                 i && Drivers[i].Group == LastGroup ? '+' : ' ', Drivers[i].Time);
                 cbUsed += strlen(Text + cbUsed);
                 cbUsed += WideCharToMultiByte(CP_UTF8, 0, Drivers[i].Path, -1, Text + cbUsed,
@@ -533,15 +558,29 @@ LookAtEarlyOnes(VOID)
 
 /* AT THE DOOR ****************************************************************/
 
+/* The lock is held. Lets a driver in that nobody has decided about. */
+static
+VOID
+LetInByList(PDRIVER Driver)
+{
+    Driver->State = PAWGUARD_DRIVER_ALLOWED;
+    Driver->bByList = TRUE;
+    Driver->bTakenBack = FALSE;
+    Driver->bTold = TRUE;
+    bChanged = TRUE;
+}
+
 BOOL
 PgDriverMayLoad(const BYTE *Hash, PCWSTR NtPath)
 {
     WCHAR szPath[PAWGUARD_MAX_PATH];
     BOOL bYes = TRUE;
     PDRIVER Driver;
+    CHAR Letter;
 
     if (!bUsable)
         return TRUE;
+    Letter = PgAskChecked(Hash);
 
     EnterCriticalSection(&DriverLock);
     Driver = FindHash(Hash);
@@ -553,6 +592,8 @@ PgDriverMayLoad(const BYTE *Hash, PCWSTR NtPath)
             Driver->State = PAWGUARD_DRIVER_ALLOWED;
             bChanged = TRUE;
         }
+        if (bCheck && Driver->State == PAWGUARD_DRIVER_WAITING && Letter == 'c')
+            LetInByList(Driver);
         bYes = !bCheck || Driver->State == PAWGUARD_DRIVER_PART || Driver->State == PAWGUARD_DRIVER_ALLOWED;
     }
     else
@@ -566,6 +607,13 @@ PgDriverMayLoad(const BYTE *Hash, PCWSTR NtPath)
         /* No room to remember it, so nobody could ever say yes to it */
         if (!Driver)
             bYes = TRUE;
+        else if (Driver->State == PAWGUARD_DRIVER_WAITING && Letter == 'c')
+        {
+            LetInByList(Driver);
+            bYes = TRUE;
+        }
+        else
+            Driver->bTakenBack = Letter == 'p';
     }
     LeaveCriticalSection(&DriverLock);
     SetEvent(hWork);
@@ -583,6 +631,64 @@ PgDriverIsAllowed(const BYTE *Hash)
     bAllowed = Driver && Driver->State == PAWGUARD_DRIVER_ALLOWED && Driver->bLooked;
     LeaveCriticalSection(&DriverLock);
     return bAllowed;
+}
+
+/* THE CHECKED LIST ***********************************************************/
+
+static BOOL IsForDevice(PCWSTR Path);
+
+/* There is a new list. Who waits may be on it by now, and it may have taken something back. */
+static
+VOID
+CompareWithChecked(VOID)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+    BYTE Hash[PG_HASH_SIZE];
+    PDRIVER Driver;
+    BOOL bDevice;
+    CHAR Letter;
+    ULONG i;
+
+    for (i = 0; WaitForSingleObject(hStop, 0) == WAIT_TIMEOUT; i++)
+    {
+        EnterCriticalSection(&DriverLock);
+        while (i < DriverCount && Drivers[i].State != PAWGUARD_DRIVER_WAITING && !Drivers[i].bByList)
+            i++;
+        if (i >= DriverCount)
+        {
+            LeaveCriticalSection(&DriverLock);
+            break;
+        }
+        CopyMemory(Hash, Drivers[i].Hash, sizeof(Hash));
+        StringCchCopyW(szPath, _countof(szPath), Drivers[i].Path);
+        LeaveCriticalSection(&DriverLock);
+
+        Letter = PgAskChecked(Hash);
+        if (!Letter)
+            continue;
+        bDevice = Letter == 'p' && IsForDevice(szPath);
+
+        EnterCriticalSection(&DriverLock);
+        Driver = FindHash(Hash);
+        if (Driver && Letter == 'c' && Driver->State == PAWGUARD_DRIVER_WAITING)
+        {
+            LetInByList(Driver);
+        }
+        else if (Driver && Letter == 'p' && Driver->bByList && !Driver->bTakenBack)
+        {
+            /* A card asks about it. Until then it stays out from the next start on, but not one for a
+               device: that could be the one that makes the picture. */
+            Driver->bTakenBack = TRUE;
+            Driver->bTold = FALSE;
+            if (!bDevice)
+            {
+                Driver->State = PAWGUARD_DRIVER_WAITING;
+                Driver->bByList = FALSE;
+            }
+            bChanged = TRUE;
+        }
+        LeaveCriticalSection(&DriverLock);
+    }
 }
 
 /* LOOKING INSIDE, BEFORE AND AFTER *******************************************/
@@ -654,18 +760,29 @@ TicketFile(PCWSTR Path, PVOID Context)
     PG_FINDING Finding;
     PDRIVER Driver;
     ULONG Verdict;
+    CHAR Letter;
 
     Verdict = LookAtFile(Path, FALSE, FALSE, &Finding);
     if (Verdict == PAWGUARD_VERDICT_BAD)
         Ticket->bBad = TRUE;
     if (Verdict != PAWGUARD_VERDICT_CLEAN)
         return;
+    Letter = PgAskChecked(Finding.Hash);
 
     EnterCriticalSection(&DriverLock);
     Driver = FindHash(Finding.Hash);
     if (!Driver)
     {
-        AddDriver(Finding.Hash, Path, bCheck ? PAWGUARD_DRIVER_WAITING : PAWGUARD_DRIVER_ALLOWED, Now(), Ticket->Id);
+        Driver = AddDriver(Finding.Hash, Path, bCheck ? PAWGUARD_DRIVER_WAITING : PAWGUARD_DRIVER_ALLOWED, Now(), Ticket->Id);
+        if (Driver && Driver->State == PAWGUARD_DRIVER_WAITING && Letter == 'c')
+            LetInByList(Driver);
+        else if (Driver)
+            Driver->bTakenBack = Letter == 'p';
+    }
+    else if (Driver->State == PAWGUARD_DRIVER_WAITING && Letter == 'c')
+    {
+        Driver->Group = Ticket->Id;
+        LetInByList(Driver);
     }
     else if (Driver->State == PAWGUARD_DRIVER_WAITING || Driver->State == PAWGUARD_DRIVER_REFUSED)
     {
@@ -673,12 +790,15 @@ TicketFile(PCWSTR Path, PVOID Context)
         Driver->State = PAWGUARD_DRIVER_WAITING;
         Driver->Group = Ticket->Id;
         Driver->bTold = FALSE;
+        Driver->bTakenBack = Letter == 'p';
         bChanged = TRUE;
     }
     else if (Driver->State == PAWGUARD_DRIVER_BAD)
     {
         Ticket->bBad = TRUE;
     }
+    if (Driver && Ticket->Count < MAX_PACKAGE)
+        Ticket->Drivers[Ticket->Count++] = Driver->Id;
     LeaveCriticalSection(&DriverLock);
 }
 
@@ -709,6 +829,8 @@ WalkTickets(VOID)
         {
             Tickets[i].bWalked = TRUE;
             Tickets[i].bBad = Ticket.bBad;
+            Tickets[i].Count = Ticket.Count;
+            CopyMemory(Tickets[i].Drivers, Ticket.Drivers, sizeof(Ticket.Drivers));
         }
         LeaveCriticalSection(&DriverLock);
     }
@@ -721,12 +843,14 @@ PgAskDriver(PCWSTR Path, PULONGLONG Id)
 
     /* Ticket 0 is always a yes */
     *Id = 0;
-    if (!bUsable)
+    /* While the guard gets to know PawOS's own drivers, minutes long, nobody is turned away */
+    if (!bUsable || bTakeAll)
         return ERROR_SUCCESS;
     EnterCriticalSection(&DriverLock);
     Ticket = &Tickets[NextTicket++ % MAX_TICKETS];
     Ticket->Id = *Id = NextId++;
     Ticket->bWalked = Ticket->bBad = FALSE;
+    Ticket->Count = 0;
     StringCchCopyW(Ticket->Path, _countof(Ticket->Path), Path);
     LeaveCriticalSection(&DriverLock);
     SetEvent(hWork);
@@ -737,6 +861,7 @@ DWORD
 PgDriverAnswer(ULONGLONG Id, PULONG pAnswer)
 {
     DWORD dwError = ERROR_NOT_FOUND;
+    PDRIVER Driver;
     ULONG i, j;
 
     EnterCriticalSection(&DriverLock);
@@ -747,15 +872,17 @@ PgDriverAnswer(ULONGLONG Id, PULONG pAnswer)
 
         dwError = ERROR_SUCCESS;
         *pAnswer = Tickets[i].bBad ? PAWGUARD_ASK_BAD : Tickets[i].bWalked ? PAWGUARD_ASK_YES : PAWGUARD_ASK_WAIT;
-        for (j = 0; *pAnswer != PAWGUARD_ASK_BAD && j < DriverCount; j++)
+        for (j = 0; *pAnswer != PAWGUARD_ASK_BAD && j < Tickets[i].Count; j++)
         {
-            if (Drivers[j].Group != Id)
+            Driver = FindId(Tickets[i].Drivers[j]);
+            if (!Driver)
                 continue;
-            if (Drivers[j].State == PAWGUARD_DRIVER_BAD)
+            if (Driver->State == PAWGUARD_DRIVER_BAD)
                 *pAnswer = PAWGUARD_ASK_BAD;
-            else if (Drivers[j].State == PAWGUARD_DRIVER_REFUSED)
+            else if (Driver->State == PAWGUARD_DRIVER_REFUSED)
                 *pAnswer = PAWGUARD_ASK_NO;
-            else if (*pAnswer == PAWGUARD_ASK_YES && (Drivers[j].State == PAWGUARD_DRIVER_WAITING || !Drivers[j].bLooked))
+            else if (*pAnswer == PAWGUARD_ASK_YES && (Driver->State == PAWGUARD_DRIVER_WAITING || !Driver->bLooked) &&
+                     Driver->State != PAWGUARD_DRIVER_PART)
                 *pAnswer = PAWGUARD_ASK_WAIT;
         }
         break;
@@ -773,7 +900,7 @@ FillItem(const DRIVER *Driver, PPAWGUARD_ITEM Item)
     Item->Id = Driver->Id;
     Item->Time = Driver->Time;
     Item->Level = Driver->State;
-    Item->Done = Driver->bEarly;
+    Item->Done = (Driver->bEarly ? PAWGUARD_EARLY : 0) | (Driver->bTakenBack ? PAWGUARD_TAKEN_BACK : 0);
     Item->Name[0] = 0;
     PgIsMisused(Driver->Hash, Item->Name, _countof(Item->Name));
     StringCchCopyW(Item->Path, _countof(Item->Path), Driver->Path);
@@ -788,8 +915,11 @@ PgNextDriver(PPAWGUARD_ITEM Item)
     EnterCriticalSection(&DriverLock);
     for (i = 0; bCheck && i < DriverCount && dwError != ERROR_SUCCESS; i++)
     {
-        if (Drivers[i].bTold || Drivers[i].State != PAWGUARD_DRIVER_WAITING)
+        if (Drivers[i].bTold || (Drivers[i].State != PAWGUARD_DRIVER_WAITING &&
+                                 !(Drivers[i].State == PAWGUARD_DRIVER_ALLOWED && Drivers[i].bTakenBack)))
+        {
             continue;
+        }
 
         /* One question for a whole package, once all of it was looked at */
         for (j = 0; j < MAX_TICKETS; j++)
@@ -901,6 +1031,16 @@ FindService(PCWSTR Name, PCWSTR Path, HKEY hKey, PVOID Context)
     RegQueryValueExW(hKey, L"Start", NULL, &dwType, (PBYTE)&Start->Begin, &cb);
     Start->bDevice = HasDevice(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum", 0, Name);
     return FALSE;
+}
+
+static
+BOOL
+IsForDevice(PCWSTR Path)
+{
+    START Start = { Path };
+
+    WalkServices(FindService, &Start);
+    return Start.bFound && Start.bDevice;
 }
 
 static
@@ -1038,6 +1178,8 @@ PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart)
         else
             Drivers[i].State = bAllow ? PAWGUARD_DRIVER_ALLOWED : PAWGUARD_DRIVER_REFUSED;
         Drivers[i].bTold = TRUE;
+        /* From now on this is a person's answer, and the checked list has no say any more */
+        Drivers[i].bByList = Drivers[i].bTakenBack = FALSE;
         bChanged = TRUE;
     }
     LeaveCriticalSection(&DriverLock);
@@ -1088,6 +1230,7 @@ DriverThread(PVOID Parameter)
     ULONG Turn, LastTurn = PgEngineTurn();
     DWORD dwWait, dwSince = GetTickCount();
     BOOL bAgain = FALSE;
+    LONG Checked = 0;
 
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     if (bTakeAll)
@@ -1104,6 +1247,11 @@ DriverThread(PVOID Parameter)
     do
     {
         WalkTickets();
+        if (Checked != PgCheckedTurn())
+        {
+            Checked = PgCheckedTurn();
+            CompareWithChecked();
+        }
         LookInside(FALSE);
 
         /* New virus lists: look at everything again, once the PC has settled */

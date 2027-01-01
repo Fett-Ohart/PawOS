@@ -54,6 +54,7 @@ VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
 /* A driver of a real product, but attackers like to use it. Name: what the list calls it. */
 BOOL PgIsMisused(const BYTE *Hash, PWSTR Name, ULONG cchName);
+BOOL PgIsListed(const BYTE *Hash);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
 BOOL PgTextToHash(PCSTR Text, BYTE *Hash);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
@@ -92,6 +93,8 @@ DWORD PgForgetNotes(PCWSTR Path);
 DWORD PgNotesFile(PWSTR Path, SIZE_T cchPath);
 DWORD PgNextBark(PPAWGUARD_ITEM Item);
 DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
+/* Notices programs that scramble one document after the other. Belongs to the scanner, not to the dog. */
+VOID PgWatchDocuments(BOOL bOn);
 /* A question for the user: the scanner doesn't like a program that a known maker signed */
 VOID PgDoubt(PCWSTR NtPath, const PG_FINDING *Finding);
 /* Not another word about this program */
@@ -112,6 +115,12 @@ DWORD PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart);
 VOID PgSetDriverCheck(BOOL bOn);
 BOOL PgDriverCheckOn(VOID);
 VOID PgTakeLoadedDrivers(VOID);
+
+/* checked.c: what the driver review says about a driver */
+VOID PgInitChecked(VOID);
+VOID PgLoadChecked(VOID);
+LONG PgCheckedTurn(VOID);
+CHAR PgAskChecked(const BYTE *Hash);    /* 'c' = checked, 'p' = taken back, 0 = it doesn't know */
 
 /* service.c: locks a bad file up and puts it on the list for the window */
 VOID PgHandleBadFile(PCWSTR NtPath, const PG_FINDING *Finding);
