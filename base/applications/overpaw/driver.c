@@ -130,9 +130,30 @@ static void known_version(int vendor, const WCHAR *raw, char *out, int size)
         _snprintf(out, size - 1, "%c%c%c.%c%c", (char)digits[n - 5], (char)digits[n - 4], (char)digits[n - 3], (char)digits[n - 2], (char)digits[n - 1]);
 }
 
+/* Was this driver put in after PawOS started? Only then a restart can help. Its INF was copied on that day. */
+static BOOL since_start(const WCHAR *inf)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    WCHAR path[MAX_PATH];
+    FILETIME ft;
+    ULARGE_INTEGER now, made;
+    UINT n = GetWindowsDirectoryW(path, MAX_PATH - 40);
+
+    if (!n || n >= MAX_PATH - 40 || !inf[0] || lstrlenW(inf) > 30)
+        return FALSE;
+    lstrcatW(path, L"\\inf\\");
+    lstrcatW(path, inf);
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a))
+        return FALSE;
+    GetSystemTimeAsFileTime(&ft);
+    now.LowPart = ft.dwLowDateTime, now.HighPart = ft.dwHighDateTime;
+    made.LowPart = a.ftCreationTime.dwLowDateTime, made.HighPart = a.ftCreationTime.dwHighDateTime;
+    return made.QuadPart + GetTickCount64() * 10000 > now.QuadPart;
+}
+
 static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
 {
-    WCHAR t[512], provider[96] = L"", version[32] = L"", date[32] = L"";
+    WCHAR t[512], provider[96] = L"", version[32] = L"", date[32] = L"", inf[64] = L"";
     const WCHAR *p;
     const char *title;
     int i;
@@ -175,6 +196,7 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
         value(key, L"ProviderName", provider, ARRAYSIZE(provider));
         value(key, L"DriverVersion", version, ARRAYSIZE(version));
         value(key, L"DriverDate", date, ARRAYSIZE(date));
+        value(key, L"InfPath", inf, ARRAYSIZE(inf));
         RegCloseKey(key);
     }
     known_version(d->vendor, version, d->version, sizeof(d->version));
@@ -193,6 +215,7 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
             else if (status & DN_HAS_PROBLEM)
                 d->problem = (int)problem;
         }
+        d->fresh = d->driver == DRIVER_ASLEEP && since_start(inf);
     }
     for (i = 0; i < MAX_DOORS && d->driver == DRIVER_NONE; i++)
         if ((int)Doors[i].vendor == d->vendor && (int)Doors[i].device == d->device && (d->bus < 0 || (int)Doors[i].bus == d->bus))

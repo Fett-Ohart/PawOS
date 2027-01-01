@@ -21,6 +21,7 @@ typedef struct FOUND
     int vendor, device, revision, bus, driver;
     BOOL inside; /* sits in the processor */
     int problem; /* PawOS's number for why it doesn't run, or 0 */
+    BOOL fresh;  /* installed since PawOS was started */
     char name[96], version[32], date[32];
     WCHAR service[64];
 } FOUND;

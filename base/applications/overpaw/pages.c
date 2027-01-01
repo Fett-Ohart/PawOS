@@ -203,20 +203,30 @@ static const char *runs_on(const CARD *c)
              c->vendor == VENDOR_AMD ? "AMD driver" : c->vendor == VENDOR_NVIDIA ? "NVIDIA driver" : c->vendor == VENDOR_INTEL ? "Intel driver" : "driver");
 }
 
-/* Cards that Overpaw can't talk to, and why. */
-static void silent_cards(void)
+/* Cards that Overpaw can't talk to, and why. Says how many it told about. */
+static int silent_cards(void)
 {
-    int i;
+    int i, told = 0;
     for (i = 0; i < FoundCount; i++)
     {
         const FOUND *d = &Found[i];
         if (d->driver == DRIVER_ASLEEP)
+        {
+            char why[40] = "";
+            if (d->problem)
+                _snprintf(why, sizeof(why) - 1, " (code %d)", d->problem);
             ui_note(f("%s: %s's own driver is installed, but it isn't running", d->name, maker_name(d->vendor)),
-                    d->problem ? f("PawOS couldn't start it (code %d). Right after installing, a restart often helps. The screen works through the plain driver until then.", d->problem)
-                               : "Right after installing, a restart often helps. The screen works through the plain driver until then.", Skin.warn);
+                    f(d->fresh ? "PawOS hasn't got it started yet%s. It's new here, so restart the PC once. Until then the screen works through the plain driver."
+                               : "PawOS couldn't start it%s. The screen works through the plain driver, and this card's pages fill up by themselves once its driver runs.", why), Skin.warn);
+            told++;
+        }
         else if (d->driver == DRIVER_NONE)
-            ui_note(d->name, "It's in this PC, but no driver for it runs yet.", Skin.info);
+        {
+            ui_note(d->name, "It's in this PC, but no driver for it runs yet. Its pages fill up by themselves once one does.", Skin.info);
+            told++;
+        }
     }
+    return told;
 }
 
 /* Everything the maker's driver says beyond the graphs. */
@@ -242,8 +252,8 @@ static void other_facts(const CARD *c)
 static void no_card(void)
 {
     float w = ui_button_width("Try a pretend card");
-    silent_cards();
-    ui_note("No graphics card's own driver is running yet",
+    if (!silent_cards())
+        ui_note("No graphics card's own driver is running yet",
             "PawOS is still learning to run them. Everything about this PC and its screen works today; the card's own pages fill up "
             "by themselves once a driver answers.", Skin.warn);
     if (ui_button(Ui.left, Ui.y, w, "Try a pretend card", MAIN))
