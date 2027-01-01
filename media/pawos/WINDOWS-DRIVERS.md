@@ -20,6 +20,8 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | Red Hat's display-only driver viogpudo (virtio-win) | not used | yes | works: draws the desktop at the monitor's own size |
 | ASUS FX505DT touchpad, Bluetooth | finish | yes | not seen, there is no such device in the virtual machine |
 | ASUS FX505DT sound, radio switch | finish | yes | not seen, there is no such device in the virtual machine |
+| Common ASUS board's sound (Realtek) | finishes, its own log says result 0 | yes | not seen, there is no such device in the virtual machine |
+| Common ASUS board's network cable (Realtek) | says it isn't for this system, rightly: that download holds only Windows 11 files, PawOS counts as Windows 10 | | |
 
 ## What can't work yet
 
