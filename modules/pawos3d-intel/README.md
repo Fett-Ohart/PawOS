@@ -43,6 +43,14 @@ for 32-bit programs; give that an OUT of its own, and `HOST=` the first OUT save
 Programs find the driver through a value with the .json's full path (REG_DWORD 0) under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`,
 32-bit ones under `HKLM\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers`. Give 32-bit libraries their own places with `../pawos3d/tools/rebase.py FOLDER`.
 
+## The kits
+
+- `kit/` is the folder **paw-intel** for a live stick: start i915 by hand behind the running picture, then three cubes (Vulkan, DirectX 11, 32-bit DirectX 9), and two logs.
+  Beside the scripts belong `lxi915.sys`, `careful.exe`, `lxwatch.sys`, and the folders `3d` and `3d32`.
+- The GameKit (`../pawos3d/kit`) has the step `6-try-the-intel-chip` for games.
+
+Both ran from a live stick in the pretend Comet Lake laptop, its panel lit by the "BIOS" first. No real chip yet.
+
 ## What had to change
 
 - **Bits in structures.** Compilers for Windows pack them differently, and Intel's shader compiler checks the size: `-mno-ms-bitfields`.

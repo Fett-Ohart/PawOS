@@ -50,6 +50,8 @@ What the newer one showed the same day:
   smaller sizes than its own; the card stretches them.
 - **A monitor may come and go while PawOS runs**, with both drivers: plugged into the laptop and out again, and as a PC's only screen. In QEMU's monitor
   `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable, `screendump FILE intel 1` takes a picture of that screen.
+- A real laptop's panel is lit by its BIOS before any driver starts. For that: while the panel is lit by the driver, `qom-set /machine/peripheral/intel bios save:FILE` keeps the state;
+  in a fresh VM, before the driver starts, `qom-set /machine/peripheral/intel bios FILE` lights the panel from stolen memory (coloured bands). i915 finds that picture and keeps it.
   If the desktop is only on a monitor whose cable comes out, it moves to the laptop's own screen.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
 

@@ -24,7 +24,8 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 **Not tried:** a real graphics card, The Sims 2, any game downloaded through Steam.
 
-`kit/` is the GameKit: double-click steps for trying Steam games, 64-bit and 32-bit, on a real PC (get ready, play, save the logs, try the AMD chip, take the parts out again).
+`kit/` is the GameKit: double-click steps for trying Steam games, 64-bit and 32-bit, on a real PC (get ready, play, save the logs, try the AMD chip, try the Intel chip, take the parts out again).
+It also runs straight from a live stick: there the stick is drive C, the kit already lies in `C:\GameKit`, and step 1 copies nothing (it used to delete the kit).
 `play.c` finds the installed games and puts the parts next to the chosen one.
 `pawdrm/` lets libdrm talk to the graft's `\\.\PawCard0`; `tools/build-radv.sh MESA LIBDRM OUT` builds AMD's Vulkan driver on top.
 
