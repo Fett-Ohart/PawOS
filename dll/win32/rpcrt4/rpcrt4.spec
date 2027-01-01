@@ -128,6 +128,8 @@
 @ stdcall NDRSContextUnmarshallEx(ptr ptr long)
 @ stub NDRcopy
 @ varargs -arch=win64 Ndr64AsyncClientCall(ptr long ptr)
+@ stdcall -arch=win64 Ndr64AsyncServerCall64(ptr) Ndr64AsyncServerCallAll
+@ stdcall -arch=win64 Ndr64AsyncServerCallAll(ptr)
 @ stdcall NdrAllocate(ptr long)
 @ varargs NdrAsyncClientCall(ptr ptr)
 @ stdcall NdrAsyncServerCall(ptr)
@@ -309,6 +311,7 @@
 @ stdcall NdrSimpleTypeMarshall(ptr ptr long)
 @ stdcall NdrSimpleTypeUnmarshall(ptr ptr long)
 @ stdcall NdrStubCall2(ptr ptr ptr ptr)
+@ stdcall -arch=win64 NdrStubCall3(ptr ptr ptr ptr)
 @ stdcall NdrStubCall(ptr ptr ptr ptr)
 @ stdcall NdrStubForwardingFunction(ptr ptr ptr ptr)
 @ stdcall NdrStubGetBuffer(ptr ptr ptr)

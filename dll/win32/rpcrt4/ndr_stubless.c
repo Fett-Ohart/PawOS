@@ -1220,6 +1220,30 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
     return retval_ptr;
 }
 
+static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
+    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
+
+/* A 64-bit server made for both NDR and NDR64 has one description per syntax
+ * and no ProcString of its own. Connections always agree on plain NDR here. */
+static PFORMAT_STRING server_proc_format( const MIDL_SERVER_INFO *info, ULONG proc )
+{
+    ULONG_PTR i;
+
+    if (info->ProcString) return info->ProcString + info->FmtStringOffset[proc];
+
+    for (i = 0; i < info->nCount; ++i)
+    {
+        const MIDL_SYNTAX_INFO *syntax = &info->pSyntaxInfo[i];
+
+        if (!memcmp( &syntax->TransferSyntax, &ndr_syntax_id, sizeof(ndr_syntax_id) ))
+            return syntax->ProcString + syntax->FmtStringOffset[proc];
+    }
+
+    ERR("server only speaks NDR64\n");
+    RpcRaiseException( RPC_S_UNSUPPORTED_TRANS_SYN );
+    return NULL;
+}
+
 /***********************************************************************
  *            NdrStubCall2 [RPCRT4.@]
  *
@@ -1268,7 +1292,7 @@ LONG WINAPI NdrStubCall2(
         pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 
     pStubDesc = pServerInfo->pStubDesc;
-    pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
+    pFormat = server_proc_format( pServerInfo, pRpcMsg->ProcNum );
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
     if (pProcHeader->Oi_flags & Oi_OBJECT_PROC)
@@ -1523,8 +1547,19 @@ void WINAPI NdrServerCall( PRPC_MESSAGE msg )
  */
 void WINAPI NdrServerCallAll( PRPC_MESSAGE msg )
 {
-    FIXME("%p stub\n", msg);
+    NdrServerCall2( msg );
 }
+
+#ifdef _WIN64
+/***********************************************************************
+ *            NdrStubCall3 [RPCRT4.@]
+ */
+LONG WINAPI NdrStubCall3( struct IRpcStubBuffer *This, struct IRpcChannelBuffer *channel,
+                          PRPC_MESSAGE msg, DWORD *phase )
+{
+    return NdrStubCall2( This, channel, msg, phase );
+}
+#endif
 
 /* Helper for ndr_async_client_call, to factor out the part that may or may not be
  * guarded by a try/except block. */
@@ -1933,7 +1968,7 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 
     pStubDesc = pServerInfo->pStubDesc;
-    pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
+    pFormat = server_proc_format( pServerInfo, pRpcMsg->ProcNum );
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
     TRACE("NDR Version: 0x%lx\n", pStubDesc->Version);
@@ -2094,6 +2129,17 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
                          pOIFHeader);
 }
 
+#ifdef _WIN64
+/***********************************************************************
+ *            Ndr64AsyncServerCallAll [RPCRT4.@]
+ *            Ndr64AsyncServerCall64  [RPCRT4.@]
+ */
+void RPC_ENTRY Ndr64AsyncServerCallAll( PRPC_MESSAGE msg )
+{
+    NdrAsyncServerCall( msg );
+}
+#endif
+
 RPC_STATUS NdrpCompleteAsyncServerCall(RPC_ASYNC_STATE *pAsync, void *Reply)
 {
     /* pointer to start of stack where arguments start */
@@ -2180,9 +2226,6 @@ RPC_STATUS NdrpCompleteAsyncServerCall(RPC_ASYNC_STATE *pAsync, void *Reply)
 
     return S_OK;
 }
-
-static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
-    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
 
 LONG_PTR CDECL ndr64_client_call( MIDL_STUBLESS_PROXY_INFO *info,
         ULONG proc, void *retval, void **stack_top )
