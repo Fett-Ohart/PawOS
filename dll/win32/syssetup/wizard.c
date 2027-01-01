@@ -620,7 +620,8 @@ DoWriteInstallationType(INSTALLATION_TYPE nOption)
     }
 
     /* write Control Windows CSDVersion */
-    dwValue = pData->CSDVersion;
+    /* Windows 10 has no service packs, installers and drivers get confused by one */
+    dwValue = (SharedUserData->NtMajorVersion >= 10) ? 0 : pData->CSDVersion;
     cbData = sizeof(dwValue);
     error = RegSetValueExW(hKey, L"CSDVersion", 0, REG_DWORD, (const BYTE *)&dwValue, cbData);
     if (error)
