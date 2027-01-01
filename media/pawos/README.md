@@ -26,12 +26,12 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [SCREENS.md](SCREENS.md) is about several screens: Win+P, Display settings, and how one desktop gets onto all of them.
+[PICTURES.md](PICTURES.md) is about WebP, AVIF and iPhone (HEIC) pictures, and why two of them need the extras.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 [EXTRAS.md](EXTRAS.md) is about files that others own: how Setup asks, and where PawOS gets them.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
 [WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.
-[PICTURES.md](PICTURES.md) is about WebP pictures, and why iPhone pictures (HEIC) are still waiting.
 [TASKS.md](TASKS.md) is about Scheduled Tasks: programs that run by themselves.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.

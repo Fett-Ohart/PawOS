@@ -79,6 +79,7 @@
 #define IDS_SETASDESKBG 101
 #define IDS_NOPREVIEW   102
 #define IDS_NOHEIC      103
+#define IDS_GETDECODER  104
 #define IDS_PREVIEW     550
 
 /* Friendly File Type Names */
@@ -91,6 +92,7 @@
 #define IDS_WMF_FILE    307
 #define IDS_WEBP_FILE   308
 #define IDS_HEIC_FILE   309
+#define IDS_AVIF_FILE   310
 
 /* Tooltips strings */
 #define IDS_TOOLTIP_PREV_PIC   400

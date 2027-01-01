@@ -1331,6 +1331,23 @@ static struct decoder_pattern const webp_patterns[] = {
     {0}
 };
 
+/* AVIF: avif for one picture, avis for a moving one. HEIC: heic, and heix with more colors. */
+static const BYTE avif_magic[12] = {0,0,0,0,'f','t','y','p','a','v','i','f'};
+static const BYTE avis_magic[12] = {0,0,0,0,'f','t','y','p','a','v','i','s'};
+static const BYTE heic_magic[12] = {0,0,0,0,'f','t','y','p','h','e','i','c'};
+static const BYTE heix_magic[12] = {0,0,0,0,'f','t','y','p','h','e','i','x'};
+static const BYTE mif1_magic[12] = {0,0,0,0,'f','t','y','p','m','i','f','1'};
+static const BYTE heif_mask[12] = {0,0,0,0,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff};
+
+static struct decoder_pattern const heif_patterns[] = {
+    {12,0,avif_magic,heif_mask,0},
+    {12,0,avis_magic,heif_mask,0},
+    {12,0,heic_magic,heif_mask,0},
+    {12,0,heix_magic,heif_mask,0},
+    {12,0,mif1_magic,heif_mask,0},
+    {0}
+};
+
 static struct regsvr_decoder const decoder_list[] = {
     {   &CLSID_WICBmpDecoder,
 	"The Wine Project",
@@ -1419,6 +1436,17 @@ static struct regsvr_decoder const decoder_list[] = {
 	".tif;.tiff",
 	tiff_decode_formats,
 	tiff_patterns
+    },
+    {   &CLSID_WICHeifDecoder, /* reads AVIF in Windows, too */
+	"The Wine Project",
+	"HEIF Decoder",
+	"1.0.0.0",
+	&GUID_VendorMicrosoft,
+	&GUID_ContainerFormatHeif,
+	"image/heic,image/heif,image/avif",
+	".heic,.heif,.avif",
+	webp_formats,
+	heif_patterns
     },
     {   &CLSID_WICWebpDecoder,
 	"The Wine Project",

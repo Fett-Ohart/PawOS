@@ -361,6 +361,16 @@ HKCR,"webpfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
 HKCR,"webpfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
 HKCR,"webpfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
 
+; AVIF Images
+HKCR,".avif","",0x00000000,"aviffile"
+HKCR,".avif","Content Type",0x00000000,"image/avif"
+HKCR,".avif","PerceivedType",0x00000000,"image"
+HKCR,"aviffile","",0x00000000,"AVIF Image"
+HKCR,"aviffile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-310"
+HKCR,"aviffile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
+HKCR,"aviffile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
+HKCR,"aviffile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
+
 ; iPhone Images. The viewer shows them once a reader is there, and says what to do until then
 HKCR,".heic","",0x00000000,"heicfile"
 HKCR,".heic","Content Type",0x00000000,"image/heic"

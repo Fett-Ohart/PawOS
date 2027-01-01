@@ -1,0 +1,20 @@
+libavif 1.4.2, the Alliance for Open Media's AVIF library, BSD licence (LICENSE, with those of its parts).
+From https://deb.debian.org/debian/pool/main/liba/libavif/libavif_1.4.2.orig.tar.gz
+SHA-256: 2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+
+PawOS only reads, so only the reading half is here, linked into windowscodecs.dll.
+third_party/libyuv is the small part of Google's libyuv that comes with libavif (LICENSE has its terms).
+dav1d has the headers of dav1d 1.6.0 (BSD, dav1d/COPYING), unchanged.
+
+There are NO decoders in here. This only understands the files. The picture data is unpacked by dav1d (AV1, for AVIF)
+or libde265 (HEVC, for HEIC), which src/pawos_extras.c loads from "%ProgramFiles%\PawOS Extras" if the user has them.
+media/pawos/PICTURES.md says why.
+
+Our changes, all marked with AVIF_CODEC_LIBDE265 or "PawOS":
+- src/read.c, src/avif.c, include/avif/avif.h, include/avif/internal.h: HEIC. The files are built like AVIF, with "hvc1"
+  and "hvcC" in place of "av01" and "av1C".
+- new: src/codec_libde265.c, src/pawos_extras.c, include/pawos_extras.h
+
+Updating: copy the same files from the new release, bring the changes over (diff against the release named above), fix the
+numbers above and in "media/doc/3rd Party Files.txt". When dav1d's main API version changes (7 now), take its new headers
+and the new dav1d.dll together. Pictures come from strangers, so new versions matter.
