@@ -1147,6 +1147,69 @@ Ndis6ControlDemuxDispatch(
     return Status;
 }
 
+/* A driver may hand NdisRegisterDeviceEx the handle of its registration (a
+ * miniport or a filter driver) or, from MiniportInitializeEx on, the one of the
+ * adapter. Returns the driver object behind it, or NULL for any other handle. */
+static PDRIVER_OBJECT
+Ndis6DriverObjectFromHandle(
+    _In_ NDIS_HANDLE NdisHandle)
+{
+    extern LIST_ENTRY AdapterListHead;
+    extern KSPIN_LOCK AdapterListLock;
+    PDRIVER_OBJECT    DriverObject = NULL;
+    PLIST_ENTRY       Entry;
+    KIRQL             OldIrql;
+
+    /* These two lists are only set up when the first driver of the kind comes */
+    if (g_Ndis6DriverList.Flink != NULL)
+    {
+        KeAcquireSpinLock(&g_Ndis6DriverListLock, &OldIrql);
+        for (Entry = g_Ndis6DriverList.Flink; Entry != &g_Ndis6DriverList; Entry = Entry->Flink)
+        {
+            PNDIS6_DRIVER_BLOCK Block = CONTAINING_RECORD(Entry, NDIS6_DRIVER_BLOCK, ListEntry);
+            if ((NDIS_HANDLE)Block == NdisHandle)
+            {
+                DriverObject = Block->DriverObject;
+                break;
+            }
+        }
+        KeReleaseSpinLock(&g_Ndis6DriverListLock, OldIrql);
+    }
+
+    if (DriverObject == NULL && g_Ndis6FilterDriverList.Flink != NULL)
+    {
+        KeAcquireSpinLock(&g_Ndis6FilterDriverListLock, &OldIrql);
+        for (Entry = g_Ndis6FilterDriverList.Flink; Entry != &g_Ndis6FilterDriverList; Entry = Entry->Flink)
+        {
+            PNDIS6_FILTER_DRIVER_BLOCK Block = CONTAINING_RECORD(Entry, NDIS6_FILTER_DRIVER_BLOCK, ListEntry);
+            if ((NDIS_HANDLE)Block == NdisHandle)
+            {
+                DriverObject = Block->DriverObject;
+                break;
+            }
+        }
+        KeReleaseSpinLock(&g_Ndis6FilterDriverListLock, OldIrql);
+    }
+
+    if (DriverObject == NULL)
+    {
+        KeAcquireSpinLock(&AdapterListLock, &OldIrql);
+        for (Entry = AdapterListHead.Flink; Entry != &AdapterListHead; Entry = Entry->Flink)
+        {
+            PLOGICAL_ADAPTER Adapter = CONTAINING_RECORD(Entry, LOGICAL_ADAPTER, ListEntry);
+            if ((NDIS_HANDLE)Adapter == NdisHandle)
+            {
+                if (Adapter->IsNdis6 && NDIS6_EXT(Adapter) != NULL && NDIS6_EXT(Adapter)->DriverBlock != NULL)
+                    DriverObject = NDIS6_EXT(Adapter)->DriverBlock->DriverObject;
+                break;
+            }
+        }
+        KeReleaseSpinLock(&AdapterListLock, OldIrql);
+    }
+
+    return DriverObject;
+}
+
 NDIS_STATUS
 NTAPI
 NdisRegisterDeviceEx(
@@ -1161,7 +1224,6 @@ NdisRegisterDeviceEx(
     PDEVICE_OBJECT          Device       = NULL;
     NTSTATUS                Status;
     ULONG                   i;
-    KIRQL                   OldIrql;
 
     if (Attrs == NULL || pDeviceObject == NULL || NdisDeviceHandle == NULL ||
         Attrs->DeviceName == NULL || Attrs->MajorFunctions == NULL)
@@ -1169,27 +1231,10 @@ NdisRegisterDeviceEx(
         return NDIS_STATUS_INVALID_PARAMETER;
     }
 
-    /* Resolve the caller's own driver object. For a miniport, NdisHandle is the
-     * NDIS6_DRIVER_BLOCK returned by NdisMRegisterMiniportDriver; validate it
-     * against the registered-driver list and use ITS driver object. Using the
-     * wrong driver object cross-installs a control driver's handlers over an
-     * unrelated device (e.g. another driver's \Device\Nwifi), which then faults
-     * inside that driver's handler. */
-    KeAcquireSpinLock(&g_Ndis6DriverListLock, &OldIrql);
-    for (PLIST_ENTRY Entry = g_Ndis6DriverList.Flink;
-         Entry != &g_Ndis6DriverList;
-         Entry = Entry->Flink)
-    {
-        PNDIS6_DRIVER_BLOCK Block =
-            CONTAINING_RECORD(Entry, NDIS6_DRIVER_BLOCK, ListEntry);
-        if ((NDIS_HANDLE)Block == NdisHandle)
-        {
-            DriverObject = Block->DriverObject;
-            break;
-        }
-    }
-    KeReleaseSpinLock(&g_Ndis6DriverListLock, OldIrql);
-
+    /* Use the caller's own driver object, never another one: that would
+     * cross-install a control driver's handlers over an unrelated device (e.g.
+     * another driver's \Device\Nwifi), which then faults in that handler. */
+    DriverObject = Ndis6DriverObjectFromHandle(NdisHandle);
     if (DriverObject == NULL)
         return NDIS_STATUS_INVALID_PARAMETER;
 
@@ -1232,10 +1277,26 @@ NdisRegisterDeviceEx(
         Status = IoCreateSymbolicLink(Attrs->SymbolicName, Attrs->DeviceName);
         if (NT_SUCCESS(Status))
         {
-            CtlDev->SymbolicName         = *Attrs->SymbolicName;
-            CtlDev->SymbolicLinkCreated  = TRUE;
+            /* The name is needed again at the end, the caller's copy may be
+             * gone by then */
+            CtlDev->SymbolicName.Buffer = ExAllocatePoolWithTag(
+                PagedPool, max(Attrs->SymbolicName->Length, sizeof(WCHAR)), NDIS6_CTL_DEV_TAG);
+            if (CtlDev->SymbolicName.Buffer != NULL)
+            {
+                CtlDev->SymbolicName.MaximumLength = Attrs->SymbolicName->Length;
+                RtlCopyUnicodeString(&CtlDev->SymbolicName, Attrs->SymbolicName);
+                CtlDev->SymbolicLinkCreated = TRUE;
+            }
+            else
+            {
+                IoDeleteSymbolicLink(Attrs->SymbolicName);
+            }
         }
-        /* Symbolic link failure is non-fatal. */
+        else
+        {
+            /* Not fatal, but programs won't find the device */
+            DbgPrint("NDIS6: no symbolic link '%wZ', status 0x%08lx\n", Attrs->SymbolicName, Status);
+        }
     }
 
     CtlDev->DeviceObject = Device;
@@ -1265,7 +1326,10 @@ NdisDeregisterDeviceEx(
     KeReleaseSpinLock(&g_Ndis6CtlDevLock, OldIrql);
 
     if (CtlDev->SymbolicLinkCreated)
+    {
         IoDeleteSymbolicLink(&CtlDev->SymbolicName);
+        ExFreePoolWithTag(CtlDev->SymbolicName.Buffer, NDIS6_CTL_DEV_TAG);
+    }
     if (CtlDev->DeviceObject != NULL)
         IoDeleteDevice(CtlDev->DeviceObject);
 

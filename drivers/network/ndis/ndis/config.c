@@ -124,6 +124,7 @@ NdisWriteConfiguration(
     ULONG ParameterType;
     ULONG DataSize;
     PVOID Data;
+    PVOID Copy = NULL;
     WCHAR Buff[11];
 
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
@@ -156,8 +157,22 @@ NdisWriteConfiguration(
              }
              break;
         case NdisParameterString:
+            /* The registry wants the zero at the end, the length doesn't count it */
+            ParameterType = REG_SZ;
+            DataSize = ParameterValue->ParameterData.StringData.Length;
+            Copy = ExAllocatePoolZero(PagedPool, DataSize + sizeof(WCHAR), TAG_CONFIG);
+            if (!Copy)
+            {
+                *Status = NDIS_STATUS_RESOURCES;
+                return;
+            }
+            RtlCopyMemory(Copy, ParameterValue->ParameterData.StringData.Buffer, DataSize);
+            Data = Copy;
+            DataSize += sizeof(WCHAR);
+            break;
+
         case NdisParameterMultiString:
-            ParameterType = (ParameterValue->ParameterType == NdisParameterString) ? REG_SZ : REG_MULTI_SZ;
+            ParameterType = REG_MULTI_SZ;
             Data = ParameterValue->ParameterData.StringData.Buffer;
             DataSize = ParameterValue->ParameterData.StringData.Length;
             break;
@@ -176,6 +191,8 @@ NdisWriteConfiguration(
 
     *Status = ZwSetValueKey(((PMINIPORT_CONFIGURATION_CONTEXT)ConfigurationHandle)->Handle,
             Keyword, 0, ParameterType, Data, DataSize);
+    if (Copy)
+        ExFreePoolWithTag(Copy, TAG_CONFIG);
 
     if(*Status != STATUS_SUCCESS) {
         NDIS_DbgPrint(MIN_TRACE, ("ZwSetValueKey failed (%x)\n", *Status));
@@ -690,9 +707,17 @@ NdisReadConfiguration(
 
                 ConfigParameter->ParameterType = NdisParameterString;
 
-                Buffer = ExAllocatePoolUninitialized(PagedPool,
-                                                     RegDataLength,
-                                                     TAG_CONFIG);
+                /* The length doesn't count the zero at the end, drivers put the
+                 * string together with others. The zero is always there, though. */
+                if (RegDataLength >= sizeof(WCHAR) &&
+                    ((PWCHAR)RegData)[RegDataLength / sizeof(WCHAR) - 1] == UNICODE_NULL)
+                {
+                    RegDataLength -= sizeof(WCHAR);
+                }
+
+                Buffer = ExAllocatePoolZero(PagedPool,
+                                            RegDataLength + sizeof(WCHAR),
+                                            TAG_CONFIG);
                 if (!Buffer)
                 {
                     NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
@@ -703,6 +728,7 @@ NdisReadConfiguration(
 
                 ConfigParameter->ParameterData.StringData.Buffer = Buffer;
                 ConfigParameter->ParameterData.StringData.Length = RegDataLength;
+                ConfigParameter->ParameterData.StringData.MaximumLength = RegDataLength + sizeof(WCHAR);
             }
             break;
         }
@@ -818,7 +844,7 @@ NdisReadNetworkAddress(
         str = ParameterValue->ParameterData.StringData;
     }
 
-    while (j < str.Length && str.Buffer[j] != '\0') j++;
+    while (j < str.Length / sizeof(WCHAR) && str.Buffer[j] != '\0') j++;
 
     *NetworkAddressLength = (j+1) >> 1;
 
