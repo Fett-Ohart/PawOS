@@ -3158,6 +3158,11 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &labelRect, &imageRect, &textRect);
     if (dtFlags != (UINT)-1 && !show_image_only(infoPtr))
     {
+#ifdef __REACTOS__
+        /* A little air between the last letter and the line */
+        if (!(dtFlags & (DT_CENTER | DT_RIGHT)) && textRect.right > textRect.left)
+            textRect.right = max(textRect.right, min(textRect.right + textMetric.tmHeight / 3, clientRect.right - 2));
+#endif
         textRegion = CreateRectRgnIndirect(&textRect);
         ExtSelectClipRgn(hDC, textRegion, RGN_DIFF);
     }

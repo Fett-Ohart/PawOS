@@ -40,6 +40,7 @@ void ProcessorGraphs_Dispose(void);
 void ProcessorGraphs_AddPoints(void);
 void ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy);
 BOOL ProcessorGraphs_IsVisible(void);
+void ProcessorGraphs_UpdateFrame(HWND hWnd);
 
 #ifdef __cplusplus
 }

@@ -20,8 +20,9 @@ extern PAWUI PawUi;
 extern COLORREF PawColorCpu, PawColorMem, PawColorKernel;
 
 void PawGraph_LoadLook(void);
-/* Draws into a bitmap of its own first, so nothing flickers. The first plot lies at the back. */
-void PawGraph_Draw(HDC hdc, const RECT *Rect, const PAWPLOT *Plots, UINT PlotCount);
+/* Draws into a bitmap of its own first, so nothing flickers. The first plot lies at the back.
+ * Name is a few small letters in the corner, or NULL. */
+void PawGraph_Draw(HDC hdc, const RECT *Rect, const PAWPLOT *Plots, UINT PlotCount, PCWSTR Name);
 void PawGraph_Meter(HDC hdc, const RECT *Rect, INT Percent, INT SecondPercent, COLORREF Color, PCWSTR Text);
 
 /* The two small graphs above the list of programs */

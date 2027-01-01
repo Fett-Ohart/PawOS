@@ -76,8 +76,6 @@ Graph_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_SYSDEADCHAR:
     case WM_SYSKEYDOWN:
     case WM_SYSKEYUP:
-
-    case WM_NCCALCSIZE:
         return 0;
 
     case WM_PAINT:

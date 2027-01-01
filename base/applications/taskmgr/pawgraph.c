@@ -117,7 +117,7 @@ static void DrawPlot(DWORD *Bits, INT cx, INT cy, const PAWPLOT *Plot, INT Step,
     }
 }
 
-void PawGraph_Draw(HDC hdc, const RECT *Rect, const PAWPLOT *Plots, UINT PlotCount)
+void PawGraph_Draw(HDC hdc, const RECT *Rect, const PAWPLOT *Plots, UINT PlotCount, PCWSTR Name)
 {
     INT cx = Rect->right - Rect->left, cy = Rect->bottom - Rect->top, x, y;
     INT Thick = max(2, PawUi_Scale(&PawUi, 2)), Step = max(3, PawUi_Scale(&PawUi, 4));
@@ -145,6 +145,13 @@ void PawGraph_Draw(HDC hdc, const RECT *Rect, const PAWPLOT *Plots, UINT PlotCou
 
             for (x = 0; x < cx; x++)
                 Bits[y * cx + x] = Quarter ? Line : Face;
+        }
+        if (Name)
+        {
+            RECT rc = { Thick * 2, Thick, cx, cy };
+
+            PawUi_Text(&PawUi, hdcMem, PawUi.Small, PawUi.Dim, Name, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+            GdiFlush();
         }
         for (i = 0; i < PlotCount; i++)
             DrawPlot(Bits, cx, cy, &Plots[i], Step, Thick);
@@ -222,7 +229,7 @@ static void DrawPart(HDC hdc, const RECT *Rect, UINT Name, PCWSTR Value, COLORRE
 
     rc.top = rc.bottom;
     rc.bottom = Rect->bottom;
-    PawGraph_Draw(hdc, &rc, &Plot, 1);
+    PawGraph_Draw(hdc, &rc, &Plot, 1, NULL);
 }
 
 static void Strip_Paint(HWND hWnd, HDC hdcOut)

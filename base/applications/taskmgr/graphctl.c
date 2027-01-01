@@ -61,7 +61,7 @@ GraphCtrl_Draw(PTM_GRAPH_CONTROL inst, HDC hdc, const RECT *Rect)
 
     if (inst == &PerformancePageMemUsageHistoryGraph)
         Plots[0].Color = PawColorMem;
-    PawGraph_Draw(hdc, Rect, Plots, inst->DrawSecondaryPlot ? 2 : 1);
+    PawGraph_Draw(hdc, Rect, Plots, inst->DrawSecondaryPlot ? 2 : 1, NULL);
 }
 
 /*
@@ -126,22 +126,53 @@ ProcessorGraphs_AddPoints(void)
     ProcGraphs.CurrIndex = Next;
 }
 
+/* With a graph for every processor, each has a frame of its own instead of one around all */
+void
+ProcessorGraphs_UpdateFrame(HWND hWnd)
+{
+    LONG_PTR ExStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE;
+
+    if (!ProcessorGraphs_IsVisible())
+        ExStyle |= WS_EX_CLIENTEDGE;
+    SetWindowLongPtrW(hWnd, GWL_EXSTYLE, ExStyle);
+    SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
+}
+
+/* The number of rows that makes the graphs about one and a half times as wide as they are high */
+static INT
+ProcessorGraphs_Rows(INT cx, INT cy)
+{
+    INT Rows, Best = 1, Cols, Wide, High, Off, BestOff = MAXLONG;
+
+    for (Rows = 1; Rows <= (INT)ProcGraphs.Count; Rows++)
+    {
+        Cols = (ProcGraphs.Count + Rows - 1) / Rows;
+        /* No holes, except when a prime number of processors leaves no choice */
+        if (ProcGraphs.Count % Rows && ProcGraphs.Count <= 16)
+            continue;
+        Wide = 2 * cx * Rows;
+        High = 3 * cy * Cols;
+        Off = MulDiv(max(Wide, High), 100, max(1, min(Wide, High)));
+        if (Off < BestOff)
+        {
+            BestOff = Off;
+            Best = Rows;
+        }
+    }
+    return Best;
+}
+
 void
 ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
 {
+    INT Space = PawUi_Scale(&PawUi, 6), Line = max(1, PawUi_Scale(&PawUi, 1));
+    INT Rows = ProcessorGraphs_Rows(cx, cy), Cols = (ProcGraphs.Count + Rows - 1) / Rows;
+    HBRUSH FrameBrush = CreateSolidBrush(PawUi.Line);
+    WCHAR Name[16];
     RECT Cell, Gap;
-    INT Cols, Rows, Space = PawUi_Scale(&PawUi, 8);
     ULONG i;
-
-    /* One row for up to 8 processors. After that, wide enough for the
-     * cells to be about as wide as they are high */
-    Cols = ProcGraphs.Count;
-    Rows = 1;
-    while ((Cols > 8) && (cx / Cols < cy / Rows))
-    {
-        Rows++;
-        Cols = (ProcGraphs.Count + Rows - 1) / Rows;
-    }
 
     for (i = 0; i < (ULONG)(Cols * Rows); i++)
     {
@@ -163,6 +194,19 @@ ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
             continue;
         }
 
+        if (FrameBrush)
+        {
+            SetRect(&Gap, Cell.left, Cell.top, Cell.right, Cell.top + Line);
+            FillRect(hdc, &Gap, FrameBrush);
+            SetRect(&Gap, Cell.left, Cell.bottom - Line, Cell.right, Cell.bottom);
+            FillRect(hdc, &Gap, FrameBrush);
+            SetRect(&Gap, Cell.left, Cell.top, Cell.left + Line, Cell.bottom);
+            FillRect(hdc, &Gap, FrameBrush);
+            SetRect(&Gap, Cell.right - Line, Cell.top, Cell.right, Cell.bottom);
+            FillRect(hdc, &Gap, FrameBrush);
+            InflateRect(&Cell, -Line, -Line);
+        }
+
         Plots[0].Points = PROC_POINTS(i, 0);
         Plots[1].Points = PROC_POINTS(i, 1);
         Plots[0].Count = Plots[1].Count = ProcGraphs.NumberOfPoints;
@@ -170,8 +214,15 @@ ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
         Plots[0].Color = PawColorCpu;
         Plots[1].Color = PawColorKernel;
         Plots[0].Fill = TRUE;
-        PawGraph_Draw(hdc, &Cell, Plots, TaskManagerSettings.ShowKernelTimes ? 2 : 1);
+
+        /* Numbers as in the menu for the affinity: the first one is 0. Only where there is room. */
+        wsprintfW(Name, L"%lu", i);
+        PawGraph_Draw(hdc, &Cell, Plots, TaskManagerSettings.ShowKernelTimes ? 2 : 1,
+                      (Cell.bottom - Cell.top >= PawUi_Scale(&PawUi, 48) &&
+                       Cell.right - Cell.left >= PawUi_Scale(&PawUi, 40)) ? Name : NULL);
     }
+    if (FrameBrush)
+        DeleteObject(FrameBrush);
 }
 
 extern HWND hPerformancePageCpuUsageHistoryGraph;
@@ -238,9 +289,6 @@ GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case WM_SYSDEADCHAR:
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP:
-            return 0;
-
-        case WM_NCCALCSIZE:
             return 0;
 
         case WM_SIZE:

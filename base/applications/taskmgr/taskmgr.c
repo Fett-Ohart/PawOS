@@ -585,6 +585,14 @@ BOOL OnCreate(HWND hWnd)
     item.pszText = szTemp;
     (void)TabCtrl_InsertItem(hTabWnd, 2, &item);
 
+    /* The pages start below the line under the tabs, so that it stays in sight */
+    GetClientRect(hTabWnd, &rc);
+    TabCtrl_AdjustRect(hTabWnd, FALSE, &rc);
+    MapWindowPoints(hTabWnd, hWnd, (LPPOINT)&rc, 2);
+    SetWindowPos(hApplicationPage, NULL, SCALED(15), rc.top, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
+    SetWindowPos(hProcessPage, NULL, SCALED(15), rc.top, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
+    SetWindowPos(hPerformancePage, NULL, SCALED(15), rc.top, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
+
     /* Size everything correctly */
     GetClientRect(hWnd, &rc);
     nOldWidth = rc.right;
@@ -750,7 +758,7 @@ void OnSize( WPARAM nType, int cx, int cy )
     int   nParts[3];
     int   nXDifference;
     int   nYDifference;
-    RECT  rc;
+    RECT  rc, rcSide;
 
     if (nType == SIZE_MINIMIZED)
     {
@@ -797,6 +805,14 @@ void OnSize( WPARAM nType, int cx, int cy )
     cx = (rc.right - rc.left) + nXDifference;
     cy = (rc.bottom - rc.top) + nYDifference;
     SetWindowPos(hPerformancePage, NULL, 0, 0, cx, cy, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOMOVE|SWP_NOZORDER);
+
+    /* The old status bar reached a little beyond the tabs on both sides, wipe what is left of it */
+    GetWindowRect(hTabWnd, &rc);
+    MapWindowPoints(NULL, hMainWnd, (LPPOINT)&rc, 2);
+    SetRect(&rcSide, 0, rc.top, rc.left, nOldHeight);
+    InvalidateRect(hMainWnd, &rcSide, TRUE);
+    SetRect(&rcSide, rc.right, rc.top, nOldWidth, nOldHeight);
+    InvalidateRect(hMainWnd, &rcSide, TRUE);
 }
 
 void LoadSettings(void)
