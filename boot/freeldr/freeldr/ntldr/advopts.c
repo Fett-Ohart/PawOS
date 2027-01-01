@@ -38,6 +38,7 @@ typedef enum _ADVOPTS_ACTION
     ActionStartNormally,
     ActionReboot,
     ActionBackToPrevMenu,
+    ActionNoShield,
 } ADVOPTS_ACTION;
 
 typedef struct _ADVBOOT_OPTIONS
@@ -59,6 +60,9 @@ static ADVBOOT_OPTIONS AdvBootOptions[] = // OptionsMenuList
     {ActionLKGConfig,           "Last Known Good Configuration"},
     {ActionSafeBootDSRepair,    "Directory Services Restore Mode"}, // "(ReactOS domain controllers only)"
     {ActionDebugMode,           "Debugging Mode"},
+#ifdef _M_AMD64
+    {ActionNoShield,            "Start without the Shield"},
+#endif
 
 #if DBG && defined(_M_IX86)
     /* For x86 *ONLY*, allow the user to override HAL/Kernel auto-detection.
@@ -154,6 +158,15 @@ GetBootOptionsDescription(
             RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, ", ");
         RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, AdvBootOptions[8].Item);
     }
+
+#ifdef _M_AMD64
+    if (BootFlags & BOOT_NO_SHIELD)
+    {
+        if (*BootOptsDesc)
+            RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, ", ");
+        RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, AdvBootOptions[9].Item);
+    }
+#endif
 }
 
 VOID
@@ -240,6 +253,11 @@ doMenu:
         case ActionDebugMode:
             BootFlags |= BOOT_DEBUGGING;
             break;
+#ifdef _M_AMD64
+        case ActionNoShield:
+            BootFlags |= BOOT_NO_SHIELD;
+            break;
+#endif
 #if DBG && defined(_M_IX86) // x86 *ONLY*: HAL/Kernel auto-detection override
         case ActionBootAcpiApic:
             HALAutoDetectMode = BOOT_ACPI_APIC;
@@ -345,6 +363,9 @@ AppendBootTimeOptions(
 
     if (BootFlags & BOOT_LOGGING)
         NtLdrAddOptions(BootOptions, BootOptionsSize, TRUE, "BOOTLOG");
+
+    if (BootFlags & BOOT_NO_SHIELD)
+        NtLdrAddOptions(BootOptions, BootOptionsSize, TRUE, "NOSHIELD");
 
     if (BootFlags & BOOT_VGA_MODE)
         NtLdrAddOptions(BootOptions, BootOptionsSize, TRUE, "BASEVIDEO");
