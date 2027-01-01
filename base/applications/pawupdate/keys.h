@@ -1,10 +1,10 @@
 /*
  * The public keys that updates may be signed with, from: python3 media/pawos/update/make_update.py show KEY.pem
  *
- * Two of them: the one in use, and a spare that lies somewhere else and only comes out when the first one is lost or
- * stolen. The secret halves never go into this repository, a log, a chat or a shared folder.
+ * One key since PawOS 1.0. A spare that lies somewhere else can be added as a second line, for when the first one is
+ * lost or stolen. The secret halves never go into this repository, a log, a chat or a shared folder.
  *
- * There is no key yet, so this PawOS believes no update at all. For tests: cmake -DPAWOS_UPDATE_TEST_KEY=<128 digits>
+ * An empty list means that PawOS believes no update at all. For tests: cmake -DPAWOS_UPDATE_TEST_KEY=<128 digits>
  */
 
 #pragma once
