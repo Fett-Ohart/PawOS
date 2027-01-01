@@ -1549,7 +1549,10 @@ NtUserBuildHwndList(
 
       if(!hwndParent)
       {
-         if(hDesktop == NULL && !(Desktop = IntGetActiveDesktop()))
+         /* EnumWindows means the desktop of the thread that asks, not the one on the screen */
+         if(hDesktop == NULL &&
+            !(Desktop = ((PTHREADINFO)PsGetCurrentThreadWin32Thread())->rpdesk) &&
+            !(Desktop = IntGetActiveDesktop()))
          {
             Status = STATUS_INVALID_HANDLE;
             goto Quit;

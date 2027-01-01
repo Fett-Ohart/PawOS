@@ -130,6 +130,21 @@ HRESULT WINAPI ThemeDrawCaptionText(PDRAW_CONTEXT pcontext, RECT* pRect, int iPa
     else if (align == CA_RIGHT)
         drawStyles |= DT_RIGHT;
 
+    if (UXTHEME_IsGlass(pcontext->theme, iPartId, iStateId))
+    {
+        /* Light behind dark letters, dark behind light ones */
+        BOOL bDark = GetRValue(textColor) * 3 + GetGValue(textColor) * 6 + GetBValue(textColor) < 1280;
+        RECT rcGlow = *pRect;
+        SIZE size;
+
+        GetTextExtentPoint32W(pcontext->hDC, pszText, len - 1, &size);
+        rcGlow.left -= size.cy / 4;
+        rcGlow.right = min(pRect->right, pRect->left + size.cx) + size.cy / 2;
+        rcGlow.top = max(1, (pRect->top + pRect->bottom - size.cy * 3 / 2) / 2);
+        rcGlow.bottom = min(pcontext->CaptionHeight - 1, rcGlow.top + size.cy * 3 / 2);
+        UXTHEME_DrawGlow(pcontext->hDC, &rcGlow, bDark ? RGB(255, 255, 255) : 0, pcontext->Active ? 170 : 120);
+    }
+
     oldTextColor = SetTextColor(pcontext->hDC, textColor);
     DrawThemeText(pcontext->theme,
                   pcontext->hDC,
@@ -214,7 +229,16 @@ ThemeStartBufferedPaint(PDRAW_CONTEXT pcontext, int cx, int cy)
 
     pcontext->hDCScreen = pcontext->hDC;
     pcontext->hDC = CreateCompatibleDC(pcontext->hDCScreen);
-    hbmp = CreateCompatibleBitmap(pcontext->hDCScreen, cx, cy);
+    hbmp = pcontext->hDC ? CreateCompatibleBitmap(pcontext->hDCScreen, cx, cy) : NULL;
+    if (!hbmp)
+    {
+        /* Out of memory: draw right into the window. That may flicker, but a black title bar is worse. */
+        if (pcontext->hDC)
+            DeleteDC(pcontext->hDC);
+        pcontext->hDC = pcontext->hDCScreen;
+        pcontext->hDCScreen = NULL;
+        return;
+    }
     pcontext->hbmpOld = (HBITMAP)SelectObject(pcontext->hDC, hbmp);
 }
 
@@ -222,6 +246,10 @@ static void
 ThemeEndBufferedPaint(PDRAW_CONTEXT pcontext, int x, int y, int cx, int cy)
 {
     HBITMAP hbmp;
+
+    if (!pcontext->hDCScreen)
+        return;
+
     BitBlt(pcontext->hDCScreen, 0, 0, cx, cy, pcontext->hDC, x, y, SRCCOPY);
     hbmp = (HBITMAP) SelectObject(pcontext->hDC, pcontext->hbmpOld);
     DeleteObject(pcontext->hDC);
@@ -369,19 +397,105 @@ ThemeGetButtonState(DWORD htCurrect, DWORD htHot, DWORD htDown, BOOL Active)
     return (Active ? BUTTON_NORMAL : BUTTON_INACTIVE);
 }
 
+static int
+ThemeGetCaptionPart(PDRAW_CONTEXT pcontext)
+{
+    if (pcontext->wi.dwStyle & WS_MINIMIZE)
+        return WP_MINCAPTION;
+    if (pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW)
+        return WP_SMALLCAPTION;
+    if (pcontext->wi.dwStyle & WS_MAXIMIZE)
+        return WP_MAXCAPTION;
+    return WP_CAPTION;
+}
+
+/* The background of a part of the window's frame, with what shines through it */
+static void
+ThemeDrawFrameBackground(PDRAW_CONTEXT pcontext, HDC hDC, int iPart, int iState, const RECT *prc)
+{
+    if (UXTHEME_IsGlass(pcontext->theme, iPart, iState))
+    {
+        POINT pt = { pcontext->wi.rcWindow.left + prc->left, pcontext->wi.rcWindow.top + prc->top };
+        UXTHEME_DrawGlass(pcontext->theme, hDC, iPart, iState, prc, &pt);
+    }
+    DrawThemeBackground(pcontext->theme, hDC, iPart, iState, prc, NULL);
+}
+
+/* An edge of the window. Glass takes two steps, so it is put together out of sight. */
+static void
+ThemeDrawFramePart(PDRAW_CONTEXT pcontext, int iPart, int iState, const RECT *prc)
+{
+    int cx = prc->right - prc->left, cy = prc->bottom - prc->top;
+    HBITMAP hbmp, hbmpOld;
+    HDC hdcMem;
+
+    if (cx <= 0 || cy <= 0)
+        return;
+
+    if (!UXTHEME_IsGlass(pcontext->theme, iPart, iState))
+    {
+        DrawThemeBackground(pcontext->theme, pcontext->hDC, iPart, iState, prc, NULL);
+        return;
+    }
+
+    hdcMem = CreateCompatibleDC(pcontext->hDC);
+    hbmp = CreateCompatibleBitmap(pcontext->hDC, cx, cy);
+    hbmpOld = SelectObject(hdcMem, hbmp);
+    SetViewportOrgEx(hdcMem, -prc->left, -prc->top, NULL);
+    ThemeDrawFrameBackground(pcontext, hdcMem, iPart, iState, prc);
+    BitBlt(pcontext->hDC, prc->left, prc->top, cx, cy, hdcMem, prc->left, prc->top, SRCCOPY);
+    SelectObject(hdcMem, hbmpOld);
+    DeleteObject(hbmp);
+    DeleteDC(hdcMem);
+}
+
+/* Used only from mouse event handlers */
+static void
+ThemeDrawCaptionButtonFresh(PDRAW_CONTEXT pcontext, CAPTIONBUTTON buttonId, INT iStateId)
+{
+    PWND_DATA pwndData = ThemeGetWndData(pcontext->hWnd);
+    int iPart = ThemeGetCaptionPart(pcontext), iState = pcontext->Active ? FS_ACTIVE : FS_INACTIVE;
+    HDC hdcWindow = pcontext->hDC;
+    HBITMAP hbmp, hbmpOld;
+    RECT rc, rcCaption;
+
+    if (!pwndData || !UXTHEME_IsGlass(pcontext->theme, iPart, iState))
+    {
+        ThemeDrawCaptionButton(pcontext, NULL, buttonId, iStateId);
+        return;
+    }
+
+    /* The button is half see-through itself: draw what is behind it again, or it gets thicker each time */
+    rc = pwndData->rcCaptionButtons[buttonId];
+    SetRect(&rcCaption, 0, 0, pcontext->wi.rcWindow.right - pcontext->wi.rcWindow.left, pcontext->CaptionHeight);
+    if (IsRectEmpty(&rc))
+        return;
+
+    pcontext->hDC = CreateCompatibleDC(hdcWindow);
+    hbmp = CreateCompatibleBitmap(hdcWindow, rc.right - rc.left, rc.bottom - rc.top);
+    hbmpOld = SelectObject(pcontext->hDC, hbmp);
+    SetViewportOrgEx(pcontext->hDC, -rc.left, -rc.top, NULL);
+    ThemeDrawFrameBackground(pcontext, pcontext->hDC, iPart, iState, &rcCaption);
+    ThemeDrawCaptionButton(pcontext, NULL, buttonId, iStateId);
+    BitBlt(hdcWindow, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, pcontext->hDC, rc.left, rc.top, SRCCOPY);
+    SelectObject(pcontext->hDC, hbmpOld);
+    DeleteObject(hbmp);
+    DeleteDC(pcontext->hDC);
+    pcontext->hDC = hdcWindow;
+}
+
 /* Used only from mouse event handlers */
 static void
 ThemeDrawCaptionButtons(PDRAW_CONTEXT pcontext, DWORD htHot, DWORD htDown)
 {
     /* Draw the buttons */
-    ThemeDrawCaptionButton(pcontext, NULL, CLOSEBUTTON,
-                           ThemeGetButtonState(HTCLOSE, htHot, htDown, pcontext->Active));
-    ThemeDrawCaptionButton(pcontext, NULL, MAXBUTTON,
-                           ThemeGetButtonState(HTMAXBUTTON, htHot, htDown, pcontext->Active));
-    ThemeDrawCaptionButton(pcontext, NULL, MINBUTTON,
-                           ThemeGetButtonState(HTMINBUTTON, htHot, htDown, pcontext->Active));
-    ThemeDrawCaptionButton(pcontext, NULL, HELPBUTTON,
-                           ThemeGetButtonState(HTHELP, htHot, htDown, pcontext->Active));
+    ThemeDrawCaptionButtonFresh(pcontext, CLOSEBUTTON,
+                                ThemeGetButtonState(HTCLOSE, htHot, htDown, pcontext->Active));
+    ThemeDrawCaptionButtonFresh(pcontext, MAXBUTTON,
+                                ThemeGetButtonState(HTMAXBUTTON, htHot, htDown, pcontext->Active));
+    ThemeDrawCaptionButtonFresh(pcontext, MINBUTTON,
+                                ThemeGetButtonState(HTMINBUTTON, htHot, htDown, pcontext->Active));
+    /* The help button isn't drawn yet, see ThemeDrawCaptionButton */
 }
 
 /* Used from WM_NCPAINT and WM_NCACTIVATE handlers */
@@ -400,22 +514,14 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
         hIcon = NULL;
 
     /* Get the caption part and state id */
-    if (pcontext->wi.dwStyle & WS_MINIMIZE)
-        iPart = WP_MINCAPTION;
-    else if (pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW)
-        iPart = WP_SMALLCAPTION;
-    else if (pcontext->wi.dwStyle & WS_MAXIMIZE)
-        iPart = WP_MAXCAPTION;
-    else
-        iPart = WP_CAPTION;
-
+    iPart = ThemeGetCaptionPart(pcontext);
     iState = pcontext->Active ? FS_ACTIVE : FS_INACTIVE;
 
     /* Draw the caption background */
     rcPart = *prcCurrent;
     rcPart.bottom = rcPart.top + pcontext->CaptionHeight;
     prcCurrent->top = rcPart.bottom;
-    DrawThemeBackground(pcontext->theme, pcontext->hDC,iPart,iState,&rcPart,NULL);
+    ThemeDrawFrameBackground(pcontext, pcontext->hDC, iPart, iState, &rcPart);
 
     /* Add a padding around the objects of the caption */
     InflateRect(&rcPart, -(int)pcontext->wi.cyWindowBorders-BUTTON_GAP_SIZE,
@@ -459,19 +565,19 @@ ThemeDrawBorders(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
     rcPart = *prcCurrent;
     rcPart.top = rcPart.bottom - pcontext->wi.cyWindowBorders;
     prcCurrent->bottom = rcPart.top;
-    DrawThemeBackground(pcontext->theme, pcontext->hDC, WP_FRAMEBOTTOM, iState, &rcPart, NULL);
+    ThemeDrawFramePart(pcontext, WP_FRAMEBOTTOM, iState, &rcPart);
 
     /* Draw the left border */
     rcPart = *prcCurrent;
     rcPart.right = rcPart.left + pcontext->wi.cxWindowBorders ;
     prcCurrent->left = rcPart.right;
-    DrawThemeBackground(pcontext->theme, pcontext->hDC,WP_FRAMELEFT, iState, &rcPart, NULL);
+    ThemeDrawFramePart(pcontext, WP_FRAMELEFT, iState, &rcPart);
 
     /* Draw the right border */
     rcPart = *prcCurrent;
     rcPart.left = rcPart.right - pcontext->wi.cxWindowBorders;
     prcCurrent->right = rcPart.left;
-    DrawThemeBackground(pcontext->theme, pcontext->hDC,WP_FRAMERIGHT, iState, &rcPart, NULL);
+    ThemeDrawFramePart(pcontext, WP_FRAMERIGHT, iState, &rcPart);
 }
 
 static void
@@ -645,6 +751,33 @@ ThemeHandleNCPaint(HWND hWnd, HRGN hRgn)
     ThemeCleanupDrawContext(&context);
 
     return 0;
+}
+
+/* Title bar and edges only: the inside of the window didn't change */
+void
+ThemeGlassFrameMoved(HWND hWnd)
+{
+    DWORD style = GetWindowLongW(hWnd, GWL_STYLE);
+    DRAW_CONTEXT context;
+    RECT rcCurrent;
+
+    if ((style & (WS_CAPTION | WS_VISIBLE | WS_MINIMIZE)) != (WS_CAPTION | WS_VISIBLE) ||
+        !IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+    {
+        return;
+    }
+
+    ThemeInitDrawContext(&context, hWnd, 0);
+    if (UXTHEME_IsGlass(context.theme, ThemeGetCaptionPart(&context), FS_ACTIVE))
+    {
+        rcCurrent = context.wi.rcWindow;
+        OffsetRect(&rcCurrent, -context.wi.rcWindow.left, -context.wi.rcWindow.top);
+        ThemeStartBufferedPaint(&context, rcCurrent.right, context.CaptionHeight);
+        ThemeDrawCaption(&context, &rcCurrent);
+        ThemeEndBufferedPaint(&context, 0, 0, rcCurrent.right, context.CaptionHeight);
+        ThemeDrawBorders(&context, &rcCurrent);
+    }
+    ThemeCleanupDrawContext(&context);
 }
 
 static LRESULT

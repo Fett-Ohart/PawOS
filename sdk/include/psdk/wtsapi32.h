@@ -90,6 +90,53 @@ typedef enum _WTS_CONNECTSTATE_CLASS
     WTSInit
 } WTS_CONNECTSTATE_CLASS;
 
+#define WTS_SESSIONSTATE_UNKNOWN 0xFFFFFFFF
+#define WTS_SESSIONSTATE_LOCK    0x00000000
+#define WTS_SESSIONSTATE_UNLOCK  0x00000001
+
+#ifndef WINSTATIONNAME_LENGTH
+#define WINSTATIONNAME_LENGTH 32
+#endif
+#ifndef USERNAME_LENGTH
+#define USERNAME_LENGTH 20
+#endif
+#ifndef DOMAIN_LENGTH
+#define DOMAIN_LENGTH 17
+#endif
+
+typedef struct _WTSINFOEX_LEVEL1_W
+{
+    ULONG SessionId;
+    WTS_CONNECTSTATE_CLASS SessionState;
+    LONG SessionFlags;
+    WCHAR WinStationName[WINSTATIONNAME_LENGTH + 1];
+    WCHAR UserName[USERNAME_LENGTH + 1];
+    WCHAR DomainName[DOMAIN_LENGTH + 1];
+    LARGE_INTEGER LogonTime;
+    LARGE_INTEGER ConnectTime;
+    LARGE_INTEGER DisconnectTime;
+    LARGE_INTEGER LastInputTime;
+    LARGE_INTEGER CurrentTime;
+    DWORD IncomingBytes;
+    DWORD OutgoingBytes;
+    DWORD IncomingFrames;
+    DWORD OutgoingFrames;
+    DWORD IncomingCompressedBytes;
+    DWORD OutgoingCompressedBytes;
+} WTSINFOEX_LEVEL1_W, *PWTSINFOEX_LEVEL1_W;
+
+typedef union _WTSINFOEX_LEVEL_W
+{
+    WTSINFOEX_LEVEL1_W WTSInfoExLevel1;
+} WTSINFOEX_LEVEL_W, *PWTSINFOEX_LEVEL_W;
+
+typedef struct _WTSINFOEXW
+{
+    DWORD Level;
+    WTSINFOEX_LEVEL_W Data;
+} WTSINFOEXW, *PWTSINFOEXW;
+
+
 typedef enum _WTS_CONFIG_CLASS
 {
     WTSUserConfigInitialProgram,

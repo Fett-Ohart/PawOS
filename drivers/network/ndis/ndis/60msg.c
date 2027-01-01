@@ -33,27 +33,26 @@ Ndis6MessageDpc(
 {
     PNDIS6_MSG_DPC Entry = DeferredContext;
     PNDIS6_ADAPTER_EXT Ext = Entry->Ext;
-    ULONG_PTR Throttle[4];
+    NDIS_RECEIVE_THROTTLE_PARAMETERS Throttle;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    /* NDIS_RECEIVE_THROTTLE_PARAMETERS: take as many packets as you like. The
-     * driver writes into it, so it can't be NULL. */
-    Throttle[0] = MAXULONG;
-    Throttle[1] = Throttle[2] = Throttle[3] = 0;
+    /* Take as many packets as you like. The driver writes into it, so it can't be NULL. */
+    RtlZeroMemory(&Throttle, sizeof(Throttle));
+    Throttle.MaxNblsToIndicate = MAXULONG;
 
     if (Ext->MsiConnected && Ext->IntChars.MessageInterruptDpcHandler)
     {
         Ext->IntChars.MessageInterruptDpcHandler(Ext->MiniportInterruptContext,
                                                  Entry->MessageId,
                                                  SystemArgument1,
-                                                 Throttle,
+                                                 &Throttle,
                                                  NULL);
     }
     else if (Ext->IntChars.InterruptDpcHandler)
     {
-        Ext->IntChars.InterruptDpcHandler(Ext->MiniportInterruptContext, SystemArgument1, Throttle, NULL);
+        Ext->IntChars.InterruptDpcHandler(Ext->MiniportInterruptContext, SystemArgument1, &Throttle, NULL);
     }
 }
 

@@ -1588,10 +1588,7 @@ DxgkpOpenRenderAllocation(
     OpenArgs.NumAllocations = 1;
     OpenArgs.pOpenAllocation = &OpenInfo;
     OpenArgs.pPrivateDriverData = NULL;
-    OpenArgs.PrivateDriverDataSize = 0;
-    OpenArgs.hResource = (Allocation->Resource != NULL) ?
-                         Allocation->Resource->MiniportHandle : NULL;
-    OpenArgs.ReadOnly = FALSE;
+    OpenArgs.PrivateDriverSize = 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiOpenAllocation)(
                  Device->hMiniportDevice,
@@ -1727,20 +1724,18 @@ DxgkpSubmitVirtGpuCommandEscape(
         SubmissionFenceId = 1;
 
     RtlZeroMemory(&SubmitArgs, sizeof(SubmitArgs));
-    SubmitArgs.pDmaBuffer = DmaBuffer;
+    SubmitArgs.DmaBufferPhysicalAddress = MmGetPhysicalAddress(DmaBuffer);
     SubmitArgs.DmaBufferSize = CommandBytes;
     SubmitArgs.pDmaBufferPrivateData = &DmaBufferPrivateData;
     SubmitArgs.DmaBufferPrivateDataSize = sizeof(DmaBufferPrivateData);
     SubmitArgs.DmaBufferSubmissionStartOffset = 0;
     SubmitArgs.DmaBufferSubmissionEndOffset = DmaBytesUsed;
-    SubmitArgs.pAllocationList = NULL;
-    SubmitArgs.AllocationListSize = 0;
     SubmitArgs.SubmissionFenceId = SubmissionFenceId;
     SubmitArgs.VidPnSourceId = 0;
     SubmitArgs.NodeOrdinal = 0;
     SubmitArgs.EngineOrdinal = 0;
     SubmitArgs.hContext = Device->hMiniportDevice;
-    SubmitArgs.Flags = 0;
+    SubmitArgs.Flags.Value = 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(Adapter->MiniportDeviceContext,
                                                          &SubmitArgs);

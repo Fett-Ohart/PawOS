@@ -28,6 +28,49 @@ SystemFunction028(
 
 /* FUNCTIONS *****************************************************************/
 
+#ifdef _WIN64
+#define ScmFitStructures(Buffer, Count, Layout) ((void)0)
+#else
+/*
+ * The service manager answers with its own structures, offsets in place of
+ * pointers. On a 64-bit system those are 64-bit ones, wider than what a 32-bit
+ * program reads, so squeeze them together here. The strings stay where they are.
+ *
+ * Layout has one letter for each member: 'd' for a DWORD, 'p' for a pointer.
+ */
+static
+VOID
+ScmFitStructures(
+    _Inout_ PVOID Buffer,
+    _In_ DWORD Count,
+    _In_z_ PCSTR Layout)
+{
+    PBYTE Source = Buffer, Target = Buffer;
+    BOOL IsWow64 = FALSE;
+    PCSTR Member;
+
+    if (!IsWow64Process(GetCurrentProcess(), &IsWow64) || !IsWow64)
+        return;
+
+    while (Count--)
+    {
+        for (Member = Layout; *Member; Member++)
+        {
+            if (*Member == 'p')
+                Source = (PBYTE)Buffer + ALIGN_UP_BY(Source - (PBYTE)Buffer, sizeof(ULONG64));
+
+            /* Never ahead of the source, and offsets fit into 32 bits */
+            MoveMemory(Target, Source, sizeof(ULONG));
+            Target += sizeof(ULONG);
+            Source += (*Member == 'p') ? sizeof(ULONG64) : sizeof(ULONG);
+        }
+
+        /* All of these structures hold a pointer and are aligned like one */
+        Source = (PBYTE)Buffer + ALIGN_UP_BY(Source - (PBYTE)Buffer, sizeof(ULONG64));
+    }
+}
+#endif
+
 handle_t __RPC_USER
 SVCCTL_HANDLEA_bind(SVCCTL_HANDLEA szMachineName)
 {
@@ -997,6 +1040,8 @@ EnumDependentServicesA(SC_HANDLE hService,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
+        ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddd");
+
         for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
         {
             if (lpStatusPtr->lpServiceName)
@@ -1075,6 +1120,8 @@ EnumDependentServicesW(SC_HANDLE hService,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
+        ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddd");
+
         for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
         {
             if (lpStatusPtr->lpServiceName)
@@ -1186,6 +1233,8 @@ EnumServiceGroupW(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
+        ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddd");
+
         for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
         {
             if (lpStatusPtr->lpServiceName)
@@ -1280,6 +1329,8 @@ EnumServicesStatusA(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
+        ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddd");
+
         for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
         {
             if (lpStatusPtr->lpServiceName)
@@ -1374,6 +1425,8 @@ EnumServicesStatusW(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
+        ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddd");
+
         for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
         {
             if (lpStatusPtr->lpServiceName)
@@ -1481,6 +1534,8 @@ EnumServicesStatusExA(SC_HANDLE hSCManager,
     {
         if (InfoLevel == SC_ENUM_PROCESS_INFO)
         {
+            ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddddd");
+
             for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
             {
                 if (lpStatusPtr->lpServiceName)
@@ -1589,6 +1644,8 @@ EnumServicesStatusExW(SC_HANDLE hSCManager,
     {
         if (InfoLevel == SC_ENUM_PROCESS_INFO)
         {
+            ScmFitStructures(lpStatusPtr, *lpServicesReturned, "ppddddddddd");
+
             for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
             {
                 if (lpStatusPtr->lpServiceName)
@@ -2291,6 +2348,8 @@ QueryServiceConfigA(SC_HANDLE hService,
     }
 
     /* Adjust the pointers */
+    ScmFitStructures(lpConfigPtr, 1, "dddppdppp");
+
     if (lpConfigPtr->lpBinaryPathName)
         lpConfigPtr->lpBinaryPathName =
             (LPSTR)((ULONG_PTR)lpConfigPtr +
@@ -2374,6 +2433,8 @@ QueryServiceConfigW(SC_HANDLE hService,
     }
 
     /* Adjust the pointers */
+    ScmFitStructures(lpConfigPtr, 1, "dddppdppp");
+
     if (lpConfigPtr->lpBinaryPathName)
         lpConfigPtr->lpBinaryPathName =
             (LPWSTR)((ULONG_PTR)lpConfigPtr +
@@ -2491,6 +2552,8 @@ QueryServiceConfig2A(SC_HANDLE hService,
             {
                 LPSERVICE_DESCRIPTIONA lpPtr = (LPSERVICE_DESCRIPTIONA)lpTempBuffer;
 
+                ScmFitStructures(lpPtr, 1, "p");
+
                 if (lpPtr->lpDescription != NULL)
                     lpPtr->lpDescription =
                         (LPSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpDescription);
@@ -2500,6 +2563,8 @@ QueryServiceConfig2A(SC_HANDLE hService,
         case SERVICE_CONFIG_FAILURE_ACTIONS:
             {
                 LPSERVICE_FAILURE_ACTIONSA lpPtr = (LPSERVICE_FAILURE_ACTIONSA)lpTempBuffer;
+
+                ScmFitStructures(lpPtr, 1, "dppdp");
 
                 if (lpPtr->lpRebootMsg != NULL)
                     lpPtr->lpRebootMsg =
@@ -2608,6 +2673,8 @@ QueryServiceConfig2W(SC_HANDLE hService,
             {
                 LPSERVICE_DESCRIPTIONW lpPtr = (LPSERVICE_DESCRIPTIONW)lpTempBuffer;
 
+                ScmFitStructures(lpPtr, 1, "p");
+
                 if (lpPtr->lpDescription != NULL)
                     lpPtr->lpDescription =
                         (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpDescription);
@@ -2617,6 +2684,8 @@ QueryServiceConfig2W(SC_HANDLE hService,
         case SERVICE_CONFIG_FAILURE_ACTIONS:
             {
                 LPSERVICE_FAILURE_ACTIONSW lpPtr = (LPSERVICE_FAILURE_ACTIONSW)lpTempBuffer;
+
+                ScmFitStructures(lpPtr, 1, "dppdp");
 
                 if (lpPtr->lpRebootMsg != NULL)
                     lpPtr->lpRebootMsg =
@@ -2689,6 +2758,8 @@ QueryServiceLockStatusA(SC_HANDLE hSCManager,
         return FALSE;
     }
 
+    ScmFitStructures(lpStatusPtr, 1, "dpd");
+
     if (lpStatusPtr->lpLockOwner != NULL)
     {
         lpStatusPtr->lpLockOwner =
@@ -2750,6 +2821,8 @@ QueryServiceLockStatusW(SC_HANDLE hSCManager,
         SetLastError(dwError);
         return FALSE;
     }
+
+    ScmFitStructures(lpStatusPtr, 1, "dpd");
 
     if (lpStatusPtr->lpLockOwner != NULL)
     {

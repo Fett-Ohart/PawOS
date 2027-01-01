@@ -3044,7 +3044,9 @@ HRESULT WINAPI ShellExecCmdLine(
         }
         else
         {
-            if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES)
+            /* A name from "App Paths" ("firefox http://...") is not a file here: ShellExecuteEx finds it */
+            if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES &&
+                !(PathIsFileSpecW(szFile) && SHELL_TryAppPathW(szFile, szFile2, NULL)))
             {
                 SHFree(lpCommand);
 

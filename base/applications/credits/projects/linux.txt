@@ -1,6 +1,6 @@
 Name: Linux
 By: Linus Torvalds and thousands of others
-For: Some of the drivers, starting with network cards. They come from Linux 6.12.
+For: Some of the drivers, starting with network cards. They come from Linux 6.12 and 7.4. Bluetooth too.
 Web: https://kernel.org
 License: GNU General Public License, version 2
 Text: GPL-2.0.txt

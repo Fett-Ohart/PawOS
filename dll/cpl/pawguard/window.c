@@ -88,6 +88,7 @@ typedef struct _WINDOW_DATA
     BOOL bLearn, bHow;
     ULONG LearnDays;
     BOOL bLessMemory, bLoading, bNoList;
+    ULONG SharedFolders;    /* open to the home network */
     ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
@@ -268,7 +269,7 @@ Heading(PCANVAS Canvas, int y, int cx, PCWSTR Text)
 
 static
 VOID
-Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName, UINT idText, int State,
+Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName, PCWSTR Text, int State,
      ACTION ActSwitch, UINT idLink, ACTION ActLink)
 {
     int cx = COLUMN_CX, x = EDGE + Column * (COLUMN_CX + COLUMN_GAP), y = COLUMN_Y;
@@ -280,7 +281,7 @@ Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName
         FontBold, State == 1 ? 0x6FF5E6 : COLOR_AMBER, ONE_LINE);
     if (State >= 0)
         Button(pData, Canvas, x + cx - 44, y + 5, 44, 24, L"", State ? LookSwitchOn : LookSwitchOff, ActSwitch, 0);
-    Say(Canvas, x, y + 62, cx, 56, Words(idText, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    Say(Canvas, x, y + 62, cx, 56, Text, FontText, COLOR_SOFT, DT_WORDBREAK);
     Button(pData, Canvas, x, y + 124, cx, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
 }
 
@@ -366,6 +367,19 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
     MoreLink(pData, Canvas, 294, i - pData->Scroll);
 }
 
+/* What the firewall does, and that shared folders are the exception */
+static
+PCWSTR
+FirewallText(PWINDOW_DATA pData)
+{
+    WCHAR szCount[16];
+
+    if (pData->SharedFolders == 0)
+        return Words(IDS_FIREWALL_TEXT, NULL, NULL);
+    StringCchPrintfW(szCount, _countof(szCount), L"%lu", pData->SharedFolders);
+    return Words(pData->SharedFolders == 1 ? IDS_FIREWALL_SHARE : IDS_FIREWALL_SHARES, szCount, NULL);
+}
+
 static
 VOID
 DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
@@ -428,16 +442,16 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     if (Main)
         Button(pData, Canvas, WINDOW_CX - EDGE - 168, 44, 168, 40, Main, pData->hThread ? LookPlain : LookMain, ActMain, 0);
 
-    Tile(pData, Canvas, 0, IDP_NET, IDS_FIREWALL, IDS_FIREWALL_TEXT, pData->Firewall,
+    Tile(pData, Canvas, 0, IDP_NET, IDS_FIREWALL, FirewallText(pData), pData->Firewall,
          ActFirewall, IDS_FIREWALL_LINK, ActVisitors);
-    Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, IDS_SCANNER_TEXT, pData->Scanner,
+    Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, Words(IDS_SCANNER_TEXT, NULL, NULL), pData->Scanner,
          ActScanner, IDS_SCANNER_LINK, ActLocker);
     if (pData->Scanner == 1)
     {
         Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP, COLUMN_Y + 102, COLUMN_CX, 20,
                Words(IDS_MEMORY_LINK, NULL, NULL), LookLink, ActMemory, 0);
     }
-    Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, pData->Dog,
+    Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, Words(IDS_DOG_TEXT, NULL, NULL), pData->Dog,
          ActDog, IDS_DOG_LINK, ActDogPage);
     DrawLately(pData, Canvas);
 }
@@ -483,7 +497,9 @@ DrawVisitors(PWINDOW_DATA pData, PCANVAS Canvas)
     pData->Rows = Index;
     MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
     if (!Index)
-        Say(Canvas, EDGE + 62, y, 600, 30, Words(IDS_VISITORS_NONE, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+        Say(Canvas, EDGE + 62, y, 600, 30,
+            Words(pData->SharedFolders ? IDS_VISITORS_HOME : IDS_VISITORS_NONE, NULL, NULL),
+            FontBold, COLOR_WHITE, ONE_LINE);
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
 }
 
@@ -816,6 +832,34 @@ PlayMovie(HWND hwnd, PWINDOW_DATA pData, UINT idMovie, BOOL bBackwards)
     SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
 }
 
+/* The folders that the Sharing tab opened to the home network (base/services/pawshare/settings.c) */
+static
+ULONG
+CountSharedFolders(VOID)
+{
+    WCHAR szName[256];
+    HKEY hShares, hShare;
+    DWORD i, cch;
+    ULONG Count = 0;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\pawshare\\Parameters\\Shares",
+                      0, KEY_READ, &hShares) != ERROR_SUCCESS)
+    {
+        return 0;
+    }
+    for (i = 0; cch = _countof(szName),
+                RegEnumKeyExW(hShares, i, szName, &cch, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++)
+    {
+        if (RegOpenKeyExW(hShares, szName, 0, KEY_READ, &hShare) != ERROR_SUCCESS)
+            continue;
+        if (RegQueryValueExW(hShare, L"Path", NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+            Count++;
+        RegCloseKey(hShare);
+    }
+    RegCloseKey(hShares);
+    return Count;
+}
+
 static
 VOID
 LookAgain(HWND hwnd, PWINDOW_DATA pData)
@@ -824,6 +868,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
     PAWGUARD_REPLY Reply;
     PAWFW_STATUS Status;
 
+    pData->SharedFolders = CountSharedFolders();
     pData->Firewall = -1;
     if (FirewallCall(IOCTL_PAWFW_GET_STATUS, NULL, 0, &Status, sizeof(Status)))
         pData->Firewall = Status.Enabled ? 1 : 0;

@@ -221,3 +221,13 @@
 #define IDS_ERROR_BOOTLDR_ARCH_UNSUPPORTED      5319
 // ERROR_BOOTLDR_FAILED // TODO
 #define IDS_ERROR_BOOTLDR_FAILED    5320
+
+/* What stands behind the window, stage.rc */
+#define IDR_STAGE_BACK      5400
+#define IDR_STAGE_SLIDE1    5401
+#define IDR_STAGE_SLIDE2    5402
+#define IDR_STAGE_SLIDE3    5403
+#define IDR_STAGE_SLIDE4    5404
+#define IDS_STAGE_STEP      5408    // One for every step
+#define IDS_STAGE_NOTE      5412    // The small line below it
+#define IDS_STAGE_SLIDE     5416    // Title and text of every picture

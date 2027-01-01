@@ -1,0 +1,58 @@
+;
+; PawOS driver graft: Broadcom Wi-Fi stick (Linux driver graft), run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_043E&PID_3101
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_04B4&PID_0BDC
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_04B4&PID_BD29
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_0A5C&PID_0BDC
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_0A5C&PID_BD17
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_0A5C&PID_BD1E
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_0A5C&PID_BD1F
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_0A5C&PID_BD27
+%Card% = LXBRCMFMACU_Inst.ndi,,USB\VID_13B1&PID_0039
+
+[LXBRCMFMACU_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXBRCMFMACU_AddReg.NT
+CopyFiles = LXBRCMFMACU_CopyFiles.NT
+
+[LXBRCMFMACU_CopyFiles.NT]
+lxbrcmfmacu.sys
+
+[LXBRCMFMACU_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxbrcmfmacu"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXBRCMFMACU_Inst.ndi.NT.Services]
+AddService = lxbrcmfmacu, 0x00000002, LXBRCMFMACU_Service_Inst
+
+[LXBRCMFMACU_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxbrcmfmacu.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Broadcom Wi-Fi stick (Linux driver graft)"

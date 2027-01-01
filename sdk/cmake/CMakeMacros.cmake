@@ -297,6 +297,8 @@ macro(dir_to_num dir var)
         set(${var} 110)
     elseif(${dir} STREQUAL reactos/credits/pictures)
         set(${var} 111)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/SeaGlass)
+        set(${var} 112)
     elseif(${dir} STREQUAL reactos/ime)
         set(${var} 130)
 

@@ -6,6 +6,7 @@ spec2def(winspool.drv winspool.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     ../marshalling.c
     devmode.c
+    drvpackage.c
     forms.c
     jobs.c
     main.c

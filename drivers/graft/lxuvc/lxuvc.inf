@@ -1,0 +1,129 @@
+; LXUVC.INF
+; PawOS driver graft: webcams with habits of their own, run by Linux's uvcvideo.
+; Made by tools/make-uvc-inf.py from the driver's own table: drivers/media/usb/uvc/uvc_driver.c
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Camera
+ClassGUID  = {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[ClassInstall32]
+AddReg = CameraClass.AddReg
+
+[CameraClass.AddReg]
+HKR, , , 0, %ClassName%
+HKR, , Icon, 0, "-5"
+
+[Manufacturer]
+%PawOS% = Cameras
+
+[Cameras]
+"HP Webcam HD 2300" = Lxuvc_Inst, USB\VID_03F0&PID_E207&MI_00
+"Quanta ACER HD User Facing" = Lxuvc_Inst, USB\VID_0408&PID_4033&MI_00
+"Quanta ACER HD User Facing" = Lxuvc_Inst, USB\VID_0408&PID_4035&MI_00
+"LogiLink Wireless Webcam" = Lxuvc_Inst, USB\VID_0416&PID_A91A&MI_00
+"Genius eFace 2025" = Lxuvc_Inst, USB\VID_0458&PID_706E&MI_00
+"Microsoft Lifecam NX-6000" = Lxuvc_Inst, USB\VID_045E&PID_00F8&MI_00
+"Microsoft Lifecam NX-3000" = Lxuvc_Inst, USB\VID_045E&PID_0721&MI_00
+"Microsoft Lifecam VX-7000" = Lxuvc_Inst, USB\VID_045E&PID_0723&MI_00
+"Logitech  Webcam C910" = Lxuvc_Inst, USB\VID_046D&PID_0821&MI_00
+"Logitech  Webcam B910" = Lxuvc_Inst, USB\VID_046D&PID_0823&MI_00
+"Logitech HD Pro Webcam C920" = Lxuvc_Inst, USB\VID_046D&PID_082D&MI_00
+"Logitech HD Pro Webcam C925e" = Lxuvc_Inst, USB\VID_046D&PID_085B&MI_00
+"Logitech HD Pro Webcam C922" = Lxuvc_Inst, USB\VID_046D&PID_085C&MI_00
+"Logitech Rally Bar Huddle" = Lxuvc_Inst, USB\VID_046D&PID_087C&MI_00
+"Logitech Rally Bar" = Lxuvc_Inst, USB\VID_046D&PID_089B&MI_00
+"Logitech Quickcam Fusion" = Lxuvc_Inst, USB\VID_046D&PID_08C1&MI_00
+"Logitech Quickcam Orbit MP" = Lxuvc_Inst, USB\VID_046D&PID_08C2&MI_00
+"Logitech Quickcam Pro for Notebook" = Lxuvc_Inst, USB\VID_046D&PID_08C3&MI_00
+"Logitech Quickcam Pro 5000" = Lxuvc_Inst, USB\VID_046D&PID_08C5&MI_00
+"Logitech Quickcam OEM Dell Notebook" = Lxuvc_Inst, USB\VID_046D&PID_08C6&MI_00
+"Logitech Quickcam OEM Cisco VT Camera II" = Lxuvc_Inst, USB\VID_046D&PID_08C7&MI_00
+"Logitech Rally Bar Mini" = Lxuvc_Inst, USB\VID_046D&PID_08D3&MI_00
+"Chicony CNF7129 (Asus EEE 100HE)" = Lxuvc_Inst, USB\VID_04F2&PID_B071&MI_00
+"Alcor Micro AU3820 (Future Boy PC USB Webcam)" = Lxuvc_Inst, USB\VID_058F&PID_3820&MI_00
+"Dell XPS m1530" = Lxuvc_Inst, USB\VID_05A9&PID_2640&MI_00
+"Dell SP2008WFP Monitor" = Lxuvc_Inst, USB\VID_05A9&PID_2641&MI_00
+"Dell Alienware X51" = Lxuvc_Inst, USB\VID_05A9&PID_2643&MI_00
+"Dell Studio Hybrid 140g (OmniVision webcam)" = Lxuvc_Inst, USB\VID_05A9&PID_264A&MI_00
+"Dell XPS M1330 (OmniVision OV7670 webcam)" = Lxuvc_Inst, USB\VID_05A9&PID_7670&MI_00
+"Apple Built-In iSight" = Lxuvc_Inst, USB\VID_05AC&PID_8501&MI_00
+"Apple FaceTime HD Camera (Built-In)" = Lxuvc_Inst, USB\VID_05AC&PID_8514&MI_00
+"Apple Built-In iSight via iBridge" = Lxuvc_Inst, USB\VID_05AC&PID_8600&MI_00
+"Foxlink ( HP Webcam  on HP Mini 5103)" = Lxuvc_Inst, USB\VID_05C8&PID_0403&MI_00
+"Genesys Logic USB 2.0 PC Camera" = Lxuvc_Inst, USB\VID_05E3&PID_0505&MI_00
+"Hercules Classic Silver" = Lxuvc_Inst, USB\VID_06F8&PID_300C&MI_00
+"Avermedia GC515" = Lxuvc_Inst, USB\VID_07CA&PID_1515&MI_00
+"AVerMedia Live Gamer HD 2 capture card" = Lxuvc_Inst, USB\VID_07CA&PID_1570&MI_00
+"ViMicro Vega" = Lxuvc_Inst, USB\VID_0AC8&PID_332D&MI_00
+"ViMicro - Minoru3D" = Lxuvc_Inst, USB\VID_0AC8&PID_3410&MI_00
+"ViMicro Venus - Minoru3D" = Lxuvc_Inst, USB\VID_0AC8&PID_3420&MI_00
+"Ophir Optronics - SPCAM 620U" = Lxuvc_Inst, USB\VID_0BD3&PID_0555&MI_00
+"Sonix Technology Co. Ltd. - 292A IPC AR0330" = Lxuvc_Inst, USB\VID_0C45&PID_6366&MI_00
+"MT6227" = Lxuvc_Inst, USB\VID_0E8D&PID_0004&MI_00
+"IMC Networks (Medion Akoya)" = Lxuvc_Inst, USB\VID_13D3&PID_5103&MI_00
+"JMicron USB2.0 XGA WebCam" = Lxuvc_Inst, USB\VID_152D&PID_0310&MI_00
+"Kurokesu C1 PRO" = Lxuvc_Inst, USB\VID_16D0&PID_0ED1&MI_00
+"Syntek (HP Spartan)" = Lxuvc_Inst, USB\VID_174F&PID_5212&MI_00
+"Syntek (Samsung Q310)" = Lxuvc_Inst, USB\VID_174F&PID_5931&MI_00
+"Syntek (Packard Bell EasyNote MX52" = Lxuvc_Inst, USB\VID_174F&PID_8A12&MI_00
+"Syntek (Asus F9SG)" = Lxuvc_Inst, USB\VID_174F&PID_8A31&MI_00
+"Syntek (Asus U3S)" = Lxuvc_Inst, USB\VID_174F&PID_8A33&MI_00
+"Syntek (JAOtech Smart Terminal)" = Lxuvc_Inst, USB\VID_174F&PID_8A34&MI_00
+"Miricle 307K" = Lxuvc_Inst, USB\VID_17DC&PID_0202&MI_00
+"Lenovo Thinkpad SL400/SL500" = Lxuvc_Inst, USB\VID_17EF&PID_480B&MI_00
+"Aveo Technology USB 2.0 Camera" = Lxuvc_Inst, USB\VID_1871&PID_0306&MI_00
+"Aveo Technology USB 2.0 Camera (Tasco USB Microscope)" = Lxuvc_Inst, USB\VID_1871&PID_0516&MI_00
+"Ecamm Pico iMage" = Lxuvc_Inst, USB\VID_18CD&PID_CAFE&MI_00
+"Manta MM-353 Plako" = Lxuvc_Inst, USB\VID_18EC&PID_3188&MI_00
+"FSC WebCam V30S" = Lxuvc_Inst, USB\VID_18EC&PID_3288&MI_00
+"Arkmicro unbranded" = Lxuvc_Inst, USB\VID_18EC&PID_3290&MI_00
+"The Imaging Source USB CCD cameras" = Lxuvc_Inst, USB\VID_199E&PID_8102&MI_00
+"Bodelin ProScopeHR" = Lxuvc_Inst, USB\VID_19AB&PID_1000&MI_00
+"MSI StarCam 370i" = Lxuvc_Inst, USB\VID_1B3B&PID_2951&MI_00
+"Generalplus Technology Inc. 808 Camera" = Lxuvc_Inst, USB\VID_1B3F&PID_2002&MI_00
+"Shenzhen Aoni Electronic Co. Ltd 2K FHD camera" = Lxuvc_Inst, USB\VID_1BCF&PID_0B40&MI_00
+"SiGma Micro USB Web Camera" = Lxuvc_Inst, USB\VID_1C4F&PID_3000&MI_00
+"Actions Microelectronics Co. Display capture-UVC05" = Lxuvc_Inst, USB\VID_1DE1&PID_F105&MI_00
+"NXP Semiconductors IR VIDEO" = Lxuvc_Inst, USB\VID_1FC9&PID_009B&MI_00
+"Oculus VR Positional Tracker DK2" = Lxuvc_Inst, USB\VID_2833&PID_0201&MI_00
+"Oculus VR Rift Sensor" = Lxuvc_Inst, USB\VID_2833&PID_0211&MI_00
+"GEO Semiconductor GC6500" = Lxuvc_Inst, USB\VID_29FE&PID_4D53&MI_00
+"Insta360 Link" = Lxuvc_Inst, USB\VID_2E1A&PID_4C01&MI_00
+"Luxvisions Innotech Integrated RGB Camera (Lenovo laptops)" = Lxuvc_Inst, USB\VID_30C9&PID_0122&MI_00
+"Intel Realsense D410/ASR depth camera" = Lxuvc_Inst, USB\VID_8086&PID_0AD2&MI_00
+"Intel Realsense D415/ASRC depth camera" = Lxuvc_Inst, USB\VID_8086&PID_0AD3&MI_00
+"Intel Realsense D430/AWG depth camera" = Lxuvc_Inst, USB\VID_8086&PID_0AD4&MI_00
+"Intel Realsense RealSense D4M" = Lxuvc_Inst, USB\VID_8086&PID_0B03&MI_00
+"Intel Realsense D435/AWGC depth camera" = Lxuvc_Inst, USB\VID_8086&PID_0B07&MI_00
+"Intel Realsense D435i depth camera" = Lxuvc_Inst, USB\VID_8086&PID_0B3A&MI_00
+"Intel Realsense D555 Depth Camera" = Lxuvc_Inst, USB\VID_8086&PID_0B56&MI_00
+"Intel Realsense D405 Depth Camera" = Lxuvc_Inst, USB\VID_8086&PID_0B5B&MI_00
+"Intel Realsense D455 Depth Camera" = Lxuvc_Inst, USB\VID_8086&PID_0B5C&MI_00
+"Intel Realsense D421 Depth Module" = Lxuvc_Inst, USB\VID_8086&PID_1155&MI_00
+"Intel Realsense D436 Camera" = Lxuvc_Inst, USB\VID_8086&PID_1156&MI_00
+
+[Lxuvc_Inst.NT]
+CopyFiles = Lxuvc_CopyFiles
+
+[Lxuvc_CopyFiles]
+lxuvc.sys
+
+[Lxuvc_Inst.NT.Services]
+AddService = lxuvc, 0x00000002, Lxuvc_Service_Inst
+
+[Lxuvc_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\lxuvc.sys
+
+[Strings]
+PawOS     = "PawOS"
+ClassName = "Cameras"

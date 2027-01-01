@@ -1,0 +1,60 @@
+add_grafted_wifi_driver(lxath12k
+    DESCRIPTION "Qualcomm Wi-Fi 7 (Linux ath12k), grafted"
+    RC lxath12k.rc
+    INF netlxath12k.inf
+    FAMILY net wifi wifi-chips qrtr
+    FOLDERS
+    drivers/net/wireless/ath/ath12k
+    LINUX
+    drivers/net/wireless/ath/dfs_pattern_detector.c
+    drivers/net/wireless/ath/dfs_pri_detector.c
+    drivers/net/wireless/ath/hw.c
+    drivers/net/wireless/ath/key.c
+    drivers/net/wireless/ath/main.c
+    drivers/net/wireless/ath/regd.c
+    drivers/bus/mhi/host/boot.c
+    drivers/bus/mhi/host/init.c
+    drivers/bus/mhi/host/main.c
+    drivers/bus/mhi/host/pm.c
+    drivers/net/wireless/ath/ath12k/ce.c
+    drivers/net/wireless/ath/ath12k/core.c
+    drivers/net/wireless/ath/ath12k/dbring.c
+    drivers/net/wireless/ath/ath12k/debug.c
+    drivers/net/wireless/ath/ath12k/dp.c
+    drivers/net/wireless/ath/ath12k/dp_htt.c
+    drivers/net/wireless/ath/ath12k/dp_mon.c
+    drivers/net/wireless/ath/ath12k/dp_peer.c
+    drivers/net/wireless/ath/ath12k/dp_rx.c
+    drivers/net/wireless/ath/ath12k/dp_tx.c
+    drivers/net/wireless/ath/ath12k/fw.c
+    drivers/net/wireless/ath/ath12k/hal.c
+    drivers/net/wireless/ath/ath12k/htc.c
+    drivers/net/wireless/ath/ath12k/mac.c
+    drivers/net/wireless/ath/ath12k/mhi.c
+    drivers/net/wireless/ath/ath12k/p2p.c
+    drivers/net/wireless/ath/ath12k/pci.c
+    drivers/net/wireless/ath/ath12k/peer.c
+    drivers/net/wireless/ath/ath12k/qmi.c
+    drivers/net/wireless/ath/ath12k/reg.c
+    drivers/net/wireless/ath/ath12k/wifi7/ce.c
+    drivers/net/wireless/ath/ath12k/wifi7/core.c
+    drivers/net/wireless/ath/ath12k/wifi7/dp.c
+    drivers/net/wireless/ath/ath12k/wifi7/dp_mon.c
+    drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+    drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal_qcc2072.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal_qcn9274.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal_rx.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal_tx.c
+    drivers/net/wireless/ath/ath12k/wifi7/hal_wcn7850.c
+    drivers/net/wireless/ath/ath12k/wifi7/hw.c
+    drivers/net/wireless/ath/ath12k/wifi7/mhi.c
+    drivers/net/wireless/ath/ath12k/wifi7/pci.c
+    drivers/net/wireless/ath/ath12k/wifi7/wmi.c
+    drivers/net/wireless/ath/ath12k/wmi.c
+    drivers/soc/qcom/qmi_encdec.c
+    drivers/soc/qcom/qmi_interface.c
+    net/qrtr/af_qrtr.c
+    net/qrtr/mhi.c
+    net/qrtr/ns.c)

@@ -3,6 +3,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE
 BEGIN
+    IDS_THEMES_BACK "&Bring my old look back"
     IDS_LIVE_SCENE      "Northern Lights (moving)"
     IDS_LIVE_SCENE + 1  "First Snow (moving)"
     IDS_LIVE_SCENE + 2  "Rainy Night (moving)"

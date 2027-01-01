@@ -15,6 +15,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
 endif()
 
 target_link_libraries(bluetoothapis wine wine_dll_canunload)
-add_importlibs(bluetoothapis setupapi msvcrt kernel32 ntdll)
+add_importlibs(bluetoothapis shell32 user32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET bluetoothapis DESTINATION reactos/system32 FOR all)
 set_wine_module(bluetoothapis)

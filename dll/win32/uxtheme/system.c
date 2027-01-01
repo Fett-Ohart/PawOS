@@ -699,6 +699,7 @@ void UXTHEME_InitSystem(HINSTANCE hInst)
     g_cHandles = 0;
 
     gdwErrorInfoTlsIndex = TlsAlloc();
+    UXTHEME_GlassInit();
 }
 
 /***********************************************************************
@@ -1703,4 +1704,10 @@ BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG lTotalOverpanOffsetX, LONG lTo
     UNREFERENCED_PARAMETER(lTotalOverpanOffsetY);
     UNREFERENCED_PARAMETER(fInInertia);
     return FALSE;
+}
+
+/* The parts of a window's frame. Programs find it by its number. */
+HTHEME WINAPI OpenNcThemeData(HWND hwnd, LPCWSTR pszClassList)
+{
+    return OpenThemeDataEx(hwnd, pszClassList, OTD_NONCLIENT);
 }

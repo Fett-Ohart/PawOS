@@ -135,6 +135,10 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_03","Cla
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","Service",0x00000000,"hidusb"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
 
+; Keyboards, mice and pads that a program feeds, such as the Bluetooth service
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PAWHID#DEVICE","Service",0x00000000,"pawhid"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PAWHID#DEVICE","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+
 ; Xbox controllers: 360, then One and later
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","Service",0x00000000,"pawpad"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
@@ -143,6 +147,8 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubCl
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","Service",0x00000000,"kbdhid"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","ClassGUID",0x00000000,"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_CONSUMER","Service",0x00000000,"kbdhid"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_CONSUMER","ClassGUID",0x00000000,"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_MOUSE","Service",0x00000000,"mouhid"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_MOUSE","ClassGUID",0x00000000,"{4D36E96F-E325-11CE-BFC1-08002BE10318}"
@@ -2206,6 +2212,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\AudioSrv","ObjectName",0x00000000,"Local
 HKLM,"SYSTEM\CurrentControlSet\Services\AudioSrv","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\AudioSrv","Type",0x00010001,0x00000010
 
+; Bluetooth: gadgets, their keys, pairing (base/services/bthserv)
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","DisplayName",0x00000000,"Bluetooth"
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","Description",0x00000000,"Finds Bluetooth gadgets, remembers paired ones and lets them reconnect."
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","ImagePath",0x00020000,"%SystemRoot%\system32\bthserv.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\BthServ","Type",0x00010001,0x00000010
+
 ; Background Intelligent Transfer Service (BITS)
 HKLM,"SYSTEM\CurrentControlSet\Services\BITS","DisplayName",0x00000000,%BITS_SERVICE%
 HKLM,"SYSTEM\CurrentControlSet\Services\BITS","Description",0x00000000,%BITS_SERVICE_DESCRIPTION%
@@ -2365,6 +2380,24 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Packet","Group",0x00000000,"PNP_TDI"
 HKLM,"SYSTEM\CurrentControlSet\Services\Packet","ImagePath",0x00020000,"system32\drivers\packet.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\Packet","Start",0x00010001,0x00000004
 HKLM,"SYSTEM\CurrentControlSet\Services\Packet","Type",0x00010001,0x00000001
+
+; Bluetooth keyboards, mice and pads: the bus and the piece under hidclass
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhidbus","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhidbus","Group",0x00000000,"Extended Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhidbus","ImagePath",0x00020000,"system32\drivers\pawhidbus.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhidbus","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhidbus","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhid","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhid","Group",0x00000000,"Extended Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhid","ImagePath",0x00020000,"system32\drivers\pawhid.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhid","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawhid","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","Service",0x00000000,"pawhidbus"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","Class",0x00000000,"System"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","DeviceDesc",0x00000000,"Bluetooth gadget bus"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","HardwareID",0x00010000,"ROOT\PAWHIDBUS"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","ConfigFlags",0x00010001,0x00000000
 
 ; USB HID driver
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","ErrorControl",0x00010001,0x00000001

@@ -8364,6 +8364,7 @@ CM_Set_DevNode_Registry_Property_ExW(
     LPWSTR lpDevInst;
     ULONG ulType;
     CONFIGRET ret;
+    BYTE Empty = 0; /* RPC wants an address, also when the property gets deleted */
 
     TRACE("CM_Set_DevNode_Registry_Property_ExW(%lx %lu %p %lx %lx %p)\n",
           dnDevInst, ulProperty, Buffer, ulLength, ulFlags, hMachine);
@@ -8409,7 +8410,7 @@ CM_Set_DevNode_Registry_Property_ExW(
                                    lpDevInst,
                                    ulProperty,
                                    ulType,
-                                   (BYTE *)Buffer,
+                                   Buffer ? (BYTE *)Buffer : &Empty,
                                    ulLength,
                                    ulFlags);
     }

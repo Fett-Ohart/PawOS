@@ -1135,6 +1135,7 @@ static const struct
     { L"rainywindow",    L"Rainy Window.jpg" },
     { L"coppercoat",     L"Copper Coat.jpg" },
     { L"freshtracks",    L"Fresh Tracks.jpg" },
+    { L"seaglass",       L"Sea Glass.jpg" },
 };
 
 /* The place of a PawOS theme in the table above; its end for all others */
@@ -1254,7 +1255,7 @@ SetThemeWallpaper(PCWSTR ThemeFile)
     /* Fill the screen, whatever its shape */
     RegSetValueExW(hKey, L"TileWallpaper", 0, REG_SZ, (PBYTE)L"0", 2 * sizeof(WCHAR));
     RegSetValueExW(hKey, L"WallpaperStyle", 0, REG_SZ, (PBYTE)L"10", 3 * sizeof(WCHAR));
-    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE);
+    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 
 Quit:
     RegCloseKey(hKey);
