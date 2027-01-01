@@ -229,12 +229,13 @@ function(add_grafted_usb_driver _name _obj _rc _description)
     add_grafted_driver(${_name} usb/usb_glue.c ${_obj} ${_rc} "${_description}" usbd)
 endfunction()
 
-# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [OPTIONS <Linux module options>] [CAREFUL])
+# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [OPTIONS <Linux module options>] [CAREFUL | PROVEN])
 # OPTIONS: how it starts, "name=value name=value". Dependable beats fast here. The registry value Options comes after them.
 # CAREFUL: for a chip that no test has ever met. On a live disc or stick it stays off until tests/start-wifi.c starts it by hand, or GRAFT_ALL_ON is set.
+# PROVEN: a Wi-Fi driver that has worked on a real chip. It starts by itself everywhere, the others stay careful.
 # Every driver is guarded: if the PC stops while it starts, it stays off at the next start (core/guard_nt.c).
 function(add_grafted_network_driver _name)
-    cmake_parse_arguments(_G "CAREFUL" "DESCRIPTION;RC;INF;OPTIONS" "FAMILY;FOLDERS;LINUX;SOURCES" ${ARGN})
+    cmake_parse_arguments(_G "CAREFUL;PROVEN" "DESCRIPTION;RC;INF;OPTIONS" "FAMILY;FOLDERS;LINUX;SOURCES" ${ARGN})
     list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
     graft_kernel_object(${_name} FAMILY ${_G_FAMILY} FOLDERS ${_G_FOLDERS} SOURCES ${_G_LINUX} ${_G_SOURCES})
     set(GRAFT_NO_DOOR ON)
@@ -255,7 +256,7 @@ function(add_grafted_network_driver _name)
         target_compile_definitions(${_name} PRIVATE GRAFT_WIFI)
         set(_G_CAREFUL ON)
     endif()
-    if(_G_CAREFUL AND NOT GRAFT_ALL_ON)
+    if(_G_CAREFUL AND NOT _G_PROVEN AND NOT GRAFT_ALL_ON)
         target_compile_definitions(${_name} PRIVATE GRAFT_CAREFUL)
     endif()
     if(_G_OPTIONS)
