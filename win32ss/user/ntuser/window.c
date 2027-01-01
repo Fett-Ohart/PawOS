@@ -1954,6 +1954,11 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        pWnd->HideAccel = pWnd->spwndParent->HideAccel;
    }
 
+   /* Do this before the icon below goes to user mode: the thread can be ended
+      there, and its windows are destroyed then, this unfinished one too. */
+   InitializeListHead(&pWnd->PropListHead);
+   pWnd->PropListItems = 0;
+
    InitializeListHead(&pWnd->ThreadListEntry);
    pWnd->head.pti->cWindows++;
 
@@ -2079,9 +2084,6 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
          UserAddCallProcToClass(pWnd->pcls, CallProc);
       }
    }
-
-   InitializeListHead(&pWnd->PropListHead);
-   pWnd->PropListItems = 0;
 
    if ( WindowName->Buffer != NULL && WindowName->Length > 0 )
    {
