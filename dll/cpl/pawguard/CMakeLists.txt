@@ -7,6 +7,7 @@ add_library(guardcpl MODULE
     card.c
     cloud.c
     draw.c
+    stick.c
     talk.c
     window.c
     ${REACTOS_SOURCE_DIR}/base/services/pawguard/odd.c
