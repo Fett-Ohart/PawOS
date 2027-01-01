@@ -531,7 +531,15 @@ typedef enum _DEVICE_ACTION
     PiActionAssignResources,
     PiActionQueryRemoveDevice,
     PiActionRemovePendingCloses,
+    PiActionDisableDevice,
 } DEVICE_ACTION;
+
+VOID
+PiMarkSystemRunsFromDevice(
+    _In_ PDEVICE_OBJECT DeviceObject);
+
+VOID
+PiTurnOffDisabledDevices(VOID);
 
 //
 // Resource code

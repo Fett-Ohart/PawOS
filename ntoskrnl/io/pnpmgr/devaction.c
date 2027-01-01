@@ -621,6 +621,67 @@ PiAttachFilterDrivers(
     return Status;
 }
 
+static
+BOOLEAN
+PiHasConfigFlag(
+    _In_ PCWSTR EnumKeyName,
+    _In_ PUNICODE_STRING InstancePath,
+    _In_ PWSTR ValueName,
+    _In_ ULONG Flag)
+{
+    PKEY_VALUE_FULL_INFORMATION Info;
+    UNICODE_STRING KeyName;
+    HANDLE EnumKey, InstanceKey;
+    BOOLEAN Result = FALSE;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&KeyName, EnumKeyName);
+    Status = IopOpenRegistryKeyEx(&EnumKey, NULL, &KeyName, KEY_READ);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = IopOpenRegistryKeyEx(&InstanceKey, EnumKey, InstancePath, KEY_READ);
+    ZwClose(EnumKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = IopGetRegistryValue(InstanceKey, ValueName, &Info);
+    ZwClose(InstanceKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    if (Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+        Result = (*(PULONG)((PUCHAR)Info + Info->DataOffset) & Flag) != 0;
+
+    ExFreePool(Info);
+    return Result;
+}
+
+/**
+ * @brief      Did the user disable this device, for good or in this hardware profile?
+ */
+static
+BOOLEAN
+PiIsDeviceDisabled(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PAGED_CODE();
+
+    /* A flag left over from when it was not needed must not stop the system */
+    if (DeviceNode->UserFlags & DNUF_SYSTEM_RUNS_FROM_IT)
+        return FALSE;
+
+    return PiHasConfigFlag(ENUM_ROOT,
+                           &DeviceNode->InstancePath,
+                           REGSTR_VAL_CONFIGFLAGS,
+                           CONFIGFLAG_DISABLED) ||
+           PiHasConfigFlag(L"\\Registry\\Machine\\System\\CurrentControlSet\\Hardware Profiles"
+                           L"\\Current\\System\\CurrentControlSet\\Enum",
+                           &DeviceNode->InstancePath,
+                           REGSTR_VAL_CSCONFIGFLAGS,
+                           CSCONFIGFLAG_DISABLED);
+}
+
 /**
  * @brief      Loads all drivers for a device node (actual service and filters)
  *             and calls their AddDevice routine
@@ -719,6 +780,21 @@ PiCallDriverAddDevice(
         }
 
         ExFreePool(kvInfo);
+    }
+
+    /*
+     * Drivers of the boot phase are started regardless: without one of them
+     * the system might not find its own disk. PiTurnOffDisabledDevices turns
+     * their disabled devices off as soon as it is known what the system needs.
+     */
+    if (LoadDrivers && PiIsDeviceDisabled(DeviceNode))
+    {
+        DPRINT1("%wZ is disabled\n", &DeviceNode->InstancePath);
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_DISABLED);
+        if (ClassKey)
+            ZwClose(ClassKey);
+        ZwClose(SubKey);
+        return STATUS_PLUGPLAY_NO_DEVICE;
     }
 
     // the driver loading order:
@@ -1166,6 +1242,77 @@ IopQueryCompatibleIds(PDEVICE_NODE DeviceNode,
 }
 
 /**
+ * @brief      Is this the graphics card the firmware shows its picture on?
+ *
+ * Without its driver there is nothing left that draws on the screen.
+ */
+static
+BOOLEAN
+PiIsBootDisplay(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ HANDLE InstanceKey)
+{
+    LOADER_PARAMETER_FRAMEBUFFER FrameBuffer;
+    PKEY_VALUE_FULL_INFORMATION Info;
+    PCM_FULL_RESOURCE_DESCRIPTOR Full;
+    PCWSTR Ids;
+    ULONG i, j, Length;
+    BOOLEAN IsDisplay = FALSE;
+
+    /* The firmware gave it no addresses, so it did not use it */
+    if (DeviceNode->BootResources == NULL || InstanceKey == NULL)
+        return FALSE;
+
+    if (!NT_SUCCESS(IopGetRegistryValue(InstanceKey, REGSTR_VAL_HARDWAREID, &Info)))
+        return FALSE;
+
+    Ids = (PCWSTR)((PUCHAR)Info + Info->DataOffset);
+    Length = Info->DataLength / sizeof(WCHAR);
+    for (i = 0; Info->Type == REG_MULTI_SZ && i + 6 <= Length; i++)
+    {
+        if (RtlEqualMemory(&Ids[i], L"CC_03", 5 * sizeof(WCHAR)))
+        {
+            IsDisplay = TRUE;
+            break;
+        }
+    }
+    ExFreePool(Info);
+
+    if (!IsDisplay)
+        return FALSE;
+
+    /* A PC started by its BIOS doesn't tell which card it uses */
+    if (!InbvGetGopFrameBufferInfo(&FrameBuffer) || FrameBuffer.FrameBufferBase.QuadPart == 0)
+        return TRUE;
+
+    Full = DeviceNode->BootResources->List;
+    for (i = 0; i < DeviceNode->BootResources->Count; i++)
+    {
+        for (j = 0; j < Full->PartialResourceList.Count; j++)
+        {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor = &Full->PartialResourceList.PartialDescriptors[j];
+            ULONGLONG Start, Size;
+
+            if (Descriptor->Type != CmResourceTypeMemory &&
+                Descriptor->Type != CmResourceTypeMemoryLarge)
+            {
+                continue;
+            }
+
+            Size = RtlCmDecodeMemIoResource(Descriptor, &Start);
+            if (FrameBuffer.FrameBufferBase.QuadPart >= Start &&
+                FrameBuffer.FrameBufferBase.QuadPart - Start < Size)
+            {
+                return TRUE;
+            }
+        }
+        Full = (PCM_FULL_RESOURCE_DESCRIPTOR)&Full->PartialResourceList.PartialDescriptors[Full->PartialResourceList.Count];
+    }
+
+    return FALSE;
+}
+
+/**
  * @brief      Sets the DeviceNode's DeviceDesc and LocationInformation registry values
  */
 VOID
@@ -1429,6 +1576,9 @@ PiInitializeDevNode(
     // That allows us to start devices during an early boot
     IopInstallCriticalDevice(DeviceNode);
     IopSetServiceEnumData(DeviceNode, InstanceKey);
+
+    if (PiIsBootDisplay(DeviceNode, InstanceKey))
+        PiMarkSystemRunsFromDevice(DeviceNode->PhysicalDeviceObject);
 
     ZwClose(InstanceKey);
 
@@ -2262,7 +2412,7 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     PDEVICE_RELATIONS DeviceRelations;
     NTSTATUS Status;
 
-    if ((DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE) && !Force)
+    if ((DeviceNode->UserFlags & (DNUF_NOT_DISABLEABLE | DNUF_SYSTEM_RUNS_FROM_IT)) && !Force)
     {
         DPRINT1("Removal not allowed for %wZ\n", &DeviceNode->InstancePath);
         return STATUS_UNSUCCESSFUL;
@@ -2466,7 +2616,7 @@ PiQueryRemoveDevice(
         return STATUS_PLUGPLAY_QUERY_VETOED;
     }
 
-    if (DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE)
+    if (DeviceNode->UserFlags & (DNUF_NOT_DISABLEABLE | DNUF_SYSTEM_RUNS_FROM_IT))
         return STATUS_CANNOT_DELETE;
 
     if (PiDeviceStackHasOpenHandles(DeviceObject))
@@ -2494,6 +2644,139 @@ PiQueryRemoveDevice(
 
     IopSendRemoveDevice(DeviceObject);
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief      Turns a device off on behalf of the user
+ *
+ * Its drivers are removed, the device node stays and reports CM_PROB_DISABLED.
+ *
+ * @return     STATUS_CANNOT_DELETE for a device the system can't be without,
+ *             otherwise see PiQueryRemoveDevice
+ */
+static
+NTSTATUS
+PiDisableDevice(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    BOOLEAN RootDevice = (DeviceNode->Parent == IopRootDeviceNode);
+    NTSTATUS Status;
+
+    if (DeviceNode == IopRootDeviceNode ||
+        (DeviceNode->Flags & DNF_HAL_NODE) ||
+        (DeviceNode->UserFlags & (DNUF_NOT_DISABLEABLE | DNUF_SYSTEM_RUNS_FROM_IT)))
+    {
+        return STATUS_CANNOT_DELETE;
+    }
+
+    /* Nothing runs on it: no driver, or one that failed */
+    if (DeviceNode->State == DeviceNodeInitialized ||
+        DeviceNode->State == DeviceNodeRemoved)
+    {
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_DISABLED);
+        return STATUS_SUCCESS;
+    }
+
+    Status = PiQueryRemoveDevice(DeviceNode);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (RootDevice)
+    {
+        /* The root enumerator deleted the PDO, and the node with it. It finds
+         * the device in the registry again, and PiCallDriverAddDevice sees
+         * there that it is disabled. */
+        PiQueueDeviceAction(IopRootDeviceNode->PhysicalDeviceObject,
+                            PiActionEnumRootDevices,
+                            NULL,
+                            NULL);
+    }
+    else
+    {
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_DISABLED);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief      Remembers that the system runs from a device, so that neither it
+ *             nor anything it is connected to can be turned off or ejected
+ */
+VOID
+PiMarkSystemRunsFromDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT Pdo = IoGetDeviceAttachmentBaseRef(DeviceObject);
+    PDEVICE_NODE DeviceNode;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+    for (DeviceNode = IopGetDeviceNode(Pdo);
+         DeviceNode != NULL && DeviceNode != IopRootDeviceNode;
+         DeviceNode = DeviceNode->Parent)
+    {
+        DeviceNode->UserFlags |= DNUF_SYSTEM_RUNS_FROM_IT;
+    }
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+    ObDereferenceObject(Pdo);
+}
+
+typedef struct _DISABLED_DEVICES
+{
+    ULONG Count;
+    PDEVICE_OBJECT Pdo[32];
+} DISABLED_DEVICES, *PDISABLED_DEVICES;
+
+static
+NTSTATUS
+NTAPI
+PiCollectDisabledDevice(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PVOID Context)
+{
+    PDISABLED_DEVICES Devices = Context;
+
+    if (DeviceNode->State == DeviceNodeStarted &&
+        Devices->Count < RTL_NUMBER_OF(Devices->Pdo) &&
+        PiIsDeviceDisabled(DeviceNode))
+    {
+        ObReferenceObject(DeviceNode->PhysicalDeviceObject);
+        Devices->Pdo[Devices->Count++] = DeviceNode->PhysicalDeviceObject;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief      Turns off the disabled devices that were started in the boot phase
+ *
+ * Called once the boot partition is marked, see PiMarkSystemRunsFromDevice.
+ */
+VOID
+PiTurnOffDisabledDevices(VOID)
+{
+    DEVICETREE_TRAVERSE_CONTEXT Context;
+    DISABLED_DEVICES Devices;
+    NTSTATUS Status;
+    ULONG i;
+
+    PAGED_CODE();
+
+    Devices.Count = 0;
+    IopInitDeviceTreeTraverseContext(&Context,
+                                     IopRootDeviceNode,
+                                     PiCollectDisabledDevice,
+                                     &Devices);
+    IopTraverseDeviceTree(&Context);
+
+    for (i = 0; i < Devices.Count; i++)
+    {
+        Status = PiPerformSyncDeviceAction(Devices.Pdo[i], PiActionDisableDevice);
+        DPRINT1("Turning off a disabled device of the boot phase: 0x%08lx\n", Status);
+        ObDereferenceObject(Devices.Pdo[i]);
+    }
 }
 
 static
@@ -2999,6 +3282,8 @@ ActionToStr(
             return "PiActionQueryRemoveDevice";
         case PiActionRemovePendingCloses:
             return "PiActionRemovePendingCloses";
+        case PiActionDisableDevice:
+            return "PiActionDisableDevice";
         default:
             return "(request unknown)";
     }
@@ -3063,6 +3348,10 @@ PiPrepareDriverRetry(
             case CM_PROB_DRIVER_FAILED_LOAD:
             case CM_PROB_DRIVER_SERVICE_KEY_INVALID:
                 break;
+            case CM_PROB_DISABLED:
+                if (!PiIsDeviceDisabled(DeviceNode))
+                    break;
+                return;
             default:
                 return;
         }
@@ -3156,6 +3445,12 @@ PipDeviceActionWorker(
                 {
                     PiDevNodeStateMachine(deviceNode);
                 }
+                else if ((deviceNode->Flags & DNF_HAS_PROBLEM) &&
+                         deviceNode->Problem == CM_PROB_DISABLED)
+                {
+                    /* It gets its drivers when the user enables it */
+                    status = STATUS_SUCCESS;
+                }
                 else if (deviceNode->State == DeviceNodeStarted &&
                          !(deviceNode->Flags & DNF_HAS_PROBLEM))
                 {
@@ -3204,6 +3499,10 @@ PipDeviceActionWorker(
 
             case PiActionQueryRemoveDevice:
                 status = PiQueryRemoveDevice(deviceNode);
+                break;
+
+            case PiActionDisableDevice:
+                status = PiDisableDevice(deviceNode);
                 break;
 
             case PiActionRemovePendingCloses:
