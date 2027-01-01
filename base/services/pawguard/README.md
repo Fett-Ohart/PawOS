@@ -26,7 +26,9 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
 
 PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
-tests virus scanners with. The two engines are not on the disc yet, and neither are their signatures.
+tests virus scanners with. The two engines are built separately and only
+get onto the disc if CMake is told where they are: `-DPAWGUARD_ENGINES=<folder>`. Whoever hands out such a disc
+must hand out the source of the engines and their libraries beside it. Their signatures are never on the disc.
 
 ## The two engines
 

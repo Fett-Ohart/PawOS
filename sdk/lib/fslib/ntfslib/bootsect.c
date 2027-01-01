@@ -32,27 +32,6 @@ FillOemId(OUT PBOOT_SECTOR BootSector)
     BootSector->OEMID.QuadPart = OEM_ID;
 }
 
-//
-// The BPB's SectorsPerCluster byte. Up to 128 sectors it is the count itself;
-// beyond that (clusters over 64 KiB with 512-byte sectors, which Windows 10
-// 1709 and later format) it is 256 - log2(count), i.e. a negative shift:
-// 0xF8 for 256 sectors (128 KiB) down to 0xF4 for 4096 (2 MiB). Windows,
-// ntfs-3g and Linux' ntfs3 all decode it that way.
-//
-static
-BYTE
-EncodeSectorsPerCluster(IN ULONG SectorsPerCluster)
-{
-    BYTE Shift = 0;
-
-    if (SectorsPerCluster <= 128)
-        return (BYTE)SectorsPerCluster;
-
-    while ((1UL << Shift) < SectorsPerCluster)
-        Shift++;
-    return (BYTE)(256 - Shift);
-}
-
 static
 VOID
 FillBiosParametersBlock(OUT PBIOS_PARAMETERS_BLOCK BiosParametersBlock)
@@ -60,7 +39,7 @@ FillBiosParametersBlock(OUT PBIOS_PARAMETERS_BLOCK BiosParametersBlock)
     // See: https://en.wikipedia.org/wiki/BIOS_parameter_block
 
     BiosParametersBlock->BytesPerSector    = (USHORT)BYTES_PER_SECTOR;
-    BiosParametersBlock->SectorsPerCluster = EncodeSectorsPerCluster(SECTORS_PER_CLUSTER);
+    BiosParametersBlock->SectorsPerCluster = (BYTE)SECTORS_PER_CLUSTER;
 
     BiosParametersBlock->MediaId = IS_HARD_DRIVE ? 0xF8 : 0xF0;
 
@@ -96,6 +75,7 @@ NTSTATUS
 WriteBackupBootSector(IN PBOOT_SECTOR BootSector)
 {
     NTSTATUS        Status;
+    IO_STATUS_BLOCK IoStatusBlock;
     LARGE_INTEGER   Offset;
     PBYTE           Sector;
     ULONG           Bps = BYTES_PER_SECTOR;
@@ -109,7 +89,15 @@ WriteBackupBootSector(IN PBOOT_SECTOR BootSector)
 
     Offset.QuadPart = (LONGLONG)TOTAL_SECTORS * Bps;
 
-    Status = NtfsWriteFormatBytes(Offset.QuadPart, Sector, Bps);
+    Status = NtWriteFile(DISK_HANDLE,
+                         NULL,
+                         NULL,
+                         NULL,
+                         &IoStatusBlock,
+                         Sector,
+                         Bps,
+                         &Offset,
+                         NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Backup boot sector write failed (Status %lx)\n", Status);
@@ -124,6 +112,7 @@ NTSTATUS
 WriteBootSector(VOID)
 {
     NTSTATUS        Status;
+    IO_STATUS_BLOCK IoStatusBlock;
     PBOOT_SECTOR    BootSector;
     PBYTE           BootRegion;
     LARGE_INTEGER   Offset;
@@ -153,7 +142,15 @@ WriteBootSector(VOID)
 
     // Write the $Boot region at LCN 0.
     Offset.QuadPart = 0LL;
-    Status = NtfsWriteFormatBytes(Offset.QuadPart, BootRegion, RegionSize);
+    Status = NtWriteFile(DISK_HANDLE,
+                         NULL,
+                         NULL,
+                         NULL,
+                         &IoStatusBlock,
+                         BootRegion,
+                         RegionSize,
+                         &Offset,
+                         NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("BootSector write failed. NtWriteFile() failed (Status %lx)\n", Status);

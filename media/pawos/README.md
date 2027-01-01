@@ -27,6 +27,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [SCREENS.md](SCREENS.md) is about several screens: Win+P, Display settings, and how one desktop gets onto all of them.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
+[EXTRAS.md](EXTRAS.md) is about files that others own: how Setup asks, and where PawOS gets them.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
 [WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.

@@ -129,6 +129,11 @@ Signature = "$Windows NT$"
 ; Dictionaries for typing Japanese, Chinese and Korean
 130 = ime
 
+; Paw Guard's two engines, if PAWGUARD_ENGINES is set
+141 = PawGuard\Engines\ClamAV
+142 = PawGuard\Engines\ClamAV\certs
+143 = PawGuard\Engines\YARA-X
+
 .InfEnd
 
 ; Contents of disk
