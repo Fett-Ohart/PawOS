@@ -311,6 +311,8 @@ typedef struct _CHANNEL_DATA_PATA
 #endif
     BOOLEAN IsPollingActive;
     KDPC PollingTimerDpc;
+    KTIMER PollingTimer;
+    UCHAR StuckBusyBitmap;
     PCHANNEL_READ_SCR ScrRead;
     PCHANNEL_WRITE_SCR ScrWrite;
     IDE_ACPI_TIMING_MODE_BLOCK CurrentTimingMode;
