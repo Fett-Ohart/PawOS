@@ -1488,7 +1488,11 @@ ImageList_DrawIndirect (IMAGELISTDRAWPARAMS *pimldp)
     nOvlIdx = (pimldp->fStyle & ILD_OVERLAYMASK) >> 8;
     if ( (nOvlIdx >= 1) && (nOvlIdx <= MAX_OVERLAYIMAGE)) {
 	nOvlIdx = himl->nOvlIdx[nOvlIdx - 1];
+#ifdef __REACTOS__
+	if ((nOvlIdx >= 0) && (nOvlIdx < himl->cCurImage) && !(himl->item_flags[nOvlIdx] & ILIF_ALPHA)) {
+#else
 	if ((nOvlIdx >= 0) && (nOvlIdx < himl->cCurImage)) {
+#endif
             POINT ptOvl;
             imagelist_point_from_index( himl, nOvlIdx, &ptOvl );
             ptOvl.x += pimldp->xBitmap;
@@ -1519,6 +1523,24 @@ ImageList_DrawIndirect (IMAGELISTDRAWPARAMS *pimldp)
 
     bResult = TRUE;
 end:
+#ifdef __REACTOS__
+    /* An image with real transparency left above before its overlay was drawn, and an overlay
+     * with real transparency can't be drawn by the code there */
+    nOvlIdx = (pimldp->fStyle & ILD_OVERLAYMASK) >> 8;
+    if (bResult && !bMask && nOvlIdx >= 1 && nOvlIdx <= MAX_OVERLAYIMAGE)
+    {
+        nOvlIdx = himl->nOvlIdx[nOvlIdx - 1];
+        if (nOvlIdx >= 0 && nOvlIdx < himl->cCurImage && (has_alpha || (himl->item_flags[nOvlIdx] & ILIF_ALPHA)))
+        {
+            IMAGELISTDRAWPARAMS ovl = *pimldp;
+
+            ovl.i = nOvlIdx;
+            ovl.rgbBk = CLR_NONE;
+            ovl.fStyle = (pimldp->fStyle & ~(ILD_OVERLAYMASK | ILD_BLEND25 | ILD_BLEND50 | ILD_ROP)) | ILD_TRANSPARENT;
+            ImageList_DrawIndirect( &ovl );
+        }
+    }
+#endif
     /* cleanup the mess */
     SetBkColor(hImageDC, oldImageBk);
     SetTextColor(hImageDC, oldImageFg);
