@@ -2,7 +2,9 @@
 
 Linux's own Wi-Fi drivers for home PCs, unchanged (Linux 7.4), for cards, laptops and USB sticks. They are there for the first day: dependable before fast. The maker's own driver wins over them.
 
-**No real chip has met any of these drivers yet.** They are built, and they load. That is all we know.
+**First real chip: an RTL8822CE (10EC:C822, `lxrtw88`) in an HP laptop, 31 December 2026.** It saw the networks around it, joined a WPA2 network and began a download. Then the router threw it out every few seconds, reason 2: message 4 of the handshake left encrypted, see "Message 4" below. That is repaired and proven on the pretend radio, not yet on the laptop. **No other real chip has met these drivers.** They are built, and they load. That is all we know.
+
+**Message 4.** Many chips send from a queue of their own, and Linux looks for the key only when a frame leaves it (`ieee80211_tx_dequeue`). `join.c` queued message 4 and put the key in at once, so the router got a frame it couldn't read yet. Now messages 2 and 4 go through Linux's control port, marked "don't encrypt", also when message 3 comes again. Later changes of keys stay encrypted. The pretend radio can show it: `late=400` sends that many milliseconds late, `deaf=2` loses message 4 twice; a router that gets no message 4 repeats message 3 and then says reason 2, as real ones do.
 
 | Driver | Chips | Cards it knows | Firmware |
 |---|---|---|---|
