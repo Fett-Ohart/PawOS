@@ -441,6 +441,41 @@ static void TEST_GetGlyphOutlineWow(HDC hDC)
     DeleteObject(hFont);
 }
 
+/* Two sizes of one font in turn, as games with small and large text use them */
+static void Test_TwoSizes(void)
+{
+    static BYTE s_abLarge[4096];
+    HDC hdcSmall = CreateCompatibleDC(NULL), hdcLarge = CreateCompatibleDC(NULL);
+    HFONT hfSmall = CreateFontW(-7, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Tahoma");
+    HFONT hfLarge = CreateFontW(-30, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Tahoma");
+    HGDIOBJ hfOldSmall = SelectObject(hdcSmall, hfSmall), hfOldLarge = SelectObject(hdcLarge, hfLarge);
+    GLYPHMETRICS gmSmall, gm1, gm2;
+    DWORD dwSize, dwRet;
+    WCHAR wch;
+
+    for (wch = L'A'; wch <= L'z'; ++wch)
+    {
+        ZeroMemory(&gm1, sizeof(gm1));
+        ZeroMemory(&gm2, sizeof(gm2));
+        GetGlyphOutlineW(hdcSmall, wch, GGO_BITMAP, &gmSmall, 0, NULL, &s_mat);
+        dwSize = GetGlyphOutlineW(hdcLarge, wch, GGO_BITMAP, &gm1, 0, NULL, &s_mat);
+        ok(dwSize != GDI_ERROR && dwSize != 0 && dwSize <= sizeof(s_abLarge), "'%c': size 0x%lX\n", wch, dwSize);
+        if (dwSize == GDI_ERROR || dwSize > sizeof(s_abLarge))
+            continue;
+        dwRet = GetGlyphOutlineW(hdcLarge, wch, GGO_BITMAP, &gm2, dwSize, s_abLarge, &s_mat);
+        ok(dwRet == dwSize, "'%c': expected 0x%lX, was 0x%lX\n", wch, dwSize, dwRet);
+        ok(memcmp(&gm1, &gm2, sizeof(gm1)) == 0, "'%c': box %ux%u became %ux%u\n", wch,
+           gm1.gmBlackBoxX, gm1.gmBlackBoxY, gm2.gmBlackBoxX, gm2.gmBlackBoxY);
+    }
+
+    SelectObject(hdcSmall, hfOldSmall);
+    SelectObject(hdcLarge, hfOldLarge);
+    DeleteObject(hfSmall);
+    DeleteObject(hfLarge);
+    DeleteDC(hdcSmall);
+    DeleteDC(hdcLarge);
+}
+
 START_TEST(GetGlyphOutline)
 {
     HDC hDC = CreateCompatibleDC(NULL);
@@ -448,4 +483,6 @@ START_TEST(GetGlyphOutline)
     TEST_GetGlyphOutlineA(hDC);
     TEST_GetGlyphOutlineWow(hDC);
     DeleteDC(hDC);
+
+    Test_TwoSizes();
 }
