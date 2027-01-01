@@ -411,12 +411,14 @@ static const char *amd_open(AMD *a)
     if (list(a->ctx, a->cards, n * sizeof(ADLCARD)) < 0)
         return "AMD's own part doesn't list its cards.";
     a->ncards = n;
+    tweaks_open();
     return NULL;
 }
 
 static void amd_close(AMD *a)
 {
     int (*end)(void *) = a->dll ? (void *)GetProcAddress(a->dll, "ADL2_Main_Control_Destroy") : NULL;
+    tweaks_close();
     if (end && a->ctx)
         end(a->ctx);
     free(a->cards);
@@ -482,6 +484,7 @@ static int amd_read(AMD *a, TOLD *out)
         if (k == got)
             amd_card(a, &a->cards[i], &out[got++]);
     }
+    tweaks_work();
     return got;
 }
 
@@ -525,6 +528,8 @@ static DWORD WINAPI work(void *arg)
             n = 0;
             if (w->vendor == VENDOR_NVIDIA)
                 rules_gone();
+            else
+                tweaks_gone();
         }
         _SEH2_END;
         EnterCriticalSection(&Lock);

@@ -76,7 +76,11 @@ they tell: the graphs, and everything else in a list below them on the page Live
   They go into the driver's own list (NVAPI's DRS, the base profile), so they work in every game without a 3D driver of
   ours, and NVIDIA's own app shows the same values. "All back to normal" takes them out again. Numbers and sizes were
   checked against NVIDIA's public header with a stand-in; no real driver has taken one yet.
-- Not there yet: NVIDIA's settings for a single game, AMD's 3D settings (ADLX), FreeSync.
+- **AMD's settings** (`radeon.c`), same page, while AMD's driver runs the card: FreeSync, Anti-Lag, Chill, frame limit,
+  VSync, Enhanced Sync, Super Resolution, Fluid Motion Frames, Boost, sharpening, anisotropic filtering, anti-aliasing,
+  tessellation, Virtual Super Resolution, whole pixels. They go through ADLX (`amdadlx64.dll`); only what the card and
+  its driver can do is shown. Checked with a stand-in that is built from AMD's public headers; no real driver yet.
+- Not there yet: settings for a single game in NVIDIA's or AMD's driver, colors of a screen.
 - Tried in QEMU only, with stand-ins for the libraries that give made-up numbers. **No real driver of either maker has
   answered yet**: PawOS can't run their drivers so far.
 
@@ -160,7 +164,7 @@ anything uses the card.
 | `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
 | `helper.c`, `hands.c`, `link.c` | The service that changes real cards; the makers' libraries for it; the window's talk with it |
 | `cards.c` | The cards in this PC, their history, the test |
-| `driver.c`, `maker.c`, `rules.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver; NVIDIA's 3D settings |
+| `driver.c`, `maker.c`, `rules.c`, `radeon.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver; NVIDIA's 3D settings; AMD's settings |
 | `makerapp.c` | Keeps the maker's app from starting until somebody wants it |
 | `games.c`, `system.c` | Settings and games; screen modes, screenshots, processor, log |
 | `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor |

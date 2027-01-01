@@ -14,6 +14,7 @@ list(APPEND SOURCE
     driver.c
     maker.c
     rules.c
+    radeon.c
     makerapp.c
     link.c
     overpaw.h)

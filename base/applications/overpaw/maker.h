@@ -80,6 +80,34 @@ void rule_set(int i, UINT v);
 void rules_normal(void);
 const char *rules_trouble(void); /* why the last change failed, or NULL */
 
+/* ---- radeon.c: the 3D and screen settings of AMD's own driver ---- */
+
+#define TWEAK_ON (1u << 24) /* with a number in the lower 12 bits, and Chill's second one in the next 12 */
+
+typedef struct TWEAK
+{
+    const char *name, *what;
+    UINT stock;
+    int n;
+    const char *const *names;
+    const UINT *values;
+    const char *number, *number2, *unit; /* what the sliders under it mean, or NULL */
+} TWEAK;
+typedef struct TWEAKNOW { BOOL there; UINT v; int lo, hi, step; } TWEAKNOW;
+
+#define TWEAK_COUNT 17
+extern const TWEAK Tweaks[TWEAK_COUNT];
+
+void tweaks_open(void);  /* these four in the thread that talks to the driver */
+void tweaks_work(void);
+void tweaks_close(void);
+void tweaks_gone(void);
+BOOL tweaks_there(void);
+TWEAKNOW tweak_now(int i);
+void tweak_set(int i, UINT v);
+void tweaks_normal(void);
+const char *tweaks_trouble(void);
+
 /* ---- makerapp.c: the app that comes with the maker's driver ---- */
 
 typedef struct MAKERAPP
