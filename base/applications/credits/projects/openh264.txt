@@ -1,6 +1,6 @@
 Name: OpenH264
 By: Cisco Systems
-For: Plays phone videos (H.264). The Player fetches it from Cisco when you ask for it.
+For: Plays phone videos (H.264) and makes MP4 videos in Pawparazzi. Fetched from Cisco when you ask for it.
 Web: https://www.openh264.org
 License: BSD 2-Clause
 

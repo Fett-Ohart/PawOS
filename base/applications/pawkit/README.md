@@ -7,7 +7,8 @@ Small comforts, in two programs. All of it is our own code, and none of it goes 
 | Win+F | Search box: files on every built-in drive, programs, settings and sums. Enter opens, Ctrl+Enter shows the folder. |
 | Space in a folder or on the desktop | Peek: photos, text, folders, facts about anything else. Arrows go to the next file, Space or Esc closes. |
 | Win+V | Clipboard history. Off until the user turns it on. |
-| Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. |
+| Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. A click on the card in the corner opens it in Pawparazzi, to draw on it. |
+| Win+Shift+R | Starts a recording of the screen, and stops it. Pawparazzi does the work (`../pawmedia`). |
 | Win+Z | Window layouts: pick a place for the window you are using, or save how the windows lie now as a layout of your own (up to four). |
 | Win+Shift+Z | Packs: saves which programs and folders are open and where, and opens them all again. A pack can sit on the desktop, and the search box finds it by name. |
 | Shift while dragging a window | Drops it into the layout used last. |
