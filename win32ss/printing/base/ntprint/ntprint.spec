@@ -1,4 +1,4 @@
-@ stub ClassInstall32
+@ stdcall ClassInstall32(long ptr ptr)
 @ stub PSetupAssociateICMProfiles
 @ stub PSetupBuildDriversFromPath
 @ stub PSetupCreateDrvSetupPage

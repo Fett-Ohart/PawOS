@@ -137,7 +137,8 @@ a new one, whose first act is to put the card back. If the window goes away, wha
 service runs only while Overpaw is open or own settings are on, and starts with the PC only for "Set on boot".
 `hands.c` makes NVIDIA's NVML and AMD's ADL look like the open driver's files, so there is one engine for all of them.
 
-Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. **Never with a real card or driver**,
+Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. Also on an installed
+PawOS: Overpaw killed while a setting was only being tried, and the old one was back within its 30 seconds. **Never with a real card or driver**,
 and the AMD half of `hands.c` not at all. A normal shutdown needs the change in csrss and services.exe that came with it
 (services now hear about it); without that the helper takes every shutdown for a crash.
 

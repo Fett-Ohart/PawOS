@@ -39,6 +39,9 @@ typedef struct _PAWPRINT_DEVMODE
 /* What a printer can do. Kept by the port monitor as REG_BINARY in
  * Control\Print\Printers\<name>\PrinterDriverData */
 #define PAWPRINT_CAPS_VALUE     L"PawPrintCaps"
+
+/* What the user chose in the settings window of the printer's maker: the maker's own DEVMODE, written by makerprn.exe */
+#define PAWPRINT_MAKER_VALUE    L"MakerSettings"
 #define PAWPRINT_CAPS_VERSION   1
 
 #define PAWPRINT_CAP_COLOR      0x0001

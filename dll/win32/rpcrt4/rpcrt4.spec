@@ -65,6 +65,7 @@
 @ stub I_RpcNsInterfaceExported
 @ stub I_RpcNsInterfaceUnexported
 @ stub I_RpcParseSecurity
+@ stdcall I_RpcOpenClientProcess(ptr long ptr)
 @ stub I_RpcPauseExecution
 @ stub I_RpcProxyNewConnection
 @ stub I_RpcReallocPipeBuffer

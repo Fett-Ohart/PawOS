@@ -106,6 +106,9 @@ START_TEST(NewThreadContext)
            "VirtualQuery failed: %lu\n", GetLastError());
         ok(Memory.State == MEM_COMMIT, "Rsp %p is not in committed stack (state 0x%lx)\n",
            (PVOID)Context.Rsp, Memory.State);
+        /* Mod managers push their own return address there and call on */
+        ok((Context.Rsp & 0xF) == 8, "Rsp %p is not aligned as at the start of a function\n",
+           (PVOID)Context.Rsp);
         ok(Context.Rdx == i + 7, "Rdx %p, expected the start parameter\n", (PVOID)Context.Rdx);
 #elif defined(_M_IX86)
         ok(Context.Eax == (ULONG_PTR)Start, "Eax 0x%lx, expected the start routine %p\n",

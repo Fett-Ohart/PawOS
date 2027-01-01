@@ -16,6 +16,7 @@
 #define IDC_LONGEDGE    207
 #define IDC_SHORTEDGE   208
 #define IDC_COPIES      209
+#define IDC_MAKER       210
 
 #define IDS_BIN_AUTO    300
 
@@ -35,6 +36,7 @@
 #define IDC_ADD             423
 #define IDC_ADD_STATE       424
 #define IDC_TEST_PAGE       425
+#define IDC_MAKER_DRIVER    426
 
 #define IDS_FAILED          500
 #define IDS_REMOVE          501
@@ -65,3 +67,9 @@
 #define IDS_ADDED           526
 #define IDS_NOT_ADDED       527
 #define IDS_ADDING          528
+#define IDS_MAKER_FAILED    529
+#define IDS_MAKER_WINDOWS   530
+#define IDS_MAKER_LATER     531
+#define IDS_MAKER_READY     532
+#define IDS_MAKER_FILTER    533
+#define IDS_MAKER_BUSY      534

@@ -617,6 +617,21 @@ AhciMatchController(
         return TRUE;
     }
 
+    /*
+     * Intel SATA controllers in RAID mode (Rapid Storage Technology, for example 8086:282A).
+     * They are AHCI controllers with a different PCI class: bus master registers in BAR 4
+     * and the AHCI registers in BAR 5. The IDE registers don't answer in this mode.
+     * Volume Management Devices have the same PCI class, but memory in BAR 4.
+     */
+    if ((Controller->Pci.VendorID == PCI_VEN_INTEL) &&
+        (Controller->Pci.BaseClass == PCI_CLASS_MASS_STORAGE_CTLR) &&
+        (Controller->Pci.SubClass == PCI_SUBCLASS_MSC_RAID_CTLR) &&
+        !(Controller->AccessRange[4].Flags & RANGE_IS_MEMORY) &&
+        (Controller->AccessRange[5].Flags & RANGE_IS_MEMORY))
+    {
+        return TRUE;
+    }
+
     return FALSE;
 }
 

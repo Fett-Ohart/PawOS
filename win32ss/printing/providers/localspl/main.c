@@ -10,6 +10,7 @@
 // Global Variables
 HKEY hPrintKey = NULL;
 HKEY hPrintersKey = NULL;
+static BOOL bSpoolDirectoryUsable;
 WCHAR wszJobDirectory[MAX_PATH];
 DWORD cchJobDirectory;
 WCHAR wszSpoolDirectory[MAX_PATH];
@@ -193,6 +194,32 @@ ChooseJobDirectory(void)
     bChosen = TRUE;
 }
 
+/**
+ * @name GetDriverRoot
+ *
+ * Returns the directory which has the "drivers" folder in it. That's "%SystemRoot%\system32\spool", or on the live CD
+ * the place for temporary files.
+ */
+void
+GetDriverRoot(PWSTR pwszPath, DWORD cchPath)
+{
+    PWSTR p;
+
+    if (!bSpoolDirectoryUsable)
+    {
+        ChooseJobDirectory();
+        StringCchCopyW(pwszPath, cchPath, wszJobDirectory);
+        p = wcsrchr(pwszPath, L'\\');
+        if (p && _wcsnicmp(pwszPath, wszSpoolDirectory, cchSpoolDirectory))
+        {
+            *p = 0;
+            return;
+        }
+    }
+
+    StringCchCopyW(pwszPath, cchPath, wszSpoolDirectory);
+}
+
 static BOOL
 _InitializeLocalSpooler(void)
 {
@@ -251,6 +278,9 @@ _InitializeLocalSpooler(void)
     cchSpoolDirectory = GetSystemDirectoryW(wszSpoolDirectory, MAX_PATH);
     CopyMemory(&wszSpoolDirectory[cchSpoolDirectory], wszSpoolPath, (cchSpoolPath + 1) * sizeof(WCHAR));
     cchSpoolDirectory += cchSpoolPath;
+
+    // The live CD can't keep anything there. Find out now, while nobody is impersonated.
+    bSpoolDirectoryUsable = _IsUsableDirectory(wszSpoolDirectory);
 
     // Query the job directory.
     cbData = sizeof(wszJobDirectory);

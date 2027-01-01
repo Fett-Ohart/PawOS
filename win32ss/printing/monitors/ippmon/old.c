@@ -283,8 +283,9 @@ static HANDLE
 OpenOldPrinter(const ENDPOINT *pEndpoint, PBOOL pbFirmware)
 {
     BYTE ajDetail[sizeof(DWORD) + MAX_PATH * sizeof(WCHAR) + 8];
-    DWORD i;
+    DWORD cb, i;
     HANDLE hDevice, hFound = INVALID_HANDLE_VALUE;
+    PAWUSB_INFO Info;
     HDEVINFO hInfo;
     PSP_DEVICE_INTERFACE_DETAIL_DATA_W pDetail = (PVOID)ajDetail;
     SP_DEVICE_INTERFACE_DATA Interface;
@@ -305,8 +306,12 @@ OpenOldPrinter(const ENDPOINT *pEndpoint, PBOOL pbFirmware)
                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
         if (hDevice == INVALID_HANDLE_VALUE)
             continue;
-        if (ReadUsbId(hDevice, wszId, _countof(wszId), pbFirmware) && !wcscmp(wszId, pEndpoint->wszId))
+        if (ReadUsbId(hDevice, wszId, _countof(wszId), pbFirmware) && !wcscmp(wszId, pEndpoint->wszId) &&
+            (!DeviceQuestion(hDevice, IOCTL_PAWUSB_GET_INFO, &Info, sizeof(Info), &cb) || !Info.bHasLanguage ||
+             DeviceQuestion(hDevice, IOCTL_PAWUSB_OWN_LANGUAGE, NULL, 0, &cb)))
+        {
             hFound = hDevice;
+        }
         else
             CloseHandle(hDevice);
     }

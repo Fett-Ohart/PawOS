@@ -823,6 +823,19 @@ interface IServerSecurity : IUnknown
 [
   local,
   object,
+  uuid(68c6a1b9-de39-42c3-8d28-bf40a5126541),
+  pointer_default(unique)
+]
+interface ICallingProcessInfo : IUnknown
+{
+  HRESULT OpenCallerProcessHandle(
+    [in] DWORD desiredAccess,
+    [out] HANDLE *callerProcessHandle);
+}
+
+[
+  local,
+  object,
   uuid(00000024-0000-0000-C000-000000000046)
 ]
 interface IAsyncSetup : IUnknown

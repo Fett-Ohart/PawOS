@@ -12,7 +12,7 @@
 #define WM_LOOKED   (WM_APP + 3)
 
 #define WIDTH       500
-#define HEIGHT      356
+#define HEIGHT      396
 
 enum { ITEM_SWITCH, ITEM_GET, ITEM_FOLDER, ITEM_DETAILS, ITEM_COUNT };
 
@@ -48,9 +48,9 @@ static RECT Place(INT Item)
     switch (Item)
     {
         case ITEM_SWITCH:   return Box(444, 92, 480, 112);
-        case ITEM_GET:      return Box(20, 310, 140, 340);
-        case ITEM_FOLDER:   return Box(150, 310, 280, 340);
-        default:            return Box(350, 310, 480, 340);
+        case ITEM_GET:      return Box(20, 350, 140, 380);
+        case ITEM_FOLDER:   return Box(150, 350, 280, 380);
+        default:            return Box(350, 350, 480, 380);
     }
 }
 
@@ -319,7 +319,7 @@ static VOID LoadLook(HWND hWnd)
     RECT rc;
 
     PawUi_Load(&g_Ui, hWnd);
-    rc = Box(20, 48, 480, 298);
+    rc = Box(20, 48, 480, 338);
     MoveWindow(g_Edit, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, TRUE);
     SendMessageW(g_Edit, WM_SETFONT, (WPARAM)g_Ui.Font, TRUE);
     InvalidateRect(hWnd, NULL, FALSE);

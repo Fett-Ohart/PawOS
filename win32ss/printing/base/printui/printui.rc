@@ -61,6 +61,7 @@ BEGIN
     AUTORADIOBUTTON "Both sides, turn pages like a &wall calendar", IDC_SHORTEDGE, 16, 116, 190, 10
     LTEXT "&Number of copies:", -1, 8, 144, 70, 8, WS_GROUP
     EDITTEXT IDC_COPIES, 82, 142, 32, 12, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON "&More from the Maker...", IDC_MAKER, 8, 168, 90, 14, NOT WS_VISIBLE | WS_GROUP | WS_TABSTOP
     DEFPUSHBUTTON "OK", IDOK, 108, 168, 50, 14, WS_GROUP
     PUSHBUTTON "Cancel", IDCANCEL, 162, 168, 50, 14
 END
@@ -92,6 +93,7 @@ BEGIN
     LTEXT "Turn your printer on, then plug in its USB cable or connect it to the same network as this computer. It shows up here by itself, usually within a minute.", -1, 8, 8, 234, 26
     LTEXT "&Your printers:", -1, 8, 38, 234, 8
     LISTBOX IDC_FOUND_LIST, 8, 48, 234, 66, LBS_NOINTEGRALHEIGHT | LBS_SORT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Maker's Driver...", IDC_MAKER_DRIVER, 80, 118, 78, 14
     PUSHBUTTON "&Print Test Page", IDC_TEST_PAGE, 164, 118, 78, 14
     LTEXT "Not in the list? Type the printer's &address. Many printers show it in their network menu, for example 192.168.1.20.", -1, 8, 138, 234, 18
     EDITTEXT IDC_ADDRESS, 8, 160, 176, 14, ES_AUTOHSCROLL | WS_TABSTOP
@@ -132,4 +134,10 @@ BEGIN
     IDS_ADDED "The printer ""%s"" is ready to use."
     IDS_NOT_ADDED "No printer answered at ""%s"". Check the address, and that the printer is on. Very old printers do not speak the language PawOS uses."
     IDS_ADDING "Asking the printer..."
+    IDS_MAKER_FAILED "The driver in ""%s"" could not be installed. Is the download complete, and unpacked into a folder?"
+    IDS_MAKER_WINDOWS "The driver in ""%s"" is not a whole one: it needs parts that only Windows itself has. Look on the maker's website for a full driver, or use the printer the way PawOS found it."
+    IDS_MAKER_LATER "The driver in ""%s"" does not go with a printer that is connected now. Turn the printer on and plug in its USB cable, then try again."
+    IDS_MAKER_READY "The maker's driver is installed and its printer is ready to use."
+    IDS_MAKER_FILTER "Printer drivers (*.inf)|*.inf|"
+    IDS_MAKER_BUSY "Installing the driver..."
 END

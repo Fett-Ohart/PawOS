@@ -8,6 +8,7 @@
 
 void ShowPrintQueue(HWND hWndParent, LPCWSTR pszPrinter);
 void ShowAddPrinter(HWND hWndParent);
+BOOL InstallMakerDriver(HWND hWnd, LPCWSTR pszInf, LPCWSTR pszModel, LPCWSTR pszPort, LPCWSTR pszName, BOOL bQuiet);
 BOOL ShowPrinterDefaults(HWND hWndParent, LPCWSTR pszPrinter);
 BOOL RemovePrinter(HWND hWndParent, LPCWSTR pszPrinter, BOOL bQuiet);
 BOOL PrintTestPage(HWND hWndParent, LPCWSTR pszPrinter);

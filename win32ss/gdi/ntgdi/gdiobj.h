@@ -141,6 +141,14 @@ NTAPI
 GDIOBJ_vDereferenceObject(
     POBJ pobj);
 
+/* fl: GDIOBJFLAG_IGNOREPID for an object that belongs to another program */
+PGDIOBJ
+NTAPI
+GDIOBJ_LockObjectEx(
+    HGDIOBJ hobj,
+    UCHAR objt,
+    FLONG fl);
+
 PGDIOBJ
 NTAPI
 GDIOBJ_LockObject(

@@ -589,6 +589,10 @@ INT cmd_copy(LPTSTR param)
         /* If no destination was entered then just use
         the current directory as the destination */
         GetCurrentDirectory(ARRAYSIZE(szDestPath), szDestPath);
+        /* A folder, so the files keep their names in it */
+        bMultipleDest = TRUE;
+        if (szDestPath[_tcslen(szDestPath) - 1] != _T('\\'))
+            _tcscat(szDestPath, _T("\\"));
     }
     else
     {

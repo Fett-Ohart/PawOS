@@ -22,9 +22,9 @@ ExternalProject_Add(pawmedia
         -DPAWOS_CCACHE=${ENABLE_CCACHE}
     BUILD_ALWAYS TRUE
     INSTALL_COMMAND ""
-    BUILD_BYPRODUCTS ${_media_bin}/pawplay.exe ${_media_bin}/pawread.exe ${_media_bin}/msauddecmft.dll)
+    BUILD_BYPRODUCTS ${_media_bin}/pawplay.exe ${_media_bin}/pawlive.exe ${_media_bin}/pawread.exe ${_media_bin}/msauddecmft.dll)
 
-foreach(_program pawplay pawread)
+foreach(_program pawplay pawlive pawread)
     add_cd_file(FILE ${_media_bin}/${_program}.exe TARGET pawmedia DESTINATION reactos/system32 FOR all)
 endforeach()
 add_cd_file(FILE ${_media_bin}/msauddecmft.dll TARGET pawmedia DESTINATION reactos/system32 FOR all)

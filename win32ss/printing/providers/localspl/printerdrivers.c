@@ -15,7 +15,6 @@ typedef struct {
     DWORD   srclen;
     DWORD   dstlen;
     DWORD   copyflags;
-    BOOL    lazy;
 } apd_data_t;
 
 static const WCHAR backslashW[] = {'\\',0};
@@ -36,7 +35,6 @@ static const WCHAR previous_namesW[] = {'P','r','e','v','i','o','u','s',' ','N',
 
 static const WCHAR versionW[] = {'V','e','r','s','i','o','n',0};
 
-static const WCHAR spoolW[] = {'\\','s','p','o','o','l',0};
 static const WCHAR driversW[] = {'\\','d','r','i','v','e','r','s','\\',0};
 static const WCHAR ia64_envnameW[] = {'W','i','n','d','o','w','s',' ','I','A','6','4',0};
 static const WCHAR ia64_subdirW[] = {'i','a','6','4',0};
@@ -107,7 +105,7 @@ InitializePrinterDrivers(VOID)
     // HAX! need to get it from the Reg Key L"Driver"!
     StringCbCatW(wszDriverPath, sizeof(wszDriverPath), L"UniDrv.dll");
 
-    FIXME("DriverPath : %S\n",wszDriverPath);
+    TRACE("DriverPath : %S\n",wszDriverPath);
 
     return TRUE;
 }
@@ -780,8 +778,9 @@ BOOL WINAPI LocalGetPrinterDriverDirectory(PWSTR pName, PWSTR pEnvironment, DWOR
     DWORD needed;
     const PRINTENV_T * env = NULL;
     WCHAR * const dir = (WCHAR *)pDriverDirectory;
+    WCHAR root[MAX_PATH];
 
-    FIXME("LocalGetPrinterDriverDirectory(%S, %S, %lu, %p, %lu, %p)\n", pName, pEnvironment, Level, pDriverDirectory, cbBuf, pcbNeeded);
+    TRACE("LocalGetPrinterDriverDirectory(%S, %S, %lu, %p, %lu, %p)\n", pName, pEnvironment, Level, pDriverDirectory, cbBuf, pcbNeeded);
 
     if (pName != NULL && pName[0])
     {
@@ -793,10 +792,9 @@ BOOL WINAPI LocalGetPrinterDriverDirectory(PWSTR pName, PWSTR pEnvironment, DWOR
     env = validate_envW(pEnvironment);
     if (!env) return FALSE;  /* pEnvironment invalid or unsupported */
 
-    /* GetSystemDirectoryW returns number of WCHAR including the '\0' */
-    needed = GetSystemDirectoryW(NULL, 0);
+    GetDriverRoot(root, ARRAYSIZE(root));
+    needed = lstrlenW(root) + 1;
     /* add the Size for the Subdirectories */
-    needed += lstrlenW(spoolW);
     needed += lstrlenW(driversW);
     needed += lstrlenW(env->subdir);
     needed *= sizeof(WCHAR);  /* return-value is size in Bytes */
@@ -816,16 +814,14 @@ BOOL WINAPI LocalGetPrinterDriverDirectory(PWSTR pName, PWSTR pEnvironment, DWOR
         return FALSE;
     }
 
-    GetSystemDirectoryW( dir, cbBuf / sizeof(WCHAR) );
+    lstrcpyW( dir, root );
     /* add the Subdirectories */
-    lstrcatW( dir, spoolW );
-    CreateDirectoryW( dir, NULL );
     lstrcatW( dir, driversW );
     CreateDirectoryW( dir, NULL );
     lstrcatW( dir, env->subdir );
     CreateDirectoryW( dir, NULL );
 
-    FIXME( "=> %s\n", debugstr_w( dir ) );
+    TRACE( "=> %s\n", debugstr_w( dir ) );
     return TRUE;
 }
 
@@ -858,53 +854,26 @@ static BOOL apd_copyfile( WCHAR *pathname, WCHAR *file_part, apd_data_t *apd )
     {
         srcname = apd->src;
         lstrcatW( srcname, file_part );
+        /* Some setups name files elsewhere instead of bringing them to the driver directory first */
+        if (GetFileAttributesW( srcname ) == INVALID_FILE_ATTRIBUTES && wcschr( pathname, '\\' ))
+            srcname = pathname;
     }
     lstrcatW( apd->dst, file_part );
 
-    FIXME("%s => %s\n", debugstr_w(srcname), debugstr_w(apd->dst));
+    TRACE("%s => %s\n", debugstr_w(srcname), debugstr_w(apd->dst));
 
     /* FIXME: handle APD_COPY_NEW_FILES */
     res = CopyFileW(srcname, apd->dst, FALSE);
-    FIXME("got %d with %u\n", res, GetLastError());
-
-    return apd->lazy || res;
-}
-
-/******************************************************************
- * driver_load [internal]
- *
- * load a driver user interface dll
- *
- * On failure, NULL is returned
- *
- */
-
-static HMODULE driver_load(const PRINTENV_T * env, LPWSTR dllname)
-{
-    WCHAR fullname[MAX_PATH];
-    HMODULE hui;
-    DWORD len;
-
-    FIXME("(%p, %s)\n", env, debugstr_w(dllname));
-
-    /* build the driverdir */
-    len = sizeof(fullname) - (lstrlenW(env->versionsubdir) + 1 + lstrlenW(dllname) + 1) * sizeof(WCHAR);
-
-    if (!LocalGetPrinterDriverDirectory(NULL, (LPWSTR) env->envname, 1, (LPBYTE) fullname, len, &len))
+    if (!res)
     {
-        /* Should never fail */
-        SetLastError(ERROR_BUFFER_OVERFLOW);
-        return NULL;
+        /* It may be in place already, or in use because it is the same as before */
+        DWORD error = GetLastError();
+        WARN("%s => %s failed with %u\n", debugstr_w(srcname), debugstr_w(apd->dst), error);
+        res = error != ERROR_DISK_FULL && GetFileAttributesW( apd->dst ) != INVALID_FILE_ATTRIBUTES;
+        SetLastError(error);
     }
 
-    lstrcatW(fullname, env->versionsubdir);
-    lstrcatW(fullname, backslashW);
-    lstrcatW(fullname, dllname);
-
-    hui = LoadLibraryW(fullname);
-    FIXME("%p: LoadLibrary(%s) %d\n", hui, debugstr_w(fullname), GetLastError());
-
-    return hui;
+    return res;
 }
 
 static inline WCHAR *get_file_part( WCHAR *name )
@@ -918,23 +887,20 @@ static inline WCHAR *get_file_part( WCHAR *name )
  *  myAddPrinterDriverEx [internal]
  *
  * Install a Printer Driver with the Option to upgrade / downgrade the Files
- * and a special mode with lazy error checking.
  *
  */
-BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags, BOOL lazy)
+BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags)
 {
     const PRINTENV_T *env;
     apd_data_t apd;
     DRIVER_INFO_8W di;
-    BOOL    (WINAPI *pDrvDriverEvent)(DWORD, DWORD, LPBYTE, LPARAM);
-    HMODULE hui;
     WCHAR *file;
     HKEY    hroot;
     HKEY    hdrv;
     DWORD   disposition;
     DWORD   len;
     LONG    lres;
-    BOOL    res;
+    BOOL    full = FALSE;
 
     /* we need to set all entries in the Registry, independent from the Level of
        DRIVER_INFO, that the caller supplied */
@@ -946,15 +912,15 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
     }
 
     /* dump the most used infos */
-    FIXME("%p: .cVersion    : 0x%x/%d\n", pDriverInfo, di.cVersion, di.cVersion);
-    FIXME("%p: .pName       : %s\n", di.pName, debugstr_w(di.pName));
-    FIXME("%p: .pEnvironment: %s\n", di.pEnvironment, debugstr_w(di.pEnvironment));
-    FIXME("%p: .pDriverPath : %s\n", di.pDriverPath, debugstr_w(di.pDriverPath));
-    FIXME("%p: .pDataFile   : %s\n", di.pDataFile, debugstr_w(di.pDataFile));
-    FIXME("%p: .pConfigFile : %s\n", di.pConfigFile, debugstr_w(di.pConfigFile));
-    FIXME("%p: .pHelpFile   : %s\n", di.pHelpFile, debugstr_w(di.pHelpFile));
+    TRACE("%p: .cVersion    : 0x%x/%d\n", pDriverInfo, di.cVersion, di.cVersion);
+    TRACE("%p: .pName       : %s\n", di.pName, debugstr_w(di.pName));
+    TRACE("%p: .pEnvironment: %s\n", di.pEnvironment, debugstr_w(di.pEnvironment));
+    TRACE("%p: .pDriverPath : %s\n", di.pDriverPath, debugstr_w(di.pDriverPath));
+    TRACE("%p: .pDataFile   : %s\n", di.pDataFile, debugstr_w(di.pDataFile));
+    TRACE("%p: .pConfigFile : %s\n", di.pConfigFile, debugstr_w(di.pConfigFile));
+    TRACE("%p: .pHelpFile   : %s\n", di.pHelpFile, debugstr_w(di.pHelpFile));
     /* dump only the first of the additional Files */
-    FIXME("%p: .pDependentFiles: %s\n", di.pDependentFiles, debugstr_w(di.pDependentFiles));
+    TRACE("%p: .pDependentFiles: %s\n", di.pDependentFiles, debugstr_w(di.pDependentFiles));
 
 
     /* check environment */
@@ -975,9 +941,22 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
     lstrcatW(apd.dst, backslashW);
     apd.dstlen = lstrlenW(apd.dst);
     apd.copyflags = dwFileCopyFlags;
-    apd.lazy = lazy;
     CreateDirectoryW(apd.src, NULL);
     CreateDirectoryW(apd.dst, NULL);
+
+    /* A driver without these can't print. All others are allowed to be missing */
+    if (!di.pName || !di.pName[0] || !di.pDriverPath || !di.pDataFile || !di.pConfigFile)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!apd_copyfile( di.pDriverPath, get_file_part( di.pDriverPath ), &apd ) ||
+        !apd_copyfile( di.pConfigFile, get_file_part( di.pConfigFile ), &apd ))
+    {
+        ERR("The files of the driver %s aren't there\n", debugstr_w(di.pName));
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
 
     hroot = open_driver_reg(env->envname);
     if (!hroot)
@@ -1004,7 +983,6 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
 
     file = get_file_part( di.pDriverPath );
     RegSetValueExW( hdrv, driverW, 0, REG_SZ, (LPBYTE)file, (lstrlenW( file ) + 1) * sizeof(WCHAR) );
-    apd_copyfile( di.pDriverPath, file, &apd );
 
     file = get_file_part( di.pDataFile );
     RegSetValueExW( hdrv, data_fileW, 0, REG_SZ, (LPBYTE)file, (lstrlenW( file ) + 1) * sizeof(WCHAR) );
@@ -1012,7 +990,6 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
 
     file = get_file_part( di.pConfigFile );
     RegSetValueExW( hdrv, configuration_fileW, 0, REG_SZ, (LPBYTE)file, (lstrlenW( file ) + 1) * sizeof(WCHAR) );
-    apd_copyfile( di.pConfigFile, file, &apd );
 
     /* settings for level 3 */
     if (di.pHelpFile)
@@ -1035,7 +1012,8 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
             len = lstrlenW( file ) + 1;
             memcpy( reg_ptr, file, len * sizeof(WCHAR) );
             reg_ptr += len;
-            apd_copyfile( in_ptr, file, &apd );
+            if (!apd_copyfile( in_ptr, file, &apd ) && GetLastError() == ERROR_DISK_FULL)
+                full = TRUE;
         }
         *reg_ptr = 0;
 
@@ -1069,25 +1047,23 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
 
     RegCloseKey(hdrv);
 
-    //
-    // Locate driver and send the event.
-    //
+    /* Windows would load the driver here and send it DrvDriverEvent. In PawOS the maker's code only ever runs in
+       makerprn.exe, so that a bad driver can't take the spooler down */
 
-    hui = driver_load(env, di.pConfigFile);
-
-    pDrvDriverEvent = (void *)GetProcAddress(hui, "DrvDriverEvent");
-
-    if (hui && pDrvDriverEvent)
+    if (full)
     {
-        /* Support for DrvDriverEvent is optional */
-        TRACE("DRIVER_EVENT_INITIALIZE for %s (%s)\n", debugstr_w(di.pName), debugstr_w(di.pConfigFile));
-        /* MSDN: level for DRIVER_INFO is 1 to 3 */
-        res = pDrvDriverEvent(DRIVER_EVENT_INITIALIZE, 3, (LPBYTE) &di, 0);
-        TRACE("got %d from DRIVER_EVENT_INITIALIZE\n", res);
+        ERR("No room for all files of the driver %s\n", debugstr_w(di.pName));
+        hroot = open_driver_reg(env->envname);
+        if (hroot)
+        {
+            RegDeleteKeyW(hroot, di.pName);
+            RegCloseKey(hroot);
+        }
+        SetLastError(ERROR_DISK_FULL);
+        return FALSE;
     }
-    FreeLibrary(hui);
 
-    FIXME("=> TRUE with %u\n", GetLastError());
+    SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
 
@@ -1127,7 +1103,8 @@ BOOL WINAPI LocalAddPrinterDriverEx(LPWSTR pName, DWORD level, LPBYTE pDriverInf
         TRACE("Flags 0x%x ignored (using APD_COPY_ALL_FILES)\n", dwFileCopyFlags & ~APD_COPY_FROM_DIRECTORY);
     }
 
-    return myAddPrinterDriverEx(level, pDriverInfo, dwFileCopyFlags, TRUE);
+    // The caller wants to know why it failed, so no other provider gets a chance to say "unknown printer".
+    return myAddPrinterDriverEx(level, pDriverInfo, dwFileCopyFlags) ? ROUTER_SUCCESS : ROUTER_STOP_ROUTING;
 }
 
 BOOL WINAPI LocalAddPrinterDriver(LPWSTR pName, DWORD level, LPBYTE pDriverInfo)
@@ -1147,5 +1124,5 @@ BOOL WINAPI LocalAddPrinterDriver(LPWSTR pName, DWORD level, LPBYTE pDriverInfo)
 
     // Should be APD_COPY_NEW_FILES. Cheap wine.
 
-    return myAddPrinterDriverEx(level, pDriverInfo, APD_COPY_NEW_FILES, TRUE);
+    return myAddPrinterDriverEx(level, pDriverInfo, APD_COPY_NEW_FILES) ? ROUTER_SUCCESS : ROUTER_STOP_ROUTING;
 }

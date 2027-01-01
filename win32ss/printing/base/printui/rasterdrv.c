@@ -23,7 +23,8 @@
 #include "winspool.h"
 #include "winddiui.h"
 #include "strsafe.h"
-#include "pawprint.h"
+#define PAWMAKER_RUN
+#include "pawmaker.h"
 #include "../../include/pawdevmode.h"
 
 #include "wine/debug.h"
@@ -201,7 +202,86 @@ typedef struct _DIALOG_DATA
 {
     PDEVMODEW pdm;
     PPAWPRINT_CAPS pCaps;
+    HANDLE hPrinter;
 } DIALOG_DATA, *PDIALOG_DATA;
+
+/* Name of the printer, if it uses the driver of its maker instead of ours */
+static BOOL
+GetMakerPrinter(HANDLE hPrinter, PWSTR pwszPrinter, DWORD cchPrinter)
+{
+    BOOL bResult = FALSE;
+    DWORD cb = 0;
+    PPRINTER_INFO_2W pInfo;
+
+    GetPrinterW(hPrinter, 2, NULL, 0, &cb);
+    pInfo = cb ? HeapAlloc(GetProcessHeap(), 0, cb) : NULL;
+    if (!pInfo)
+        return FALSE;
+    if (GetPrinterW(hPrinter, 2, (LPBYTE)pInfo, cb, &cb) && pInfo->pDriverName && pInfo->pPrinterName)
+    {
+        bResult = lstrcmpiW(pInfo->pDriverName, PAWPRINT_DRIVER_NAME) != 0;
+        StringCchCopyW(pwszPrinter, cchPrinter, pInfo->pPrinterName);
+    }
+    HeapFree(GetProcessHeap(), 0, pInfo);
+    return bResult;
+}
+
+static VOID
+ShowSettings(HWND hDlg, PDIALOG_DATA pData)
+{
+    LRESULT i, c = SendDlgItemMessageW(hDlg, IDC_PAPER, CB_GETCOUNT, 0, 0);
+
+    for (i = 0; i < c; i++)
+    {
+        if ((short)pData->pCaps->aMedia[SendDlgItemMessageW(hDlg, IDC_PAPER, CB_GETITEMDATA, i, 0)].lPaper ==
+            pData->pdm->dmPaperSize)
+            SendDlgItemMessageW(hDlg, IDC_PAPER, CB_SETCURSEL, i, 0);
+    }
+    CheckRadioButton(hDlg, IDC_PORTRAIT, IDC_LANDSCAPE,
+                     pData->pdm->dmOrientation == DMORIENT_LANDSCAPE ? IDC_LANDSCAPE : IDC_PORTRAIT);
+    CheckRadioButton(hDlg, IDC_COLOR, IDC_GRAY,
+                     pData->pdm->dmColor == DMCOLOR_COLOR ? IDC_COLOR : IDC_GRAY);
+    CheckRadioButton(hDlg, IDC_ONESIDED, IDC_SHORTEDGE,
+                     pData->pdm->dmDuplex == DMDUP_VERTICAL ? IDC_LONGEDGE :
+                     pData->pdm->dmDuplex == DMDUP_HORIZONTAL ? IDC_SHORTEDGE : IDC_ONESIDED);
+    SetDlgItemInt(hDlg, IDC_COPIES, pData->pdm->dmCopies, FALSE);
+}
+
+/* The maker's own window has all that we don't know about: quality, kind of
+ * paper, cleaning the print head. It runs in a program of its own */
+static VOID
+ShowMakerSettings(HWND hDlg, PDIALOG_DATA pData)
+{
+    DWORD cb = 0, dwType;
+    PDEVMODEW pdm;
+    WCHAR wszPrinter[MAX_PATH], wszArguments[MAX_PATH + 64];
+
+    if (!GetMakerPrinter(pData->hPrinter, wszPrinter, _countof(wszPrinter)))
+        return;
+
+    StringCchPrintfW(wszArguments, _countof(wszArguments), L"settings \"%s\" %lu", wszPrinter, HandleToUlong(hDlg));
+    if (RunMaker(hDlg, wszArguments) != MAKER_OK)
+        return;
+
+    /* Our window shows some of it too */
+    GetPrinterDataW(pData->hPrinter, (LPWSTR)PAWPRINT_MAKER_VALUE, &dwType, NULL, 0, &cb);
+    pdm = cb >= FIELD_OFFSET(DEVMODEW, dmFormName) ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb) : NULL;
+    if (pdm && GetPrinterDataW(pData->hPrinter, (LPWSTR)PAWPRINT_MAKER_VALUE, &dwType, (LPBYTE)pdm, cb, &cb) == ERROR_SUCCESS)
+    {
+        for (cb = 0; cb < pData->pCaps->cMedia; cb++)
+        {
+            if ((short)pData->pCaps->aMedia[cb].lPaper == pdm->dmPaperSize)
+                SetMedia(pData->pdm, pData->pCaps, cb);
+        }
+        if (pdm->dmFields & DM_ORIENTATION) pData->pdm->dmOrientation = pdm->dmOrientation;
+        if (pdm->dmFields & DM_COLOR) pData->pdm->dmColor = pdm->dmColor;
+        if (pdm->dmFields & DM_DUPLEX) pData->pdm->dmDuplex = pdm->dmDuplex;
+        if (pdm->dmFields & DM_COPIES) pData->pdm->dmCopies = pdm->dmCopies;
+        ShowSettings(hDlg, pData);
+    }
+    if (pdm)
+        HeapFree(GetProcessHeap(), 0, pdm);
+}
 
 static INT_PTR CALLBACK
 SettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -209,6 +289,7 @@ SettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
     PDIALOG_DATA pData = (PDIALOG_DATA)GetWindowLongPtrW(hDlg, GWLP_USERDATA);
     LRESULT iItem;
     DWORD i;
+    WCHAR wszPrinter[MAX_PATH];
 
     switch (uMsg)
     {
@@ -221,21 +302,14 @@ SettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 iItem = SendDlgItemMessageW(hDlg, IDC_PAPER, CB_ADDSTRING, 0,
                                             (LPARAM)pData->pCaps->aMedia[i].szName);
                 SendDlgItemMessageW(hDlg, IDC_PAPER, CB_SETITEMDATA, iItem, i);
-                if ((short)pData->pCaps->aMedia[i].lPaper == pData->pdm->dmPaperSize)
-                    SendDlgItemMessageW(hDlg, IDC_PAPER, CB_SETCURSEL, iItem, 0);
             }
 
-            CheckRadioButton(hDlg, IDC_PORTRAIT, IDC_LANDSCAPE,
-                             pData->pdm->dmOrientation == DMORIENT_LANDSCAPE ? IDC_LANDSCAPE : IDC_PORTRAIT);
-            CheckRadioButton(hDlg, IDC_COLOR, IDC_GRAY,
-                             pData->pdm->dmColor == DMCOLOR_COLOR ? IDC_COLOR : IDC_GRAY);
-            CheckRadioButton(hDlg, IDC_ONESIDED, IDC_SHORTEDGE,
-                             pData->pdm->dmDuplex == DMDUP_VERTICAL ? IDC_LONGEDGE :
-                             pData->pdm->dmDuplex == DMDUP_HORIZONTAL ? IDC_SHORTEDGE : IDC_ONESIDED);
+            ShowSettings(hDlg, pData);
+            if (GetMakerPrinter(pData->hPrinter, wszPrinter, _countof(wszPrinter)))
+                ShowWindow(GetDlgItem(hDlg, IDC_MAKER), SW_SHOW);
             EnableWindow(GetDlgItem(hDlg, IDC_COLOR), !!(pData->pCaps->ulFlags & PAWPRINT_CAP_COLOR));
             EnableWindow(GetDlgItem(hDlg, IDC_LONGEDGE), !!(pData->pCaps->ulFlags & PAWPRINT_CAP_DUPLEX));
             EnableWindow(GetDlgItem(hDlg, IDC_SHORTEDGE), !!(pData->pCaps->ulFlags & PAWPRINT_CAP_DUPLEX));
-            SetDlgItemInt(hDlg, IDC_COPIES, pData->pdm->dmCopies, FALSE);
             return TRUE;
 
         case WM_COMMAND:
@@ -259,6 +333,10 @@ SettingsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     i = GetDlgItemInt(hDlg, IDC_COPIES, NULL, FALSE);
                     pData->pdm->dmCopies = (short)max(1, min(i, max(pData->pCaps->ulMaxCopies, 1)));
                     EndDialog(hDlg, IDOK);
+                    return TRUE;
+
+                case IDC_MAKER:
+                    ShowMakerSettings(hDlg, pData);
                     return TRUE;
 
                 case IDCANCEL:
@@ -305,6 +383,7 @@ FillDevmode(PDOCUMENTPROPERTYHEADER pHeader, HWND hWndOwner, BOOL bPrompt)
 
         Data.pdm = pdm;
         Data.pCaps = pCaps;
+        Data.hPrinter = pHeader->hPrinter;
         Result = (LONG)DialogBoxParamW(ghInstPrintUI, MAKEINTRESOURCEW(IDD_SETTINGS),
                                        hWndOwner, SettingsDlgProc, (LPARAM)&Data);
         EndModernLook(bBegun, Cookie);

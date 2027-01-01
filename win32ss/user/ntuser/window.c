@@ -573,7 +573,9 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 
     if (!Wnd) return;
 
-    if (ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
+    /* A thread that is already on its way out has no client side any more */
+    if (PsGetCurrentThreadWin32Thread() != NULL &&
+        ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
     {
         ClientInfo->CallbackWnd.hWnd = NULL;
         ClientInfo->CallbackWnd.pWnd = NULL;
@@ -610,7 +612,6 @@ LRESULT co_UserFreeWindow(PWND Window,
    PWND Child;
    PMENU Menu;
    BOOLEAN BelongsToThreadData;
-   USER_REFERENCE_ENTRY Ref;
 
    ASSERT(Window);
 
@@ -668,7 +669,8 @@ LRESULT co_UserFreeWindow(PWND Window,
          co_IntSendMessage(UserHMGetHandle(Window), WM_NCDESTROY, 0, 0);
    }
 
-   UserClipboardFreeWindow(Window);
+   if (PsGetCurrentProcessWin32Process() != NULL)
+      UserClipboardFreeWindow(Window);
 
    DestroyTimersForWindow(Window);
 
@@ -757,6 +759,7 @@ LRESULT co_UserFreeWindow(PWND Window,
       IntLayeredFreeWindow(Window);
    }
    IntGlassFree(Window);
+   IntLiveFree(Window);
 
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */
 
@@ -775,7 +778,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    WndSetChild(Window, NULL);
    WndSetLastActive(Window, NULL);
 
-   UserRefObjectCo(Window, &Ref);
+   UserReferenceObject(Window);
    UserMarkObjectDestroy(Window);
 
    IntDestroyScrollBars(Window);
@@ -804,7 +807,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 //   ASSERT(Window != NULL);
    UserFreeWindowInfo(Window->head.pti, Window);
 
-   UserDerefObjectCo(Window);
+   UserDereferenceObject(Window);
    UserDeleteObject(UserHMGetHandle(Window), TYPE_WINDOW);
 
    return 0;
@@ -1035,8 +1038,13 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         PWND WndInsertAfter;
 
         WndInsertAfter = Wnd->spwndParent->spwndChild;
+        if (WndInsertAfter && (WndInsertAfter->state2 & WNDS2_PAWDESKTOP))
+            WndInsertAfter = NULL;
         while (WndInsertAfter && WndInsertAfter->spwndNext)
         {
+            /* PawOS: the desktop's own windows stay below everything */
+            if (WndInsertAfter->spwndNext->state2 & WNDS2_PAWDESKTOP)
+                break;
             WndInsertAfter = WndInsertAfter->spwndNext;
         }
 
@@ -1954,6 +1962,11 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        pWnd->HideAccel = pWnd->spwndParent->HideAccel;
    }
 
+   /* Do this before the icon below goes to user mode: the thread can be ended
+      there, and its windows are destroyed then, this unfinished one too. */
+   InitializeListHead(&pWnd->PropListHead);
+   pWnd->PropListItems = 0;
+
    InitializeListHead(&pWnd->ThreadListEntry);
    pWnd->head.pti->cWindows++;
 
@@ -2079,9 +2092,6 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
          UserAddCallProcToClass(pWnd->pcls, CallProc);
       }
    }
-
-   InitializeListHead(&pWnd->PropListHead);
-   pWnd->PropListItems = 0;
 
    if ( WindowName->Buffer != NULL && WindowName->Length > 0 )
    {

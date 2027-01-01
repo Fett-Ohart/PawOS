@@ -1164,7 +1164,7 @@ co_IntPeekMessage( PMSG Msg,
           posted to this threads message queue. If any we loop again.
         */
         if ((ProcessMask & QS_TIMER) &&
-            PostTimerMessages(Window))
+            PostTimerMessages(Window, MsgFilterMin, MsgFilterMax))
         {
             continue;
         }

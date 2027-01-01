@@ -164,57 +164,164 @@ Cleanup:
     return (dwErrorCode == ERROR_SUCCESS);
 }
 
-BOOL WINAPI
-LocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned)
+static BOOL
+_EnumMonitorPorts(PLOCAL_PRINT_MONITOR pPrintMonitor, PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned)
 {
-    BOOL bReturnValue = TRUE;
-    DWORD cbCallBuffer;
-    DWORD cbNeeded;
-    DWORD dwReturned;
-    PBYTE pCallBuffer;
-    PLOCAL_PRINT_MONITOR pPrintMonitor;
-    PLIST_ENTRY pEntry;
-
-    TRACE("LocalEnumPorts(%S, %lu, %p, %lu, %p, %p)\n", pName, Level, pPorts, cbBuf, pcbNeeded, pcReturned);
-
-    // Begin counting.
     *pcbNeeded = 0;
     *pcReturned = 0;
 
-    // At the beginning, we have the full buffer available.
-    cbCallBuffer = cbBuf;
-    pCallBuffer = pPorts;
+    if (pPrintMonitor->bIsLevel2)
+        return ((PMONITOR2)pPrintMonitor->pMonitor)->pfnEnumPorts(pPrintMonitor->hMonitor, pName, Level, pPorts, cbBuf, pcbNeeded, pcReturned);
 
-    // Loop through all Print Monitors.
+    return ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnEnumPorts(pName, Level, pPorts, cbBuf, pcbNeeded, pcReturned);
+}
+
+static DWORD
+_PortStringSize(PCWSTR pwsz)
+{
+    return pwsz ? (wcslen(pwsz) + 1) * sizeof(WCHAR) : 0;
+}
+
+/** Copies a string to the end of the free room in the buffer. */
+static PWSTR
+_PackPortString(PCWSTR pwsz, PBYTE* ppEnd)
+{
+    DWORD cb = _PortStringSize(pwsz);
+
+    if (!cb)
+        return NULL;
+
+    *ppEnd -= cb;
+    CopyMemory(*ppEnd, pwsz, cb);
+    return (PWSTR)*ppEnd;
+}
+
+BOOL WINAPI
+LocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned)
+{
+    // Every Print Monitor returns its structures followed by their strings, but the caller expects a single array.
+    // So collect the answers first and put them together afterwards.
+    typedef struct _ANSWER
+    {
+        struct _ANSWER* pNext;
+        DWORD cPorts;
+        ULONGLONG ullData[ANYSIZE_ARRAY];
+    } ANSWER, *PANSWER;
+
+    const DWORD cbInfo = (Level == 1) ? sizeof(PORT_INFO_1W) : sizeof(PORT_INFO_2W);
+    DWORD cbAnswer;
+    DWORD dwErrorCode = ERROR_SUCCESS;
+    DWORD dwReturned;
+    DWORD i;
+    PANSWER pAnswer;
+    PANSWER pFirst = NULL;
+    PANSWER* ppNext = &pFirst;
+    PBYTE pEnd;
+    PLIST_ENTRY pEntry;
+    PLOCAL_PRINT_MONITOR pPrintMonitor;
+    PPORT_INFO_1W pi1In;
+    PPORT_INFO_1W pi1Out = (PPORT_INFO_1W)pPorts;
+    PPORT_INFO_2W pi2In;
+    PPORT_INFO_2W pi2Out = (PPORT_INFO_2W)pPorts;
+
+    TRACE("LocalEnumPorts(%S, %lu, %p, %lu, %p, %p)\n", pName, Level, pPorts, cbBuf, pcbNeeded, pcReturned);
+
+    *pcbNeeded = 0;
+    *pcReturned = 0;
+
+    if (Level < 1 || Level > 2)
+    {
+        SetLastError(ERROR_INVALID_LEVEL);
+        return FALSE;
+    }
+
     for (pEntry = PrintMonitorList.Flink; pEntry != &PrintMonitorList; pEntry = pEntry->Flink)
     {
         pPrintMonitor = CONTAINING_RECORD(pEntry, LOCAL_PRINT_MONITOR, Entry);
 
-        // Call the EnumPorts function of this Print Monitor.
-        cbNeeded = 0;
-        dwReturned = 0;
+        // It succeeds without a buffer only if there are no ports.
+        if (_EnumMonitorPorts(pPrintMonitor, pName, Level, NULL, 0, &cbAnswer, &dwReturned) ||
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
+            continue;
+        }
 
-        if (pPrintMonitor->bIsLevel2)
-            bReturnValue = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnEnumPorts(pPrintMonitor->hMonitor, pName, Level, pCallBuffer, cbCallBuffer, &cbNeeded, &dwReturned);
-        else
-            bReturnValue = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnEnumPorts(pName, Level, pCallBuffer, cbCallBuffer, &cbNeeded, &dwReturned);
+        // Leave some room for a port that shows up in the meantime.
+        cbAnswer += 1024;
+        pAnswer = DllAllocSplMem(FIELD_OFFSET(ANSWER, ullData) + cbAnswer);
+        if (!pAnswer)
+        {
+            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+            goto Cleanup;
+        }
 
-        // Add the returned counts to the total values.
-        *pcbNeeded += cbNeeded;
-        *pcReturned += dwReturned;
+        pAnswer->pNext = NULL;
+        *ppNext = pAnswer;
+        ppNext = &pAnswer->pNext;
 
-        // Reduce the available buffer size for the next call without risking an underflow.
-        if (cbNeeded < cbCallBuffer)
-            cbCallBuffer -= cbNeeded;
-        else
-            cbCallBuffer = 0;
+        if (!_EnumMonitorPorts(pPrintMonitor, pName, Level, (PBYTE)pAnswer->ullData, cbAnswer, &cbAnswer, &pAnswer->cPorts))
+        {
+            ERR("Print Monitor \"%S\" failed with error %lu on EnumPorts!\n", pPrintMonitor->pwszName, GetLastError());
+            pAnswer->cPorts = 0;
+        }
 
-        // Advance the buffer if the caller provided it.
-        if (pCallBuffer)
-            pCallBuffer += cbNeeded;
+        pi1In = (PPORT_INFO_1W)pAnswer->ullData;
+        pi2In = (PPORT_INFO_2W)pAnswer->ullData;
+        *pcbNeeded += pAnswer->cPorts * cbInfo;
+
+        for (i = 0; i < pAnswer->cPorts; i++)
+        {
+            if (Level == 1)
+                *pcbNeeded += _PortStringSize(pi1In[i].pName);
+            else
+                *pcbNeeded += _PortStringSize(pi2In[i].pPortName) + _PortStringSize(pi2In[i].pMonitorName) + _PortStringSize(pi2In[i].pDescription);
+        }
     }
 
-    return bReturnValue;
+    if (*pcbNeeded > cbBuf)
+    {
+        dwErrorCode = ERROR_INSUFFICIENT_BUFFER;
+        goto Cleanup;
+    }
+
+    // The structures grow from the beginning, the strings from the end.
+    pEnd = pPorts + *pcbNeeded;
+
+    for (pAnswer = pFirst; pAnswer; pAnswer = pAnswer->pNext)
+    {
+        pi1In = (PPORT_INFO_1W)pAnswer->ullData;
+        pi2In = (PPORT_INFO_2W)pAnswer->ullData;
+
+        for (i = 0; i < pAnswer->cPorts; i++)
+        {
+            if (Level == 1)
+            {
+                pi1Out->pName = _PackPortString(pi1In[i].pName, &pEnd);
+                pi1Out++;
+            }
+            else
+            {
+                *pi2Out = pi2In[i];
+                pi2Out->pPortName = _PackPortString(pi2In[i].pPortName, &pEnd);
+                pi2Out->pMonitorName = _PackPortString(pi2In[i].pMonitorName, &pEnd);
+                pi2Out->pDescription = _PackPortString(pi2In[i].pDescription, &pEnd);
+                pi2Out++;
+            }
+        }
+
+        *pcReturned += pAnswer->cPorts;
+    }
+
+Cleanup:
+    while (pFirst)
+    {
+        pAnswer = pFirst;
+        pFirst = pAnswer->pNext;
+        DllFreeSplMem(pAnswer);
+    }
+
+    SetLastError(dwErrorCode);
+    return (dwErrorCode == ERROR_SUCCESS);
 }
 
 BOOL WINAPI

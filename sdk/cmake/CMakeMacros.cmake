@@ -307,6 +307,8 @@ macro(dir_to_num dir var)
         set(${var} 141)
     elseif(${dir} STREQUAL reactos/PawGuard/Engines/YARA-X)
         set(${var} 142)
+    elseif(${dir} STREQUAL reactos/system32/drivers/firmware)
+        set(${var} 143)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")

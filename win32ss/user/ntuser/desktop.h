@@ -60,6 +60,9 @@ extern PCLS DesktopWindowClass;
 extern HDC ScreenDeviceContext;
 extern PTHREADINFO gptiForeground;
 extern PTHREADINFO gptiDesktopThread;
+
+VOID IntReferenceObjectDesktop(_In_ PDESKTOP pDesk, _In_ PTHREADINFO pti);
+VOID IntDereferenceObjectDesktop(_In_ PDESKTOP pDesk, _In_ PTHREADINFO pti);
 extern PKEVENT gpDesktopThreadStartedEvent;
 extern PKEVENT gpDesktopSwitchEvent;
 extern HANDLE ghDesktopSwitchEvent;

@@ -69,7 +69,7 @@ but no test has forced it to run.
 | Interrupts inside a card (`irq_domain`) | real | seen | |
 | ACPI | one table | seen | Off for Linux, PawOS runs it. `kernel/acpi.c` looks up the video BIOS in table VFCT and hands it over in `pci_dev.rom` |
 | Platform devices and drivers | real | seen | Meet by name (`kernel/bus.c`, `extras.c`) |
-| Firmware files | real | seen | From `system32\drivers\firmware`. None come with PawOS |
+| Firmware files | real | seen | From `system32\drivers\firmware`. Only the list of countries and channels comes with PawOS |
 | I2C (the screen's data cable) | real | read | |
 | Brightness, temperature, `device_create_file` | enough | read | They exist for the driver, but PawOS doesn't look at them yet |
 | `power_supply_is_system_supplied` | **nods** | | Always says "plugged in" |

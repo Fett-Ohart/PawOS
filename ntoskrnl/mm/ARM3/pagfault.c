@@ -1062,12 +1062,21 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
      * instead of allocating a second page for the same data.
      */
     ASSERT(CurrentThread->OwnsProcessWorkingSetExclusive);
+
+    /*
+     * Dropping the lock must not let kernel APCs in, though. An I/O completion
+     * delivered to this thread now writes its status block, and when that lies
+     * in the very page we are reading, the thread would wait for its own read
+     * to finish, with the file system's locks still held.
+     */
+    KeEnterGuardedRegion();
     MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
 
     /* Do the paging IO */
     Status = MiReadPageFile(Page, PageFileIndex, PageFileOffset);
 
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
+    KeLeaveGuardedRegion();
 
     /* Lock the PFN database again */
     *OldIrql = MiAcquirePfnLock();
