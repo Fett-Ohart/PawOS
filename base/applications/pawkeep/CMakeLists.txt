@@ -1,5 +1,5 @@
 
-add_executable(pawkeep pawkeep.c pawkeep.rc)
+add_executable(pawkeep pawkeep.c signin.c pawkeep.rc)
 target_link_libraries(pawkeep pawui uuid)
 set_module_type(pawkeep win32gui UNICODE)
 add_importlibs(pawkeep uxtheme shell32 advapi32 gdi32 user32 msvcrt kernel32)

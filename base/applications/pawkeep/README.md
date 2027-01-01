@@ -10,6 +10,18 @@ a restart, a blue screen, or when it ended. Start menu, Programs, *Let Claude ke
 - **Nothing of Anthropic's is in PawOS.** `getclaude.cmd` fetches Claude Code from claude.ai and Git from github.com, when
   somebody presses the button.
 
+## Signing in (`signin.c`)
+
+*Sign in* opens a small window. Behind it runs `claude auth login`, without a console, through pipes. Two ways:
+
+- **A browser on this PC.** Claude Code starts the program named in `BROWSER` with an address that reports back by itself.
+  That program is pawkeep: it hands the address to the window, and the button opens it.
+- **Any other PC.** The address from Claude Code's text goes onto a stick (`Claude sign-in.html`) or the clipboard. That
+  page ends with a code, which the person puts into the window.
+
+The code goes straight to Claude Code and is not saved or logged. Addresses that aren't Claude's are turned away. An
+address is good for one try, so after a wrong code the window fetches a new one.
+
 ## What the switch changes, and puts back when it's turned off
 
 | Where | What |

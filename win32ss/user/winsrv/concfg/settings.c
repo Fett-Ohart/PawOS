@@ -190,6 +190,13 @@ SetDefaultFont(
     }
 }
 
+/*
+ * The first console of an account writes all defaults into the registry, and
+ * QuickEdit used to be off by default. An "off" only counts with this value
+ * beside it, otherwise nobody ever chose it.
+ */
+#define QUICK_EDIT_CHOSEN   L"QuickEditChosen"
+
 BOOLEAN
 ConCfgReadUserSettings(
     IN OUT PCONSOLE_STATE_INFO ConsoleInfo,
@@ -207,6 +214,7 @@ ConCfgReadUserSettings(
     WCHAR szValue[LF_FACESIZE] = L"";
     DWORD Value;
     DWORD dwValue;
+    BOOL QuickEdit = ConsoleInfo->QuickEdit, QuickEditChosen = FALSE;
 
     if (!ConCfgOpenUserSettings(DefaultSettings ? L"" : ConsoleInfo->ConsoleTitle,
                                 &hKey, KEY_READ, FALSE))
@@ -315,8 +323,12 @@ ConCfgReadUserSettings(
         }
         else if (!wcscmp(szValueName, L"QuickEdit"))
         {
-            ConsoleInfo->QuickEdit = !!Value;
+            QuickEdit = !!Value;
             Success = TRUE;
+        }
+        else if (!wcscmp(szValueName, QUICK_EDIT_CHOSEN))
+        {
+            QuickEditChosen = !!Value;
         }
         else if (!wcscmp(szValueName, L"InsertMode"))
         {
@@ -384,6 +396,9 @@ ConCfgReadUserSettings(
         }
     }
 
+    if (QuickEdit || QuickEditChosen)
+        ConsoleInfo->QuickEdit = QuickEdit;
+
     RegCloseKey(hKey);
     return Success;
 }
@@ -447,7 +462,9 @@ do {                                                                            
     SetConsoleSetting(L"HistoryNoDup", REG_DWORD, sizeof(DWORD), &Storage, FALSE);
 
     Storage = ConsoleInfo->QuickEdit;
-    SetConsoleSetting(L"QuickEdit", REG_DWORD, sizeof(DWORD), &Storage, FALSE);
+    SetConsoleSetting(L"QuickEdit", REG_DWORD, sizeof(DWORD), &Storage, TRUE);
+    Storage = TRUE;
+    RegSetValueExW(hKey, QUICK_EDIT_CHOSEN, 0, REG_DWORD, (PBYTE)&Storage, sizeof(DWORD));
 
     Storage = ConsoleInfo->InsertMode;
     SetConsoleSetting(L"InsertMode", REG_DWORD, sizeof(DWORD), &Storage, TRUE);
@@ -503,7 +520,7 @@ ConCfgInitDefaultSettings(
     ConsoleInfo->NumberOfHistoryBuffers = 4;
     ConsoleInfo->HistoryNoDup = FALSE;
 
-    ConsoleInfo->QuickEdit  = FALSE;
+    ConsoleInfo->QuickEdit  = TRUE;
     ConsoleInfo->InsertMode = TRUE;
     // ConsoleInfo->InputBufferSize = 0;
 

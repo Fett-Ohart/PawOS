@@ -1187,22 +1187,34 @@ OnKey(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
 
     ActiveBuffer = GuiData->ActiveBuffer;
 
+    /* Without this, copying with Ctrl-C would also send a Ctrl-C to the program */
+    if (msg == WM_CHAR && GuiData->IgnoreNextChar)
+    {
+        GuiData->IgnoreNextChar = FALSE;
+        goto Quit;
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+        GuiData->IgnoreNextChar = FALSE;
+
     if (GuiData->Selection.dwFlags & CONSOLE_SELECTION_IN_PROGRESS)
     {
         WORD VirtualKeyCode = LOWORD(wParam);
 
         if (msg != WM_KEYDOWN) goto Quit;
 
-        if (VirtualKeyCode == VK_RETURN)
+        if ( VirtualKeyCode == VK_RETURN ||
+            ((VirtualKeyCode == 'C' || VirtualKeyCode == VK_INSERT) &&
+             (GetKeyState(VK_CONTROL) & KEY_PRESSED)) )
         {
-            /* Copy (and clear) selection if ENTER is pressed */
+            /* Copy (and clear) selection if ENTER, Ctrl-C or Ctrl-Ins are pressed */
             Copy(GuiData);
+            GuiData->IgnoreNextChar = TRUE;
             goto Quit;
         }
-        else if ( VirtualKeyCode == VK_ESCAPE ||
-                 (VirtualKeyCode == 'C' && (GetKeyState(VK_CONTROL) & KEY_PRESSED)) )
+        else if (VirtualKeyCode == VK_ESCAPE)
         {
-            /* Cancel selection if ESC or Ctrl-C are pressed */
+            /* Cancel selection if ESC is pressed */
+            GuiData->IgnoreNextChar = TRUE;
             UpdateSelection(GuiData, NULL, NULL);
             goto Quit;
         }
@@ -1323,6 +1335,33 @@ OnKey(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
     if ((GuiData->Selection.dwFlags & CONSOLE_SELECTION_IN_PROGRESS) == 0)
     {
         MSG Message;
+
+        /* The keys for copying and pasting */
+        if (msg == WM_KEYDOWN && (GetKeyState(VK_MENU) & KEY_PRESSED) == 0)
+        {
+            BOOL Control = !!(GetKeyState(VK_CONTROL) & KEY_PRESSED);
+            BOOL Shift   = !!(GetKeyState(VK_SHIFT) & KEY_PRESSED);
+
+            /*
+             * Like in Windows 10, Ctrl-V belongs to programs that read raw
+             * keys (editors for example). Ctrl-Shift-V always pastes.
+             */
+            if ( (wParam == 'V' && Control &&
+                  (Shift || (Console->InputBuffer.Mode & ENABLE_PROCESSED_INPUT))) ||
+                 (wParam == VK_INSERT && Shift && !Control) )
+            {
+                Paste(GuiData);
+                GuiData->IgnoreNextChar = TRUE;
+                goto Quit;
+            }
+
+            /* Nothing is selected: don't let Ctrl-Shift-C end the program */
+            if (wParam == 'C' && Control && Shift)
+            {
+                GuiData->IgnoreNextChar = TRUE;
+                goto Quit;
+            }
+        }
 
         Message.hwnd = GuiData->hWindow;
         Message.message = msg;
@@ -1735,6 +1774,16 @@ OnMouse(PGUI_CONSOLE_DATA GuiData, UINT msg, WPARAM wParam, LPARAM lParam)
                 GuiData->Selection.dwFlags &= ~CONSOLE_MOUSE_DOWN;
                 // UpdateSelection(GuiData, NULL, &GuiData->dwSelectionCursor);
                 ReleaseCapture();
+
+                /*
+                 * A selection holds up the program in the window.
+                 * Don't do that for a mere click.
+                 */
+                if (GuiData->Selection.srSelection.Left == GuiData->Selection.srSelection.Right &&
+                    GuiData->Selection.srSelection.Top  == GuiData->Selection.srSelection.Bottom)
+                {
+                    UpdateSelection(GuiData, NULL, NULL);
+                }
 
                 break;
             }

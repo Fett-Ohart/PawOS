@@ -19,7 +19,7 @@ enum { DONE = 0, UNSUPPORTED_PROTOCOL = 1, BAD_SWITCH = 2, BAD_ADDRESS = 3, NO_H
        HTTP_ERROR = 22, WRITE_ERROR = 23, TIMED_OUT = 28, NO_SECURITY = 35, BAD_CERTIFICATE = 60 };
 
 static BOOL g_Fail, g_Silent, g_ShowError, g_Follow, g_HeadersToo, g_OnlyHeaders, g_OwnName;
-static PCWSTR g_File, g_Address, g_Agent = L"curl/8.0 (PawOS)";
+static PCWSTR g_File, g_Address, g_Agent = L"curl/8.0"; /* GitHub sends one endless line to any other name */
 static WCHAR g_More[4096];      /* -H lines */
 
 static int

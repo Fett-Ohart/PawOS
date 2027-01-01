@@ -7,6 +7,12 @@ Claude Code is Anthropic's helper for the command window. It isn't part of PawOS
 Start menu, Programs, *Let Claude keep testing*: *Get Claude Code*, then *Sign in*. The switch stays off if you only want
 Claude Code itself.
 
+*Sign in* opens a window with two ways: a browser on this PC, or any other PC. For the other PC it saves the address on a
+USB stick, and has a field for the code that the page shows at the end. The code isn't saved anywhere.
+
+Copying and pasting in the command window works like in Windows 10: mark with the mouse, Ctrl+C or right-click copies,
+right-click pastes. Ctrl+V pastes at the command prompt; inside Claude Code use right-click or Ctrl+Shift+V.
+
 ## Getting it by hand
 
 1. Git for Windows, from git-scm.com. Claude Code works through the command window that comes with it.

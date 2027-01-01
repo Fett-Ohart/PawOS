@@ -20,6 +20,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <reactos/pawui.h>
+#include "signin.h"
 
 #define NAME        L"Let Claude keep testing"
 #define SETTINGS    L"Software\\PawOS\\KeepTesting"
@@ -663,8 +664,8 @@ Press(INT Item)
             if (!*g_Claude || g_SignedIn != SIGN_NO || g_hProcess)
                 return;
             MakePlace();
-            _snwprintf(Line, _countof(Line), L"\"%s\" auth login", g_Claude);
-            hProcess = Start(Line, TRUE, L"Sign in to Claude");
+            TellWhereRoomIs();
+            SignIn_Open(g_hWnd, g_Claude, g_Place);
             g_NextAsk = GetTickCount64() + 10000;
             break;
 
@@ -823,6 +824,7 @@ WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             return 0;
 
         case WM_DESTROY:
+            SignIn_Close();
             PawUi_Free(&g_Ui);
             PostQuitMessage(0);
             return 0;
@@ -838,6 +840,9 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCm
     WNDCLASSW Class = { 0 };
     HWND hWnd;
     MSG Msg;
+
+    if (SignIn_TakeAddress(lpCmdLine))
+        return 0;
 
     CreateMutexW(NULL, FALSE, L"PawKeepTesting");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
@@ -871,13 +876,18 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCm
         return 1;
 
     if (!Quiet)
+    {
         ShowWindow(g_hWnd, SW_SHOWNORMAL);
+        UpdateWindow(g_hWnd);
+    }
     if (g_On)
         Back();
     Look();
 
     while (GetMessageW(&Msg, NULL, 0, 0) > 0)
     {
+        if (SignIn_Message(&Msg))
+            continue;
         TranslateMessage(&Msg);
         DispatchMessageW(&Msg);
     }
