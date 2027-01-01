@@ -689,6 +689,42 @@ PrepareCurrentDriver(
     return TRUE;
 }
 
+/*
+ * A driver from a disc, a stick or a folder goes into the driver store before
+ * its device gets it. SetupCopyOEMInf asks Paw Guard, and through him the user,
+ * about new ones. FALSE only if the answer was no.
+ */
+static BOOL
+AskAboutSelectedDriver(
+    IN PDEVINSTDATA DevInstData)
+{
+    WCHAR InfFolder[MAX_PATH];
+    SP_DRVINFO_DATA_W Driver;
+    SP_DRVINFO_DETAIL_DATA_W Detail;
+    UINT Length;
+
+    Driver.cbSize = sizeof(Driver);
+    Detail.cbSize = sizeof(Detail);
+    if (!SetupDiGetSelectedDriverW(DevInstData->hDevInfo, &DevInstData->devInfoData, &Driver) ||
+        (!SetupDiGetDriverInfoDetailW(DevInstData->hDevInfo, &DevInstData->devInfoData, &Driver,
+                                      &Detail, sizeof(Detail), NULL) &&
+         GetLastError() != ERROR_INSUFFICIENT_BUFFER))
+    {
+        return TRUE;
+    }
+
+    /* Those in PawOS's own folder came with it or were asked about when they came */
+    Length = GetSystemWindowsDirectoryW(InfFolder, ARRAYSIZE(InfFolder) - 5);
+    if (Length == 0 || Length >= ARRAYSIZE(InfFolder) - 5)
+        return TRUE;
+    wcscat(InfFolder, L"\\inf\\");
+    if (!_wcsnicmp(Detail.InfFileName, InfFolder, wcslen(InfFolder)))
+        return TRUE;
+
+    return SetupCopyOEMInfW(Detail.InfFileName, NULL, SPOST_PATH, 0, NULL, 0, NULL, NULL) ||
+           (GetLastError() != ERROR_DRIVER_BLOCKED && GetLastError() != ERROR_VIRUS_INFECTED);
+}
+
 BOOL
 RunInstall(
     IN PDEVINSTDATA DevInstData)
@@ -698,6 +734,9 @@ RunInstall(
     TRACE("Installing prepared driver %s: %s\n",
         debugstr_w(DevInstData->drvInfoData.MfgName),
         debugstr_w(DevInstData->drvInfoData.Description));
+
+    if (!AskAboutSelectedDriver(DevInstData))
+        return FALSE;
 
     ret = SetupDiCallClassInstaller(
         DIF_ALLOW_INSTALL,

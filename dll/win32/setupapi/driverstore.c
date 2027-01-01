@@ -18,6 +18,8 @@
 
 #include "setupapi_private.h"
 
+#include <drivers/pawguard/askdriver.h>
+
 #if defined(_M_AMD64)
 #define DRIVER_STORE_ARCH L"amd64"
 #elif defined(_M_ARM64)
@@ -384,6 +386,29 @@ SETUP_DeleteDriverPackage(
         TRACE("Deleting %s\n", debugstr_w(Directory));
         DeleteDirectoryTree(Directory);
     }
+}
+
+/*
+ * New drivers wait until the user says yes. Paw Guard asks, once for the
+ * whole package, and knows the drivers it has seen before. If he can't be
+ * asked, the package goes in: he still compares each driver when it loads.
+ * FALSE: the user said no or didn't answer, or there is a virus in it.
+ */
+BOOL
+SETUP_AskAboutDriverPackage(
+    _In_ PCWSTR OemInf)
+{
+    WCHAR Directory[MAX_PATH];
+    DWORD Error;
+
+    if (!SETUP_GetDriverPackageDirectory(OemInf, Directory, ARRAYSIZE(Directory)))
+        return TRUE;
+    Error = PawGuardAskAboutDriver(Directory, 5 * 60 * 1000);
+    if (Error != ERROR_DRIVER_BLOCKED && Error != ERROR_VIRUS_INFECTED)
+        return TRUE;
+    WARN("Paw Guard keeps %s out, error %lu\n", debugstr_w(Directory), Error);
+    SetLastError(Error);
+    return FALSE;
 }
 
 /***********************************************************************
