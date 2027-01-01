@@ -107,7 +107,9 @@ Found by the NVIDIA thread. libdrm's `drmCommandWrite`, `drmCommandRead` and `dr
 shifted it once more, so it fell out. Linux then copies nothing in or out. On a real AMD chip every question of RADV and `amdcheck` would have failed. GameKit, 2, 3 and 4 have this mistake, GameKit-5 doesn't.
 The pretend chip never noticed because it only looked at the call's number. Now it refuses a call that has a size but no direction: the old build fails four checks of `amdcheck`, the new one passes,
 and the Vulkan and DirectX 11 cubes run on the pretend Raven and Navi 21 in PawOS. Intel's driver doesn't use these three functions for its work.
-Checked by the graft thread the same evening: the new `amdcheck` passes every line on Linux's real amdgpu code (3.65) with their pretend Vega 8 in QEMU. RADV itself (GameKit step 4) is their next try.
+Checked by the graft thread the same evening: the new `amdcheck` passes every line on Linux's real amdgpu code (3.65) with their pretend Vega 8 in QEMU. Then GameKit-5's step 4 ran there too: RADV's Vulkan cube (879 pictures)
+and the DirectX 11 cube (441) start and end, 4,402 draws and 9,544 jobs accepted, no page fault, nothing in the driver's log. Their chip runs no shaders, so the windows are black: whether pixels are right, only a real chip can say.
+Seven lines "ioctl 45 ... -22" at the start are most likely Mesa asking for kinds of hardware parts the chip doesn't have (`ac_gpu_info.c` skips those and goes on); read, not traced.
 
 ### A false alarm: QEMU's AVX2
 
