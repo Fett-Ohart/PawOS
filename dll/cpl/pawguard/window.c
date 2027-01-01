@@ -92,6 +92,9 @@ typedef enum _TIP
 #define TIP_ASK_MS      15000
 #define TIP_DONE_MS     4000
 
+#define OLD_LIST_DAYS   7           /* a new one comes every day */
+#define FEW_THREATS     1000        /* the scanner without its list */
+
 typedef struct _WINDOW_DATA
 {
     PAGE Page;
@@ -115,6 +118,9 @@ typedef struct _WINDOW_DATA
     BOOL bDriverCheck;      /* asks about unknown drivers */
     BOOL bLessMemory, bLoading, bNoList;
     ULONG SharedFolders;    /* open to the home network */
+    BOOL bReading;          /* the scanner is on, but doesn't know its list yet */
+    BOOL bCard;             /* a card on the screen waits for an answer */
+    ULONG ListDays;         /* age of the virus list */
     ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
@@ -479,6 +485,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     WCHAR szChecked[32], szBad[16], szResult[300];
     BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
     BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
+    BOOL bNominal = bAll;
     PCWSTR Title, Sub, Main;
     int Frame;
 
@@ -504,8 +511,32 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     }
     else
     {
-        Title = Words(pData->bNoList ? IDS_NO_LIST : IDS_SAFE, NULL, NULL);
-        Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_SAFE_SUB, NULL, NULL);
+        WCHAR szDays[16];
+
+        /* "All systems nominal" is only said when it's true */
+        StringCchPrintfW(szDays, _countof(szDays), L"%lu", pData->ListDays);
+        bNominal = FALSE;
+        if (pData->bCard)
+        {
+            Title = Words(IDS_WAITING, NULL, NULL);
+            Sub = Words(IDS_WAITING_SUB, NULL, NULL);
+        }
+        else if (pData->bNoList || pData->bReading)
+        {
+            Title = Words(IDS_NO_LIST, NULL, NULL);
+            Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_READING_SUB, NULL, NULL);
+        }
+        else if (pData->ListDays > OLD_LIST_DAYS)
+        {
+            Title = Words(IDS_OLD_LIST, NULL, NULL);
+            Sub = Words(IDS_OLD_LIST_SUB, szDays, NULL);
+        }
+        else
+        {
+            bNominal = !pData->bDone || !pData->Bad;
+            Title = Words(bNominal ? IDS_SAFE : IDS_FOUND, NULL, NULL);
+            Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        }
         if (pData->bDone)
         {
             StringCchCopyW(szResult, _countof(szResult),
@@ -529,7 +560,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
         DrawMovie(Canvas, EDGE, 16, IDP_DOGSITS, 96, pData->bBackwards ? MOVIE_FRAMES - 1 - Frame : Frame);
     else
         DrawMovie(Canvas, EDGE, 16, pData->Dog == 1 ? IDP_GLINT_DOG : IDP_GLINT, 96, Frame);
-    Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bAll || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
+    Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bNominal || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
     Say(Canvas, EDGE + 112, 68, 400, 36, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
     if (Main)
         Button(pData, Canvas, WINDOW_CX - EDGE - 168, 44, 168, 40, Main, pData->hThread ? LookPlain : LookMain, ActMain, 0);
@@ -1027,6 +1058,43 @@ CountSharedFolders(VOID)
     return Count;
 }
 
+/* How many days ago the virus list came in, or was still the newest one */
+static
+ULONG
+ListAge(VOID)
+{
+    WCHAR szPath[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    ULARGE_INTEGER Now, Best, Time;
+    HANDLE hFind;
+    DWORD cb = sizeof(Time.QuadPart);
+    HKEY hKey;
+
+    GetSystemTimeAsFileTime((PFILETIME)&Now);
+    Best.QuadPart = 0;
+    GetWindowsDirectoryW(szPath, _countof(szPath));
+    StringCchCatW(szPath, _countof(szPath), L"\\PawGuard\\Engines\\ClamAV\\Rules\\daily.c?d");
+    hFind = FindFirstFileW(szPath, &Find);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        Best.LowPart = Find.ftLastWriteTime.dwLowDateTime;
+        Best.HighPart = Find.ftLastWriteTime.dwHighDateTime;
+        FindClose(hFind);
+    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rune Paw\\PawOS\\Lists", 0,
+                      KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        /* Only written when the servers answered */
+        if (RegQueryValueExW(hKey, L"Refreshed", NULL, NULL, (PBYTE)&Time.QuadPart, &cb) == ERROR_SUCCESS &&
+            cb == sizeof(Time.QuadPart) && Time.QuadPart > Best.QuadPart)
+        {
+            Best = Time;
+        }
+        RegCloseKey(hKey);
+    }
+    return Now.QuadPart > Best.QuadPart ? (ULONG)min((Now.QuadPart - Best.QuadPart) / (24 * 3600 * 10000000ULL), 9999) : 0;
+}
+
 static
 VOID
 LookAgain(HWND hwnd, PWINDOW_DATA pData)
@@ -1034,6 +1102,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
     int OldDog = pData->Dog;
     PAWGUARD_REPLY Reply;
     PAWFW_STATUS Status;
+    HWND hwndCard;
 
     pData->SharedFolders = CountSharedFolders();
     pData->Firewall = -1;
@@ -1051,8 +1120,13 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->bDriverCheck = Reply.Status.DriverCheck != 0;
         pData->bLoading = Reply.Status.Loading != 0;
         pData->bNoList = Reply.Status.ListMissing != 0;
+        pData->bReading = pData->bLoading || Reply.Status.Known < FEW_THREATS;
+        pData->ListDays = ListAge();
         pData->Memory = Reply.Status.Memory;
     }
+    hwndCard = FindWindowW(L"PawGuardCard", NULL);
+    pData->bCard = hwndCard && IsWindowVisible(hwndCard);
+
     /* The pup trots in when the dog goes on, and out again when it goes off */
     if (OldDog >= 0 && pData->Dog >= 0 && OldDog != pData->Dog)
         PlayMovie(hwnd, pData, IDP_DOGSITS, !pData->Dog);

@@ -94,6 +94,12 @@
 #define IDS_FIREWALL_SHARE  1270
 #define IDS_FIREWALL_SHARES 1271
 #define IDS_VISITORS_HOME   1272
+#define IDS_READING_SUB     1260
+#define IDS_OLD_LIST        1261
+#define IDS_OLD_LIST_SUB    1262
+#define IDS_WAITING         1263
+#define IDS_WAITING_SUB     1264
+#define IDS_FOUND           1265
 
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111
