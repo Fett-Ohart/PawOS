@@ -1,0 +1,5 @@
+@ stdcall -private DllCanUnloadNow()
+@ stdcall -private DllGetActivationFactory(ptr ptr)
+@ stdcall InstallPackageW(ptr ptr wstr long)
+@ stdcall RemovePackageW(ptr ptr wstr long)
+@ stdcall StartPackageW(ptr ptr wstr long)

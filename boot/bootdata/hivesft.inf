@@ -12,6 +12,16 @@ HKLM,"SOFTWARE\Wow6432Node\Classes","SymbolicLinkValue",0x00060000,"\Registry\Ma
 ; Newer (WinRT) classes, by name
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.UISettings","DllPath",0x00020000,"%SystemRoot%\system32\windows.ui.dll"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.UISettings","DllPath",0x00020000,"%SystemRoot%\system32\windows.ui.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.AddPackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.AddPackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.PackageManager","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.PackageManager","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.RegisterPackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.RegisterPackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.StagePackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Management.Deployment.StagePackageOptions","DllPath",0x00020000,"%SystemRoot%\system32\appxdeploymentclient.dll"
 
 ; Applications
 HKLM,"SOFTWARE\Classes\Applications\notepad.exe\shell\open\command","",0x00020000,"%SystemRoot%\system32\notepad.exe ""%1"""

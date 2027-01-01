@@ -1,0 +1,12 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "App packages"
+    IDS_ASK_INSTALL "Do you want to install %s%s?\n\nPawOS checks who made it first, and stops if the file was changed."
+    IDS_INSTALLED "%s is installed.%s\n\nYou find the program in the Start menu."
+    IDS_CANT_INSTALL "%s can't be installed.\n\n%s"
+    IDS_ASK_REMOVE "Do you want to remove %s%s from this PC?"
+    IDS_CANT_REMOVE "%s can't be removed.\n\n%s"
+    IDS_CANT_START "%s can't be started (%s)."
+END
