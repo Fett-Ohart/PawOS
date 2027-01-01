@@ -303,7 +303,7 @@ DrawWhole(PSTAGE pStage)
 {
     PPICTURE p = &pStage->Whole;
     INT x = LeftEdge(pStage), y = pStage->cy * 5 / 18, i, r = Px(pStage, 15), cx = StepsWidth(pStage);
-    INT Row = Px(pStage, 84), Thick = max(16, Px(pStage, 32));
+    INT Row = Px(pStage, 84), Next, Thick = max(16, Px(pStage, 32));
     SIZE size = { 0, 0 };
     HFONT hfOld;
 
@@ -317,13 +317,10 @@ DrawWhole(PSTAGE pStage)
     Write(p->hdc, pStage->hfLogo, COLOR_PINK, 0, L"OS", x + size.cx, pStage->cy * 3 / 50, cx, Px(pStage, 80));
     GdiFlush();
 
-    for (i = 0; i < STEPS; i++, y += Row)
+    for (i = 0; i < STEPS; i++, y += Next)
     {
         INT mx = (x + r) * 16, my = (y + r) * 16, tx = x + 2 * r + Px(pStage, 20), th;
         BOOL bNow = i == pStage->Step, bDone = i < pStage->Step;
-
-        if (i + 1 < STEPS)
-            Stroke(p, mx, my + (r + Px(pStage, 5)) * 16, mx, my + (Row - r - Px(pStage, 5)) * 16, Thick / 2, bDone ? COLOR_DONE : COLOR_LINE);
 
         if (bDone)
         {
@@ -341,8 +338,13 @@ DrawWhole(PSTAGE pStage)
         th = Write(p->hdc, bNow ? pStage->hfStepNow : pStage->hfStep, bNow || bDone ? COLOR_WHITE : COLOR_SOFT,
                    IDS_STAGE_STEP + i, NULL, tx, y, x + cx - tx, Row);
         if (bNow)
-            Write(p->hdc, pStage->hfNote, COLOR_SOFT, IDS_STAGE_NOTE + i, NULL, tx, y + th, x + cx - tx, Row - th);
+            th += Write(p->hdc, pStage->hfNote, COLOR_SOFT, IDS_STAGE_NOTE + i, NULL, tx, y + th, x + cx - tx, 2 * Row);
         GdiFlush();
+
+        /* A note of two lines pushes the next step down */
+        Next = max(Row, th + Px(pStage, 26));
+        if (i + 1 < STEPS)
+            Stroke(p, mx, my + (r + Px(pStage, 5)) * 16, mx, my + (Next - r - Px(pStage, 5)) * 16, Thick / 2, bDone ? COLOR_DONE : COLOR_LINE);
     }
 }
 
