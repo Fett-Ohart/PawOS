@@ -548,11 +548,20 @@ BaseCreateStack(
     /* Update the stack position */
     Stack += StackReserve - StackCommit;
 
+    /* Guard three pages on 64-bit, as Windows does: optimized code may touch
+     * every second page of a big frame only (dav1d, which reads AVIF pictures
+     * and AV1 videos in Firefox) */
+    GuardPageSize = PageSize;
+#ifdef _WIN64
+    if (StackReserve >= StackCommit + 3 * GuardPageSize)
+        GuardPageSize *= 3;
+#endif
+
     /* Check if we can add a guard page */
-    if (StackReserve >= StackCommit + PageSize)
+    if (StackReserve >= StackCommit + GuardPageSize)
     {
-        Stack -= PageSize;
-        StackCommit += PageSize;
+        Stack -= GuardPageSize;
+        StackCommit += GuardPageSize;
         UseGuard = TRUE;
     }
     else
@@ -581,7 +590,6 @@ BaseCreateStack(
     /* Create a guard page if needed */
     if (UseGuard)
     {
-        GuardPageSize = PageSize;
         Status = NtProtectVirtualMemory(hProcess,
                                         (PVOID*)&Stack,
                                         &GuardPageSize,

@@ -69,6 +69,19 @@ MiFlushSingleTbWorker(
 #define MI_STACK_OVERFLOW_GUARANTEE PAGE_SIZE
 #endif
 
+/*
+ * Size of the guard region below a user stack. It has three pages on 64-bit,
+ * as in Windows, and programs rely on it: a function with a big frame may touch
+ * only every second page (x86inc.asm does, used by dav1d, which reads AVIF
+ * pictures and AV1 videos in Firefox). With a single guard page such a touch
+ * lands below it, on memory that isn't there.
+ */
+#ifdef _WIN64
+#define MI_STACK_GUARD_SIZE (3 * PAGE_SIZE)
+#else
+#define MI_STACK_GUARD_SIZE PAGE_SIZE
+#endif
+
 static
 NTSTATUS
 NTAPI
@@ -77,7 +90,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
 {
     PETHREAD CurrentThread = PsGetCurrentThread();
     PTEB Teb = CurrentThread->Tcb.Teb;
-    PVOID StackBase, DeallocationStack, NextStackAddress;
+    PVOID StackBase, DeallocationStack, NextStackAddress, OldStackLimit;
     SIZE_T GuaranteedSize, RegionSize;
     NTSTATUS Status;
 
@@ -100,6 +113,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
 
     /* Read the current settings */
     StackBase = Teb->NtTib.StackBase;
+    OldStackLimit = Teb->NtTib.StackLimit;
     DeallocationStack = Teb->DeallocationStack;
     GuaranteedSize = Teb->GuaranteedStackBytes;
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
@@ -122,7 +136,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* The new guard page goes one page below the faulting page */
+    /* A new guard page is needed below the faulting page */
     NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - PAGE_SIZE);
 
     /* Do we still have room to move the guard page down while keeping the
@@ -210,8 +224,29 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     }
 #endif
 
-    /* Now move the guard page down by one page */
-    RegionSize = PAGE_SIZE;
+#ifdef _WIN64
+    /* If this was not the uppermost guard page, those above it are ordinary
+     * pages of the stack now */
+    if (((ULONG_PTR)OldStackLimit > (ULONG_PTR)PAGE_ALIGN(Address) + PAGE_SIZE) &&
+        ((ULONG_PTR)OldStackLimit <= (ULONG_PTR)PAGE_ALIGN(Address) + MI_STACK_GUARD_SIZE))
+    {
+        PVOID SkippedAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) + PAGE_SIZE);
+
+        RegionSize = (ULONG_PTR)OldStackLimit - (ULONG_PTR)SkippedAddress;
+        ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                &SkippedAddress,
+                                0,
+                                &RegionSize,
+                                MEM_COMMIT,
+                                PAGE_READWRITE);
+    }
+#endif
+
+    /* Now move the guard region down, leaving the last page of the stack alone */
+    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - MI_STACK_GUARD_SIZE);
+    if ((ULONG_PTR)NextStackAddress < (ULONG_PTR)DeallocationStack + PAGE_SIZE)
+        NextStackAddress = (PVOID)((ULONG_PTR)DeallocationStack + PAGE_SIZE);
+    RegionSize = (ULONG_PTR)PAGE_ALIGN(Address) - (ULONG_PTR)NextStackAddress;
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                      &NextStackAddress,
                                      0,

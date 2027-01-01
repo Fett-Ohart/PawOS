@@ -1572,6 +1572,11 @@ LdrpForEachThreadTeb(
     HANDLE Thread = NULL, NextThread;
     NTSTATUS Status;
 
+    /* This thread goes on to use the DLL: never depend on the list for it */
+    Status = Callback(NtCurrentTeb(), Context);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     while (NT_SUCCESS(NtGetNextThread(NtCurrentProcess(),
                                       Thread,
                                       THREAD_QUERY_LIMITED_INFORMATION,
@@ -1587,8 +1592,12 @@ LdrpForEachThreadTeb(
                                           &BasicInfo,
                                           sizeof(BasicInfo),
                                           NULL);
-        if (!NT_SUCCESS(Status) || !BasicInfo.TebBaseAddress)
+        if (!NT_SUCCESS(Status) ||
+            !BasicInfo.TebBaseAddress ||
+            BasicInfo.TebBaseAddress == NtCurrentTeb())
+        {
             continue;
+        }
 
         Status = Callback(BasicInfo.TebBaseAddress, Context);
         if (!NT_SUCCESS(Status))
