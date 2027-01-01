@@ -65,6 +65,9 @@ UINT
 ClrBtn_CustomDraw(NMCUSTOMDRAW *pCD,
                   COLORREF Color);
 
+INT_PTR CALLBACK
+ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+
 ULONG __cdecl DbgPrint(PCCH Format,...);
 
 /*
@@ -142,6 +145,14 @@ typedef struct _SETTINGS_ENTRY
     DWORD dmDisplayFrequency;
 } SETTINGS_ENTRY, *PSETTINGS_ENTRY;
 
+/* What a monitor shows */
+typedef enum _DISPLAY_MODE
+{
+    DISPLAY_OFF,
+    DISPLAY_EXTEND,     /* its own part of the desktop */
+    DISPLAY_SAME        /* the same as the primary monitor */
+} DISPLAY_MODE;
+
 typedef struct _DISPLAY_DEVICE_ENTRY
 {
     struct _DISPLAY_DEVICE_ENTRY *Flink;
@@ -156,6 +167,10 @@ typedef struct _DISPLAY_DEVICE_ENTRY
     DWORD ResolutionsCount;
     PSETTINGS_ENTRY CurrentSettings; /* Points into Settings list */
     SETTINGS_ENTRY InitialSettings;
+    DISPLAY_MODE Mode, InitialMode;
+    BOOL bPrimary, bInitialPrimary;
+    POINT Position, InitialPosition;
+    BOOL bPlaced; /* for multimon.c */
 } DISPLAY_DEVICE_ENTRY, *PDISPLAY_DEVICE_ENTRY;
 
 typedef struct _GLOBAL_DATA
@@ -166,6 +181,7 @@ typedef struct _GLOBAL_DATA
     HBITMAP hMonitorBitmap;
     LONG bmMonWidth;
     LONG bmMonHeight;
+    LONG ThemeSerial; /* grows whenever the Themes page puts another look on */
 } GLOBAL_DATA, *PGLOBAL_DATA;
 
 extern GLOBAL_DATA g_GlobalData;
@@ -184,6 +200,22 @@ AdvGeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 BOOL
 SwitchDisplayMode(HWND hwndDlg, PWSTR DeviceName, PSETTINGS_ENTRY seInit, PSETTINGS_ENTRY seNew, OUT PLONG rc);
+
+BOOL
+ConfirmDisplaySettings(HWND hwndDlg);
+
+PSETTINGS_ENTRY
+FindBestElement(PDISPLAY_DEVICE_ENTRY DisplayDeviceEntry);
+
+/* multimon.c */
+VOID MultiMonLoad(IN OUT PDISPLAY_DEVICE_ENTRY Entry);
+VOID MultiMonInit(IN HWND hwndDlg);
+VOID MultiMonRefresh(IN HWND hwndDlg, IN PDISPLAY_DEVICE_ENTRY List, IN PDISPLAY_DEVICE_ENTRY Current);
+BOOL MultiMonCommand(IN HWND hwndDlg, IN PDISPLAY_DEVICE_ENTRY List, IN PDISPLAY_DEVICE_ENTRY Current, IN UINT uId);
+VOID MultiMonMoved(IN HWND hwndDlg, IN PDISPLAY_DEVICE_ENTRY List, IN PDISPLAY_DEVICE_ENTRY Current, IN INT Index, IN POINT pt);
+BOOL MultiMonChanged(IN PDISPLAY_DEVICE_ENTRY List);
+VOID MultiMonApply(IN HWND hwndDlg, IN PDISPLAY_DEVICE_ENTRY List);
+VOID MultiMonIdentify(IN PDISPLAY_DEVICE_ENTRY List);
 
 INT_PTR CALLBACK
 DesktopPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);

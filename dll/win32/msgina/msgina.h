@@ -30,7 +30,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(msgina);
 #include "resource.h"
 
 
-typedef struct
+typedef struct _GINA_CONTEXT
 {
     HANDLE hWlx;
     LPWSTR station;
@@ -57,6 +57,9 @@ typedef struct
     PDWORD pdwOptions;
     PWLX_MPR_NOTIFY_INFO pMprNotifyInfo;
     PVOID *pProfile;
+
+    /* PawOS: one of these for everybody who is logged on, whoever sits at the PC */
+    struct _GINA_CONTEXT *pNext;
 } GINA_CONTEXT, *PGINA_CONTEXT;
 
 extern HINSTANCE hDllInstance;
@@ -96,6 +99,23 @@ DrawScrollingBrandingBitmap(
     _Inout_ HBITMAP *BitmapHandle,
     _In_ PDWORD ScrollCounter);
 
+/* welcome.cpp */
+#define WELCOME_OTHER_USER  1000    /* the "Log On" box, for names that aren't shown */
+
+BOOL
+WelcomeIsOn(VOID);
+
+/* msgina.c: is somebody with this name logged on, without being at the PC? */
+BOOL
+IsSignedIn(
+    _In_ PGINA_CONTEXT pgContext,
+    _In_ PCWSTR UserName);
+
+INT
+WelcomeScreen(
+    _Inout_ PGINA_CONTEXT pgContext,
+    _In_ BOOL Locked);
+
 /* lsa.c */
 
 NTSTATUS
@@ -120,6 +140,11 @@ DoAdminUnlock(
     IN PWSTR UserName,
     IN PWSTR Domain,
     IN PWSTR Password);
+
+BOOL
+IsOwnPassword(
+    _Inout_ PGINA_CONTEXT pgContext,
+    _In_ PWSTR Password);
 
 NTSTATUS
 DoLoginTasks(

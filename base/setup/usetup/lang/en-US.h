@@ -197,35 +197,35 @@ static MUI_ENTRY enUSIntroPageEntries[] =
     {
         6,
         11,
-        "PawOS is in Alpha stage, meaning it is not feature-complete",
+        "This is the first release of PawOS. It was tried on very few PCs",
         TEXT_STYLE_NORMAL,
         TEXT_ID_STATIC
     },
     {
         6,
         12,
-        "and is under heavy development. It is recommended to use it only for",
+        "so far, so yours may be new to it. Programs can crash, and files on",
         TEXT_STYLE_NORMAL,
         TEXT_ID_STATIC
     },
     {
         6,
         13,
-        "evaluation and testing purposes and not as your daily-usage OS.",
+        "this drive could be damaged.",
         TEXT_STYLE_NORMAL,
         TEXT_ID_STATIC
     },
     {
         6,
         15,
-        "Backup your data or test on a secondary computer if you attempt",
+        "Copy your important files somewhere else before you go on.",
         TEXT_STYLE_NORMAL,
         TEXT_ID_STATIC
     },
     {
         6,
         16,
-        "to run PawOS on real hardware.",
+        "Best is to try PawOS from the USB stick first.",
         TEXT_STYLE_NORMAL,
         TEXT_ID_STATIC
     },

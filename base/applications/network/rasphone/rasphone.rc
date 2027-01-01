@@ -1,0 +1,12 @@
+#include <windef.h>
+#include <winuser.h>
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+#define REACTOS_STR_FILE_DESCRIPTION  "Network Connections"
+#define REACTOS_STR_INTERNAL_NAME     "rasphone"
+#define REACTOS_STR_ORIGINAL_FILENAME "rasphone.exe"
+#include <reactos/version.rc>
+#include <reactos/manifest_exe.rc>
+
+1 ICON "rasphone.ico"

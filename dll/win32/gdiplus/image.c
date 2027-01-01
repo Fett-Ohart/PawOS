@@ -2849,6 +2849,10 @@ static const struct image_format_dimension image_format_dimensions[] =
 {
     {&ImageFormatGIF, &FrameDimensionTime},
     {&ImageFormatIcon, &FrameDimensionResolution},
+#ifdef __REACTOS__
+    {&ImageFormatHEIF, &FrameDimensionTime},
+    {&ImageFormatWEBP, &FrameDimensionTime},
+#endif
     {NULL}
 };
 
@@ -4232,6 +4236,239 @@ static GpStatus decode_image_tiff(IStream* stream, GpImage **image)
     return decode_image_wic(stream, &GUID_ContainerFormatTiff, NULL, image);
 }
 
+#ifdef __REACTOS__
+/* How long each frame of a moving picture stays (one LONG per frame behind the item, in hundredths of a second),
+ * and how often it all repeats. GDI+ tells programs both in the same way as for GIF. */
+static PropertyItem *new_frame_times(UINT frame_count)
+{
+    PropertyItem *delay = calloc(1, sizeof(*delay) + frame_count * sizeof(LONG));
+
+    if (delay)
+    {
+        delay->id = PropertyTagFrameDelay;
+        delay->type = PropertyTagTypeLong;
+        delay->length = frame_count * sizeof(LONG);
+        delay->value = delay + 1;
+    }
+    return delay;
+}
+
+static void add_frame_times(GpBitmap *bitmap, PropertyItem *delay, WORD loop_count)
+{
+    PropertyItem loop;
+
+    add_property(bitmap, delay);
+    free(delay);
+
+    loop.id = PropertyTagLoopCount;
+    loop.type = PropertyTagTypeShort;
+    loop.length = sizeof(loop_count);
+    loop.value = &loop_count;
+    add_property(bitmap, &loop);
+}
+
+static void webp_read_times(IStream *stream, GpBitmap *bitmap)
+{
+    const UINT frame_count = bitmap->image.frame_count;
+    PropertyItem *delay;
+    WORD loop_count = 0;
+    UINT found = 0;
+    LONG *value;
+    ULONGLONG pos = 12;
+    BYTE header[8 + 16];
+
+    if (frame_count < 2)
+        return;
+
+    delay = new_frame_times(frame_count);
+    if (!delay)
+        return;
+    value = delay->value;
+
+    while (found < frame_count)
+    {
+        LARGE_INTEGER seek;
+        ULONG got, size;
+
+        seek.QuadPart = pos;
+        if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+            FAILED(IStream_Read(stream, header, sizeof(header), &got)) || got < 8 + 6)
+            break;
+
+        size = header[4] | (header[5] << 8) | (header[6] << 16) | ((ULONG)header[7] << 24);
+        if (!memcmp(header, "ANIM", 4) && size >= 6)
+            loop_count = header[8 + 4] | (header[8 + 5] << 8);
+        else if (!memcmp(header, "ANMF", 4) && size >= 16 && got == sizeof(header))
+        {
+            /* thousandths of a second here, hundredths in GDI+ */
+            const UINT ms = header[8 + 12] | (header[8 + 13] << 8) | (header[8 + 14] << 16);
+            value[found++] = (ms + 5) / 10;
+        }
+        pos += 8 + (ULONGLONG)size + (size & 1);
+    }
+
+    add_frame_times(bitmap, delay, loop_count);
+}
+
+static GpStatus decode_image_webp(IStream *stream, GpImage **image)
+{
+    GpStatus status = decode_image_wic(stream, &GUID_ContainerFormatWebp, NULL, image);
+    if (status == Ok)
+        webp_read_times(stream, (GpBitmap *)*image);
+    return status;
+}
+
+static GpStatus select_frame_timed(GpImage *image, UINT active_frame)
+{
+    GpBitmap *bitmap = (GpBitmap *)image;
+    const UINT prop_count = bitmap->prop_count;
+    PropertyItem *prop_item = bitmap->prop_item;
+    GpStatus status;
+
+    /* the times belong to the whole picture, so they stay when the frame changes */
+    bitmap->prop_count = 0;
+    bitmap->prop_item = NULL;
+    status = select_frame_wic(image, active_frame);
+    bitmap->prop_count = prop_count;
+    bitmap->prop_item = prop_item;
+    return status;
+}
+
+static UINT heif_u32(const BYTE *p)
+{
+    return ((UINT)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+/* AVIF and HEIC are made of boxes with a size and a name, boxes in boxes.
+ * Looks for one between *pos and *end, and moves both to what's inside. */
+static BOOL heif_enter_box(IStream *stream, const char *name, ULONGLONG *pos, ULONGLONG *end)
+{
+    ULONGLONG at = *pos;
+
+    while (at < *end)
+    {
+        LARGE_INTEGER seek;
+        ULONGLONG size;
+        BYTE header[16];
+        ULONG got, header_size = 8;
+
+        seek.QuadPart = at;
+        if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+            FAILED(IStream_Read(stream, header, sizeof(header), &got)) || got < 8)
+            return FALSE;
+
+        size = heif_u32(header);
+        if (size == 1 && got == 16)
+        {
+            size = ((ULONGLONG)heif_u32(header + 8) << 32) | heif_u32(header + 12);
+            header_size = 16;
+        }
+        else if (size == 0)
+            size = *end - at;
+        if (size < header_size || size > *end - at)
+            return FALSE;
+
+        if (!memcmp(header + 4, name, 4))
+        {
+            *pos = at + header_size;
+            *end = at + size;
+            return TRUE;
+        }
+        at += size;
+    }
+    return FALSE;
+}
+
+/* The times of a moving AVIF picture. WIC has no place where a program could ask for them. */
+static void heif_read_times(IStream *stream, GpBitmap *bitmap)
+{
+    const UINT frame_count = bitmap->image.frame_count;
+    ULONGLONG media, media_end, pos, end;
+    UINT found = 0, runs, scale;
+    PropertyItem *delay;
+    LARGE_INTEGER seek;
+    BYTE data[24];
+    LONG *value;
+    STATSTG stat;
+    ULONG got;
+
+    if (frame_count < 2 || FAILED(IStream_Stat(stream, &stat, STATFLAG_NONAME)))
+        return;
+
+    media = 0;
+    media_end = stat.cbSize.QuadPart;
+    if (!heif_enter_box(stream, "moov", &media, &media_end) || !heif_enter_box(stream, "trak", &media, &media_end) ||
+        !heif_enter_box(stream, "mdia", &media, &media_end))
+        return;
+
+    /* how many ticks a second has */
+    pos = media;
+    end = media_end;
+    if (!heif_enter_box(stream, "mdhd", &pos, &end))
+        return;
+    seek.QuadPart = pos;
+    if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+        FAILED(IStream_Read(stream, data, 24, &got)) || got < 24)
+        return;
+    scale = heif_u32(data + (data[0] == 1 ? 20 : 12));
+    if (!scale)
+        return;
+
+    /* so many frames with so many ticks each, and so on */
+    pos = media;
+    end = media_end;
+    if (!heif_enter_box(stream, "minf", &pos, &end) || !heif_enter_box(stream, "stbl", &pos, &end) ||
+        !heif_enter_box(stream, "stts", &pos, &end))
+        return;
+    seek.QuadPart = pos;
+    if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+        FAILED(IStream_Read(stream, data, 8, &got)) || got < 8)
+        return;
+    runs = heif_u32(data + 4);
+
+    delay = new_frame_times(frame_count);
+    if (!delay)
+        return;
+    value = delay->value;
+    while (runs-- && found < frame_count)
+    {
+        UINT count;
+        ULONGLONG time;
+
+        if (FAILED(IStream_Read(stream, data, 8, &got)) || got < 8)
+            break;
+        time = ((ULONGLONG)heif_u32(data + 4) * 100 + scale / 2) / scale;
+        for (count = heif_u32(data); count && found < frame_count; count--)
+            value[found++] = (LONG)min(time, 360000);
+    }
+
+    /* 0: forever, as browsers play them */
+    add_frame_times(bitmap, delay, 0);
+}
+
+/* WIC reads AVIF, in builds that have it. PawOS has no reader for iPhone pictures itself
+ * (see media/pawos/PICTURES.md), but uses the one that a program has added to WIC. */
+static GpStatus decode_image_heif(IStream *stream, GpImage **image)
+{
+    IWICImagingFactory *factory;
+    IWICBitmapDecoder *decoder;
+    GpStatus status;
+    HRESULT hr;
+
+    hr = WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory);
+    if (FAILED(hr)) return hresult_to_status(hr);
+    hr = IWICImagingFactory_CreateDecoderFromStream(factory, stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder);
+    IWICImagingFactory_Release(factory);
+    if (FAILED(hr)) return UnknownImageFormat;
+
+    status = decode_frame_wic(decoder, FALSE, 0, NULL, image);
+    IWICBitmapDecoder_Release(decoder);
+    if (status == Ok)
+        heif_read_times(stream, (GpBitmap *)*image);
+    return status;
+}
+#endif
+
 C_ASSERT(offsetof(WmfPlaceableFileHeader, Key) == 0);
 
 static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
@@ -4401,6 +4638,10 @@ typedef enum {
     WMF,
     PNG,
     ICO,
+#ifdef __REACTOS__
+    HEIF,
+    WEBP,
+#endif
     NUM_CODECS
 } ImageFormat;
 
@@ -4408,7 +4649,11 @@ static const struct image_codec codecs[NUM_CODECS];
 
 static GpStatus get_decoder_info(IStream* stream, const struct image_codec **result)
 {
+#ifdef __REACTOS__
+    BYTE signature[12]; /* HEIF and WebP say who they are after 4 or 8 bytes */
+#else
     BYTE signature[8];
+#endif
     const BYTE *pattern, *mask;
     LARGE_INTEGER seek;
     HRESULT hr;
@@ -4423,9 +4668,15 @@ static GpStatus get_decoder_info(IStream* stream, const struct image_codec **res
 
     /* read the first 8 bytes */
     /* FIXME: This assumes all codecs have signatures <= 8 bytes in length */
+#ifdef __REACTOS__
+    hr = IStream_Read(stream, signature, sizeof(signature), &bytesread);
+    if (FAILED(hr)) return hresult_to_status(hr);
+    if (bytesread < 8) return GenericError;
+#else
     hr = IStream_Read(stream, signature, 8, &bytesread);
     if (FAILED(hr)) return hresult_to_status(hr);
     if (hr == S_FALSE || bytesread == 0) return GenericError;
+#endif
 
     for (i = 0; i < NUM_CODECS; i++) {
         if ((codecs[i].info.Flags & ImageCodecFlagsDecoder) &&
@@ -4604,6 +4855,20 @@ GpStatus WINGDIPAPI GdipSaveImageToFile(GpImage *image, GDIPCONST WCHAR* filenam
 
     if (!image || !filename|| !clsidEncoder)
         return InvalidParameter;
+
+#ifdef __REACTOS__
+    /* Opening the file empties it. Don't, when nothing can write this kind of picture. */
+    {
+        int i;
+        for (i = 0; i < NUM_CODECS; i++)
+        {
+            if ((codecs[i].info.Flags & ImageCodecFlagsEncoder) && IsEqualCLSID(clsidEncoder, &codecs[i].info.Clsid))
+                break;
+        }
+        if (i == NUM_CODECS)
+            return UnknownImageFormat;
+    }
+#endif
 
     /* this might release an old file stream held by the encoder so we can re-create it below */
     terminate_encoder_wic(image);
@@ -5065,6 +5330,26 @@ static const WCHAR ico_format[] = L"ICO";
 static const BYTE ico_sig_pattern[] = { 0x00, 0x00, 0x01, 0x00 };
 static const BYTE ico_sig_mask[] = { 0xFF, 0xFF, 0xFF, 0xFF };
 
+#ifdef __REACTOS__
+static const WCHAR heif_codecname[] = L"Built-in HEIF";
+static const WCHAR heif_extension[] = L"*.HEIC;*.HEIF;*.AVIF";
+static const WCHAR heif_mimetype[] = L"image/heif";
+static const WCHAR heif_format[] = L"HEIF";
+#define HEIF_BRAND(a,b,c,d) 0,0,0,0,'f','t','y','p',a,b,c,d
+#define HEIF_MASK 0,0,0,0,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
+static const BYTE heif_sig_pattern[] = { HEIF_BRAND('h','e','i','c'), HEIF_BRAND('h','e','i','x'),
+    HEIF_BRAND('h','e','v','c'), HEIF_BRAND('h','e','i','m'), HEIF_BRAND('m','i','f','1'), HEIF_BRAND('m','s','f','1'),
+    HEIF_BRAND('a','v','i','f'), HEIF_BRAND('a','v','i','s') };
+static const BYTE heif_sig_mask[] = { HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK };
+
+static const WCHAR webp_codecname[] = L"Built-in WEBP";
+static const WCHAR webp_extension[] = L"*.WEBP";
+static const WCHAR webp_mimetype[] = L"image/webp";
+static const WCHAR webp_format[] = L"WEBP";
+static const BYTE webp_sig_pattern[] = { 'R','I','F','F', 0,0,0,0, 'W','E','B','P' };
+static const BYTE webp_sig_mask[] = { 0xFF,0xFF,0xFF,0xFF, 0,0,0,0, 0xFF,0xFF,0xFF,0xFF };
+#endif
+
 static const struct image_codec codecs[NUM_CODECS] = {
     {
         { /* BMP */
@@ -5226,6 +5511,48 @@ static const struct image_codec codecs[NUM_CODECS] = {
         decode_image_icon,
         select_frame_wic
     },
+#ifdef __REACTOS__
+    {
+        { /* HEIF */
+            /* Clsid */              { 0x557cf408, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x0, 0x0, 0xf8, 0x1e, 0xf3, 0x2e } },
+            /* FormatID */           { 0xb96b3cb6U, 0x0728U, 0x11d3U, {0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e} },
+            /* CodecName */          heif_codecname,
+            /* DllName */            NULL,
+            /* FormatDescription */  heif_format,
+            /* FilenameExtension */  heif_extension,
+            /* MimeType */           heif_mimetype,
+            /* Flags */              ImageCodecFlagsDecoder | ImageCodecFlagsSupportBitmap | ImageCodecFlagsBuiltin,
+            /* Version */            1,
+            /* SigCount */           sizeof(heif_sig_pattern) / 12,
+            /* SigSize */            12,
+            /* SigPattern */         heif_sig_pattern,
+            /* SigMask */            heif_sig_mask,
+        },
+        NULL,
+        decode_image_heif,
+        select_frame_timed
+    },
+    {
+        { /* WEBP */
+            /* Clsid */              { 0x557cf409, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x0, 0x0, 0xf8, 0x1e, 0xf3, 0x2e } },
+            /* FormatID */           { 0xb96b3cb7U, 0x0728U, 0x11d3U, {0x9d, 0x7b, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e} },
+            /* CodecName */          webp_codecname,
+            /* DllName */            NULL,
+            /* FormatDescription */  webp_format,
+            /* FilenameExtension */  webp_extension,
+            /* MimeType */           webp_mimetype,
+            /* Flags */              ImageCodecFlagsDecoder | ImageCodecFlagsSupportBitmap | ImageCodecFlagsBuiltin,
+            /* Version */            1,
+            /* SigCount */           1,
+            /* SigSize */            12,
+            /* SigPattern */         webp_sig_pattern,
+            /* SigMask */            webp_sig_mask,
+        },
+        NULL,
+        decode_image_webp,
+        select_frame_timed
+    },
+#endif
 };
 
 /*****************************************************************************

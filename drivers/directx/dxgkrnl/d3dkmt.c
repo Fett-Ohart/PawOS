@@ -22,6 +22,7 @@
  */
 
 #include "dxgkrnl_private.h"
+#include "sched.h"
 #include "vidmm.h"
 #include "d3dkmt.h"
 #include "vidpn.h"
@@ -46,6 +47,14 @@
  */
 #define IOCTL_DXGKRNL_GET_INIT_ENTRY \
     CTL_CODE(0x23, 0x10, METHOD_NEITHER, FILE_ANY_ACCESS)
+
+/*
+ * What a full WDDM miniport sends to \\Device\\DxgKrnl for the same purpose
+ * (seen from NVIDIA's 621.47 driver, which then calls what it got with the
+ * three arguments of the documented DxgkInitialize).
+ */
+#define IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY \
+    CTL_CODE(0x23, 0x11, METHOD_NEITHER, FILE_ANY_ACCESS)
 
 /* Forward declaration from adapter.c */
 NTSTATUS APIENTRY
@@ -1303,8 +1312,8 @@ DxgkQueryAdapterInfo(
         case 15: /* KMTQAITYPE_ADAPTERTYPE (Win8+, not in Vista-level enum) */
         {
             /*
-             * Return adapter type flags.  We report RenderSupported and
-             * DisplaySupported since this is a WDDM display adapter.
+             * Return adapter type flags. gdi32 goes by RenderSupported when
+             * it decides whether programs get to talk to the real adapter.
              */
             UINT *pAdapterTypeValue;
 
@@ -1322,7 +1331,8 @@ DxgkQueryAdapterInfo(
              */
             _SEH2_TRY
             {
-                *pAdapterTypeValue = 0x3; /* RenderSupported | DisplaySupported */
+                /* DisplaySupported, and RenderSupported if it takes jobs. */
+                *pAdapterTypeValue = 0x2 | (Adapter->Sched != NULL ? 0x1 : 0);
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1580,10 +1590,7 @@ DxgkpOpenRenderAllocation(
     OpenArgs.NumAllocations = 1;
     OpenArgs.pOpenAllocation = &OpenInfo;
     OpenArgs.pPrivateDriverData = NULL;
-    OpenArgs.PrivateDriverDataSize = 0;
-    OpenArgs.hResource = (Allocation->Resource != NULL) ?
-                         Allocation->Resource->MiniportHandle : NULL;
-    OpenArgs.ReadOnly = FALSE;
+    OpenArgs.PrivateDriverSize = 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiOpenAllocation)(
                  Device->hMiniportDevice,
@@ -1714,28 +1721,32 @@ DxgkpSubmitVirtGpuCommandEscape(
     if (DmaBytesUsed == 0)
         DmaBytesUsed = CommandBytes;
 
+    /* Fences reach the miniport in the order they were given out. */
+    if (Adapter->Sched != NULL)
+        DxgkSchedLockSubmission(Adapter);
+
     SubmissionFenceId = DxgkAllocateSubmissionFenceId(Adapter);
     if (SubmissionFenceId == 0)
         SubmissionFenceId = 1;
 
     RtlZeroMemory(&SubmitArgs, sizeof(SubmitArgs));
-    SubmitArgs.pDmaBuffer = DmaBuffer;
+    SubmitArgs.DmaBufferPhysicalAddress = MmGetPhysicalAddress(DmaBuffer);
     SubmitArgs.DmaBufferSize = CommandBytes;
     SubmitArgs.pDmaBufferPrivateData = &DmaBufferPrivateData;
     SubmitArgs.DmaBufferPrivateDataSize = sizeof(DmaBufferPrivateData);
     SubmitArgs.DmaBufferSubmissionStartOffset = 0;
     SubmitArgs.DmaBufferSubmissionEndOffset = DmaBytesUsed;
-    SubmitArgs.pAllocationList = NULL;
-    SubmitArgs.AllocationListSize = 0;
     SubmitArgs.SubmissionFenceId = SubmissionFenceId;
     SubmitArgs.VidPnSourceId = 0;
     SubmitArgs.NodeOrdinal = 0;
     SubmitArgs.EngineOrdinal = 0;
     SubmitArgs.hContext = Device->hMiniportDevice;
-    SubmitArgs.Flags = 0;
+    SubmitArgs.Flags.Value = 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(Adapter->MiniportDeviceContext,
                                                          &SubmitArgs);
+    if (Adapter->Sched != NULL)
+        DxgkSchedUnlockSubmission(Adapter);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
 
@@ -1794,11 +1805,26 @@ Cleanup:
  * REACTOS_WIN32K_DXGKRNL_INTERFACE exchange (without IRP context).
  * ====================================================================== */
 
+/* Before the CPU touches an allocation, the GPU's jobs with it are over. */
+static NTSTATUS
+DxgkpWaitForLock(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ CONST D3DKMT_LOCK *Lock)
+{
+    if (Allocation->Adapter->Sched == NULL || Lock->Flags.IgnoreSync)
+        return STATUS_SUCCESS;
+    if (Lock->Flags.DonotWait)
+        return Allocation->Jobs != 0 ? STATUS_GRAPHICS_ALLOCATION_BUSY : STATUS_SUCCESS;
+
+    DxgkSchedWaitAllocation(Allocation);
+    return STATUS_SUCCESS;
+}
+
 /*
  * DxgkLock -- D3DKMTLock handler.
  *
- * When called through the interface (no IRP), we assume kernel caller
- * and always use the kernel (system VA) mapping path.
+ * win32k hands the calls of programs on to this one as well: they get an
+ * address of their own, kernel callers (cdd) the kernel's.
  */
 NTSTATUS
 NTAPI
@@ -1829,8 +1855,14 @@ DxgkLock(
         return STATUS_INVALID_HANDLE;
     }
 
-    /* Interface callers are always kernel -- use system VA mapping */
-    Status = DxgkVidMmMapAllocationCpu(LockAlloc, &LockVa);
+    Status = DxgkpWaitForLock(LockAlloc, pLock);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (ExGetPreviousMode() == UserMode)
+        Status = DxgkVidMmMapAllocationUser(LockAlloc, &LockVa);
+    else
+        Status = DxgkVidMmMapAllocationCpu(LockAlloc, &LockVa);
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_WARN("DxgkLock: MapCpu failed 0x%08lX\n", Status);
@@ -1894,12 +1926,9 @@ DxgkUnlock(
     return Status;
 }
 
-/*
- * DxgkEscape -- D3DKMTEscape handler.
- */
-NTSTATUS
-NTAPI
-DxgkEscape(
+/* With the program's data copied in, so that it can't change under us. */
+static NTSTATUS
+DxgkpEscapeCaptured(
     _In_ CONST D3DKMT_ESCAPE *pEscape)
 {
     PDXGKRNL_ADAPTER Adapter;
@@ -1985,6 +2014,69 @@ DxgkEscape(
     }
     _SEH2_END;
 
+    return Status;
+}
+
+/*
+ * DxgkEscape -- D3DKMTEscape handler.
+ */
+NTSTATUS
+NTAPI
+DxgkEscape(
+    _In_ CONST D3DKMT_ESCAPE *pEscape)
+{
+    D3DKMT_ESCAPE Escape;
+    PVOID Theirs, Data;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (pEscape == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Escape = *pEscape;
+    Theirs = Escape.pPrivateDriverData;
+    if (Theirs == NULL || Escape.PrivateDriverDataSize == 0)
+        return DxgkpEscapeCaptured(&Escape);
+    if (Escape.PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DATA)
+        return STATUS_INVALID_PARAMETER;
+
+    Data = ExAllocatePoolWithTag(NonPagedPool, Escape.PrivateDriverDataSize, TAG_DXGK_ADAPTER);
+    if (Data == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(Data, Theirs, Escape.PrivateDriverDataSize);
+        Status = STATUS_SUCCESS;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+    {
+        Escape.pPrivateDriverData = Data;
+        Status = DxgkpEscapeCaptured(&Escape);
+
+        /* The miniport answers in the same place. */
+        if (NT_SUCCESS(Status))
+        {
+            _SEH2_TRY
+            {
+                RtlCopyMemory(Theirs, Data, Escape.PrivateDriverDataSize);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+        }
+    }
+
+    ExFreePoolWithTag(Data, TAG_DXGK_ADAPTER);
     return Status;
 }
 
@@ -2406,12 +2498,17 @@ NTAPI
 DxgkWaitForIdle(
     _In_ CONST D3DKMT_WAITFORIDLE *pData)
 {
+    PDXGKRNL_DEVICE Device;
+
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    return DxgkLookupDeviceByHandle(pData->hDevice, NULL) != NULL
-               ? STATUS_SUCCESS
-               : STATUS_INVALID_HANDLE;
+    Device = DxgkLookupDeviceByHandle(pData->hDevice, NULL);
+    if (Device == NULL)
+        return STATUS_INVALID_HANDLE;
+
+    DxgkSchedWaitDevice(Device);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS
@@ -2992,8 +3089,8 @@ DxgkWaitForSynchronizationObjectFromCpu(
  *
  * Returns the NTSTATUS that should be placed in IoStatus.
  * ====================================================================== */
-NTSTATUS
-DxgkpDispatchBufferedIoctl(
+static NTSTATUS
+DxgkpDispatchBufferedIoctlWorker(
     _In_ PIRP              Irp,
     _In_ PIO_STACK_LOCATION Stack)
 {
@@ -3189,15 +3286,7 @@ DxgkpDispatchBufferedIoctl(
             if (Adapter == NULL)
                 return STATUS_INVALID_HANDLE;
 
-            /*
-             * METHOD_BUFFERED returns the whole CREATEDEVICE structure to the
-             * caller.  Marshal through a local copy so the kernel-private
-             * pAdapter pointer never overwrites the input hAdapter field in
-             * the caller's buffer.
-             */
             CreateDeviceCopy = *pData;
-            CreateDeviceCopy.pAdapter = Adapter;
-
             Status = DxgkCreateDevice(&CreateDeviceCopy);
             if (NT_SUCCESS(Status))
             {
@@ -3283,6 +3372,10 @@ DxgkpDispatchBufferedIoctl(
              * The bridge and direct user callers need a user VA. CDD runs in
              * kernel and needs a system VA for the shadow surface.
              */
+            Status = DxgkpWaitForLock(LockAlloc, pLock);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
             UserMappingCaller =
                 (Stack->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) ||
                 (Irp->RequestorMode == UserMode);
@@ -4133,7 +4226,8 @@ DxgkpDispatchBufferedIoctl(
             D3DKMT_OFFERALLOCATIONS *pOffer;
             PDXGKRNL_ADAPTER Adapter;
 
-            if (InputLength < sizeof(D3DKMT_OFFERALLOCATIONS) || SystemBuffer == NULL)
+            /* win32k speaks the Windows 8 version, without the flags at the end. */
+            if (InputLength < FIELD_OFFSET(D3DKMT_OFFERALLOCATIONS, Flags) || SystemBuffer == NULL)
                 return STATUS_BUFFER_TOO_SMALL;
 
             pOffer = (D3DKMT_OFFERALLOCATIONS *)SystemBuffer;
@@ -4440,6 +4534,45 @@ DxgkpDispatchBufferedIoctl(
     }
 }
 
+/*
+ * The way in to DxgkpDispatchBufferedIoctlWorker. Only the kernel (win32k, the
+ * display driver) may come this way: the structures hold pointers that win32k
+ * has copied for the program, and some answers are kernel functions. Programs
+ * ask through win32k.
+ */
+NTSTATUS
+DxgkpDispatchBufferedIoctl(
+    _In_ PIRP              Irp,
+    _In_ PIO_STACK_LOCATION Stack)
+{
+    NTSTATUS Status;
+
+    if (Irp->RequestorMode != KernelMode)
+    {
+        Irp->IoStatus.Information = 0;
+        return STATUS_ACCESS_DENIED;
+    }
+
+    /* Lists the structures point at are the program's own memory, which can be
+     * gone at any moment. The handlers touch it without holding a lock. */
+    _SEH2_TRY
+    {
+        Status = DxgkpDispatchBufferedIoctlWorker(Irp, Stack);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        Irp->IoStatus.Information = 0;
+    }
+    _SEH2_END;
+
+    /* A caller built for an older version of a structure has a smaller buffer,
+     * and the I/O manager copies as much as we say. */
+    if (Irp->IoStatus.Information > Stack->Parameters.DeviceIoControl.OutputBufferLength)
+        Irp->IoStatus.Information = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+    return Status;
+}
+
 /* ========================================================================
  * DxgkDispatchDeviceControl
  *
@@ -4470,6 +4603,7 @@ DxgkDispatchDeviceControl(
     switch (Stack->Parameters.DeviceIoControl.IoControlCode)
     {
         case IOCTL_DXGKRNL_GET_INIT_ENTRY:
+        case IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY:
         {
             /*
              * Windows 10+ miniport thunks send this IOCTL (METHOD_NEITHER,
@@ -4479,18 +4613,24 @@ DxgkDispatchDeviceControl(
             PVOID *OutputPtr = (PVOID *)Irp->UserBuffer;
 
             /*
-             * Return DxgkInitializeDisplayOnlyDriver.  Prebuilt DOD
+             * Display-only miniports get DxgkInitializeDisplayOnlyDriver:
+             * prebuilt DOD
              * miniports (viogpudo) fill KMDDOD_INITIALIZATION_DATA
              * and expect to call DxgkInitializeDisplayOnlyDriver.
              */
-            DXGKRNL_TRACE("IOCTL_DXGKRNL_GET_INIT_ENTRY: returning "
-                          "DxgkInitializeDisplayOnlyDriver=%p\n",
-                          DxgkInitializeDisplayOnlyDriver);
+            PVOID Entry = Stack->Parameters.DeviceIoControl.IoControlCode ==
+                          IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY ?
+                          (PVOID)DxgkInitialize :
+                          (PVOID)DxgkInitializeDisplayOnlyDriver;
 
-            if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PVOID) ||
+            DXGKRNL_TRACE("IOCTL_DXGKRNL_GET_INIT_ENTRY: returning %p\n", Entry);
+
+            if (Irp->RequestorMode != KernelMode ||
+                Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PVOID) ||
                 OutputPtr == NULL)
             {
-                Status = STATUS_BUFFER_TOO_SMALL;
+                Status = Irp->RequestorMode != KernelMode ? STATUS_ACCESS_DENIED
+                                                          : STATUS_BUFFER_TOO_SMALL;
                 Irp->IoStatus.Information = 0;
                 Irp->IoStatus.Status = Status;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -4499,7 +4639,7 @@ DxgkDispatchDeviceControl(
 
             _SEH2_TRY
             {
-                *OutputPtr = (PVOID)DxgkInitializeDisplayOnlyDriver;
+                *OutputPtr = Entry;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -4619,6 +4759,20 @@ DxgkDispatchDeviceControl(
         }
 
         default:
+            /*
+             * A card's own device object: what isn't for us is for the bus
+             * below, such as the miniport's questions to ACPI.
+             */
+            {
+                PDXGKRNL_ADAPTER Adapter = DxgkpHandleToAdapter(DeviceObject->DeviceExtension);
+
+                if (Adapter != NULL && Adapter->LowerDeviceObject != NULL)
+                {
+                    IoSkipCurrentIrpStackLocation(Irp);
+                    return IoCallDriver(Adapter->LowerDeviceObject, Irp);
+                }
+            }
+
             DXGKRNL_WARN("DxgkDispatchDeviceControl: unknown IOCTL 0x%lX\n",
                          Stack->Parameters.DeviceIoControl.IoControlCode);
             Status = STATUS_NOT_IMPLEMENTED;

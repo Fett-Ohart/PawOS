@@ -1,34 +1,71 @@
 /*
- * smb2rdr - SMB2/3 mini-redirector for ReactOS.
- * Pairs with a usermode daemon linked against libsmb2 for the wire-protocol
- * work; the driver just handles RDBSS integration and IRP dispatch.
+ * PROJECT:     PawOS network files driver
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     What the driver and its service (smb2d) say to each other
+ *
+ * The driver knows Windows' side of a file, the service knows the network.
+ * Several threads of the service ask for work, do it and hand in the result.
  */
-
 #ifndef _SMB2RDR_H_
 #define _SMB2RDR_H_
 
 #define SMB2RDR_DEVICE_NAME         L"\\Device\\smb2rdr"
-#define SMB2RDR_SHADOW_DEVICE_NAME  L"\\??\\smb2rdr"
+#define SMB2RDR_LINK_NAME           L"\\??\\smb2rdr"
 #define SMB2RDR_USER_DEVICE_NAME    L"\\\\.\\smb2rdr"
-#define SMB2RDR_USER_DEVICE_NAME_A  "\\\\.\\smb2rdr"
-#define SMB2RDR_PROVIDER_NAME_A     "SMB2 Network"
-#define SMB2RDR_PROVIDER_NAME_U     L"SMB2 Network"
+#define SMB2RDR_PROVIDER_NAME       L"Microsoft Windows Network"
 
-#define _RDR_CTL_CODE(code, method) \
-    CTL_CODE(FILE_DEVICE_NETWORK_REDIRECTOR, 0x800 | (code), method, FILE_ANY_ACCESS)
+#define SMB2RDR_CTL(code, method) \
+    CTL_CODE(FILE_DEVICE_NETWORK_REDIRECTOR, 0x800 | (code), method, \
+             FILE_ANY_ACCESS)
 
-#define IOCTL_SMB2RDR_START     _RDR_CTL_CODE(0, METHOD_BUFFERED)
-#define IOCTL_SMB2RDR_STOP      _RDR_CTL_CODE(1, METHOD_NEITHER)
-#define IOCTL_SMB2RDR_GETSTATE  _RDR_CTL_CODE(3, METHOD_NEITHER)
-#define IOCTL_SMB2RDR_ADDCONN   _RDR_CTL_CODE(4, METHOD_BUFFERED)
-#define IOCTL_SMB2RDR_DELCONN   _RDR_CTL_CODE(5, METHOD_BUFFERED)
-/* Daemon poll: kernel -> usermode (serialized upcall entry). */
-#define IOCTL_SMB2RDR_READ      _RDR_CTL_CODE(6, METHOD_BUFFERED)
-/* Daemon reply: usermode -> kernel (downcall for a pending xid). */
-#define IOCTL_SMB2RDR_WRITE     _RDR_CTL_CODE(7, METHOD_BUFFERED)
+/* Waits for work. Output: RDR_REQUEST, name, data. */
+#define IOCTL_SMB2RDR_GET    SMB2RDR_CTL(0, METHOD_OUT_DIRECT)
+/* Hands in a result. Input: RDR_REPLY. "Output" buffer: the data to read from.
+ * Fails with STATUS_CANCELLED if nobody waits for it any more. */
+#define IOCTL_SMB2RDR_REPLY  SMB2RDR_CTL(1, METHOD_IN_DIRECT)
+/* Wakes all waiting threads, from now on GET fails */
+#define IOCTL_SMB2RDR_STOP   SMB2RDR_CTL(2, METHOD_BUFFERED)
 
-/* Legacy names kept for the early scaffolding; prefer READ/WRITE. */
-#define IOCTL_SMB2RDR_UPCALL    IOCTL_SMB2RDR_READ
-#define IOCTL_SMB2RDR_DOWNCALL  IOCTL_SMB2RDR_WRITE
+#define RDR_MAX_DATA    (256 * 1024)    /* in one request */
+#define RDR_MAX_NAME    0xFFFE          /* bytes */
+#define RDR_BUFFER_SIZE (sizeof(RDR_REQUEST) + 0x10000 + RDR_MAX_DATA)
 
-#endif /* _SMB2RDR_H_ */
+typedef enum _RDR_OP {
+    RdrCheck = 1,       /* name: server\share */
+    RdrOpen,            /* name: server\share\path; Arg: access, attributes,
+                         * sharing, disposition, options */
+    RdrClose,
+    RdrRead,
+    RdrWrite,
+    RdrFlush,
+    RdrList,            /* Arg: class, flags; name: pattern */
+    RdrQuery,           /* Arg: type, class, extra */
+    RdrSet,             /* Arg: type, class, extra */
+    RdrRename,          /* Arg: replace; name: the path below the share */
+    RdrLock             /* Arg: flags, length low, length high */
+} RDR_OP;
+
+typedef struct _RDR_REQUEST {
+    ULONG64 Id;
+    ULONG64 Owner;      /* the logon session it is for */
+    ULONG64 Handle;
+    ULONG64 Offset;
+    ULONG Op;
+    ULONG Length;       /* bytes wanted, or bytes of data that follow */
+    ULONG Arg[6];
+    ULONG NameLength;   /* bytes, right behind this */
+    ULONG DataOffset;   /* from the start of this */
+} RDR_REQUEST, *PRDR_REQUEST;
+
+typedef struct _RDR_REPLY {
+    ULONG64 Id;
+    LONG Status;
+    ULONG Done;         /* bytes read or written */
+    /* RdrOpen: */
+    ULONG64 Handle;
+    ULONG64 Created, Accessed, Written, Changed;
+    ULONG64 Allocation, Size;
+    ULONG Action, Attributes;
+} RDR_REPLY, *PRDR_REPLY;
+
+#endif

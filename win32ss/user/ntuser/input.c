@@ -32,6 +32,7 @@ PATTACHINFO gpai = NULL;
 INT paiCount = 0;
 LONG gKeyboardFlags;
 PKEVENT gKeyboardUpdatesEvent;
+static PKEVENT gMonitorsChangedEvent;
 PINPUT_DEVICE_INFO gpInputDeviceInfo = NULL;
 PERESOURCE gpDeviceInfoListMutex = NULL;
 
@@ -525,6 +526,29 @@ ProcessKeyboardUpdates(
     ReleaseDeviceInfoListMutex();
 }
 
+/* Somebody plugged in a monitor or pulled one out. Called by videoprt, from any thread. */
+VOID
+NTAPI
+UserMonitorsChanged(VOID)
+{
+    PKEVENT Event = gMonitorsChangedEvent;
+
+    if (Event)
+        KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+}
+
+/* Arranging the displays takes the settings of the user, so it is not done here.
+ * Winlogon is there at all times, and it knows who is logged on. */
+static
+VOID
+ProcessMonitorChanges(VOID)
+{
+    UserEnterExclusive();
+    if (hwndSAS)
+        UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_MONITORS_CHANGED, 0);
+    UserLeave();
+}
+
 /*
  * RawInputThreadMain
  *
@@ -536,7 +560,7 @@ RawInputThreadMain(VOID)
     PINPUT_DEVICE_INFO DeviceInfo;
     NTSTATUS Status;
     //LARGE_INTEGER WaitTimeout;
-    PVOID WaitObjects[4], pSignaledObject = NULL;
+    PVOID WaitObjects[5], pSignaledObject = NULL;
     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
     PVOID ShutdownEvent;
     HWINSTA hWinSta;
@@ -552,6 +576,11 @@ RawInputThreadMain(VOID)
     gKeyboardUpdatesEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gKeyboardUpdatesEvent), USERTAG_PNP);
     ASSERT(gKeyboardUpdatesEvent);
     KeInitializeEvent(gKeyboardUpdatesEvent, SynchronizationEvent, FALSE);
+
+    /* This one stays for ever, videoprt may call at any time */
+    gMonitorsChangedEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gMonitorsChangedEvent), USERTAG_PNP);
+    ASSERT(gMonitorsChangedEvent);
+    KeInitializeEvent(gMonitorsChangedEvent, SynchronizationEvent, FALSE);
 
     //WaitTimeout.QuadPart = (LONGLONG)(-10000000);
 
@@ -600,6 +629,7 @@ RawInputThreadMain(VOID)
         WaitObjects[1] = MasterTimer;
         WaitObjects[2] = gDeviceListChangedEvent;
         WaitObjects[3] = gKeyboardUpdatesEvent;
+        WaitObjects[4] = gMonitorsChangedEvent;
 
         Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(WaitObjects),
                                           WaitObjects,
@@ -624,9 +654,14 @@ RawInputThreadMain(VOID)
             {
                 ProcessKeyboardUpdates();
             }
+            else if (pSignaledObject == gMonitorsChangedEvent)
+            {
+                ProcessMonitorChanges();
+            }
             else if (pSignaledObject == MasterTimer)
             {
                 ProcessTimers();
+                AccessProcessTimers();
             }
             else if (pSignaledObject == ShutdownEvent)
             {

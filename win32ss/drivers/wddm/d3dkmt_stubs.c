@@ -120,6 +120,21 @@ WddmBridgeSafeCopyFrom(
     return Status;
 }
 
+/* What a structure of the program's points at has to be the program's too. */
+static NTSTATUS
+WddmBridgeCopyFromProgram(
+    _Out_writes_bytes_(Size) PVOID Destination,
+    _In_reads_bytes_(Size) CONST VOID *Source,
+    _In_ SIZE_T Size)
+{
+    if ((ULONG_PTR)Source >= (ULONG_PTR)MmUserProbeAddress ||
+        Size > (ULONG_PTR)MmUserProbeAddress - (ULONG_PTR)Source)
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    return WddmBridgeSafeCopyFrom(Destination, Source, Size);
+}
+
 static NTSTATUS
 WddmBridgeSizeForCount(
     _In_ UINT Count,
@@ -292,7 +307,7 @@ D3DKMTCreateAllocation(
 
     RtlZeroMemory(AllocationPrivateBuffers, PointerArraySize);
 
-    Status = WddmBridgeSafeCopyFrom(AllocationInfo,
+    Status = WddmBridgeCopyFromProgram(AllocationInfo,
                                     Captured.pAllocationInfo,
                                     AllocationInfoSize);
     if (!NT_SUCCESS(Status))
@@ -316,7 +331,7 @@ D3DKMTCreateAllocation(
             goto Cleanup;
         }
 
-        Status = WddmBridgeSafeCopyFrom(PrivateDriverData,
+        Status = WddmBridgeCopyFromProgram(PrivateDriverData,
                                         Captured.pPrivateDriverData,
                                         Captured.PrivateDriverDataSize);
         if (!NT_SUCCESS(Status))
@@ -345,7 +360,7 @@ D3DKMTCreateAllocation(
             goto Cleanup;
         }
 
-        Status = WddmBridgeSafeCopyFrom(PrivateRuntimeData,
+        Status = WddmBridgeCopyFromProgram(PrivateRuntimeData,
                                         Captured.pPrivateRuntimeData,
                                         Captured.PrivateRuntimeDataSize);
         if (!NT_SUCCESS(Status))
@@ -378,7 +393,7 @@ D3DKMTCreateAllocation(
             goto Cleanup;
         }
 
-        Status = WddmBridgeSafeCopyFrom(AllocationPrivateBuffers[i],
+        Status = WddmBridgeCopyFromProgram(AllocationPrivateBuffers[i],
                                         AllocationInfo[i].pPrivateDriverData,
                                         AllocationInfo[i].PrivateDriverDataSize);
         if (!NT_SUCCESS(Status))

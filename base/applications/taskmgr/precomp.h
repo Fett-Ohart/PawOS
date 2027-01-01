@@ -30,6 +30,8 @@
 
 #include <strsafe.h>
 
+#include <reactos/pawui.h>
+
 #include "column.h"
 #include "taskmgr.h"
 #include "perfdata.h"
@@ -38,6 +40,7 @@
 #include "endproc.h"
 #include "graph.h"
 #include "graphctl.h"
+#include "pawgraph.h"
 #include "optnmenu.h"
 #include "run.h"
 #include "trayicon.h"

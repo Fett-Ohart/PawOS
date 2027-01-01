@@ -133,10 +133,10 @@ typedef struct
 #define DISPLAY_AREA_PADDINGY   2
 #define CONTROL_BORDER_SIZEX    2
 #define CONTROL_BORDER_SIZEY    2
-#define BUTTON_SPACINGX         3
-#define BUTTON_SPACINGY         3
-#define FLAT_BTN_SPACINGX       8
-#define DEFAULT_PADDING_X       6
+#define BUTTON_SPACINGX         SCALED(3)
+#define BUTTON_SPACINGY         SCALED(3)
+#define FLAT_BTN_SPACINGX       SCALED(8)
+#define DEFAULT_PADDING_X       SCALED(6)
 #define EXTRA_ICON_PADDING      3
 #define MIN_CHAR_LENGTH         6
 
@@ -1113,6 +1113,7 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
   UINT        curItem;
   INT         curItemLeftPos;
   INT         curItemRowCount;
+  HFONT hThemeFont = NULL;
   HFONT       hFont, hOldFont;
   HDC         hdc;
   RECT        clientRect;
@@ -1131,6 +1132,20 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
 
   hFont = infoPtr->hFont ? infoPtr->hFont : GetStockObject (SYSTEM_FONT);
   hOldFont = SelectObject (hdc, hFont);
+#if __WINE_COMCTL32_VERSION == 6
+  {
+    /* PawOS: measure with the letters that TAB_DrawItemInterior really draws */
+    HTHEME theme = GetWindowTheme (infoPtr->hwnd);
+    LOGFONTW lf;
+
+    if (theme && !(infoPtr->dwStyle & TCS_VERTICAL) &&
+        SUCCEEDED(GetThemeFont (theme, hdc, TABP_TOPTABITEM, TIS_NORMAL, TMT_FONT, &lf)))
+    {
+      hThemeFont = CreateFontIndirectW (&lf);
+      if (hThemeFont) SelectObject (hdc, hThemeFont);
+    }
+  }
+#endif
 
   /*
    * We will base the rectangle calculations on the client rectangle
@@ -1238,6 +1253,16 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
       /* Calculate how wide the tab is depending on the text it contains */
       GetTextExtentPoint32W(hdc, curr->pszText,
                             lstrlenW(curr->pszText), &size);
+#if __WINE_COMCTL32_VERSION == 6
+      /* A look can bring its own letters for tabs, and they are drawn with those */
+      {
+        HTHEME theme = GetWindowTheme(infoPtr->hwnd);
+        RECT rcText;
+        if (theme && SUCCEEDED(GetThemeTextExtent(theme, hdc, TABP_TABITEM, TIS_SELECTED, curr->pszText,
+                                                  lstrlenW(curr->pszText), DT_LEFT | DT_SINGLELINE, NULL, &rcText)))
+          size.cx = max(size.cx, rcText.right - rcText.left);
+      }
+#endif
 
       tabwidth = size.cx + icon_width + 2 * infoPtr->uHItemPadding;
 
@@ -1470,6 +1495,7 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
 
   /* Cleanup */
   SelectObject (hdc, hOldFont);
+  if (hThemeFont) DeleteObject (hThemeFont);
   ReleaseDC (infoPtr->hwnd, hdc);
 
   return default_min_tab_width;
@@ -1559,6 +1585,7 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
   HPEN   htextPen;
   HPEN   holdPen;
   INT    oldBkMode;
+  HFONT  hThemeFont = NULL;
   HFONT  hOldFont;
   
 /*  if (drawRect == NULL) */
@@ -1765,6 +1792,18 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
 
     /* used to center the icon and text in the tab */
     RECT rcText;
+#if __WINE_COMCTL32_VERSION == 6
+    HTHEME fontTheme = GetWindowTheme (infoPtr->hwnd);
+    LOGFONTW lf;
+
+    /* PawOS: the theme brings its own letters, so the text gets its place by their size */
+    if (fontTheme && !(infoPtr->dwStyle & TCS_VERTICAL) &&
+        SUCCEEDED(GetThemeFont (fontTheme, hdc, TABP_TOPTABITEM, TIS_NORMAL, TMT_FONT, &lf)))
+    {
+      hThemeFont = CreateFontIndirectW (&lf);
+      if (hThemeFont) SelectObject (hdc, hThemeFont);
+    }
+#endif
     INT center_offset_h, center_offset_v;
 
     /* set rcImage to drawRect, we will use top & left in our ImageList_Draw call */
@@ -1979,6 +2018,7 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
   * Cleanup
   */
   SelectObject(hdc, hOldFont);
+  if (hThemeFont) DeleteObject(hThemeFont);
   SetBkMode(hdc, oldBkMode);
   SelectObject(hdc, holdPen);
   DeleteObject( htextPen );
@@ -3047,10 +3087,10 @@ static LRESULT TAB_Create (HWND hwnd, LPARAM lParam)
   infoPtr->hwndNotify      = ((LPCREATESTRUCTW)lParam)->hwndParent;
   infoPtr->uNumItem        = 0;
   infoPtr->uNumRows        = 0;
-  infoPtr->uHItemPadding   = 6;
-  infoPtr->uVItemPadding   = 3;
-  infoPtr->uHItemPadding_s = 6;
-  infoPtr->uVItemPadding_s = 3;
+  infoPtr->uHItemPadding   = SCALED(6);
+  infoPtr->uVItemPadding   = SCALED(3);
+  infoPtr->uHItemPadding_s = SCALED(6);
+  infoPtr->uVItemPadding_s = SCALED(3);
   infoPtr->hFont           = 0;
   infoPtr->items           = DPA_Create(8);
   infoPtr->hcurArrow       = LoadCursorW (0, (LPWSTR)IDC_ARROW);

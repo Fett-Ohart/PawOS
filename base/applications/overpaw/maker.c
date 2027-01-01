@@ -8,7 +8,7 @@
  * that driver runs a card. The few declarations below are written from the makers' public descriptions:
  *   NVIDIA  NVML (docs.nvidia.com/deploy/nvml-api) and NVAPI (github.com/NVIDIA/nvapi, MIT)
  *   AMD     ADL (github.com/GPUOpen-LibrariesAndSDKs/display-library, MIT)
- * Only asking, never changing. Each maker gets a thread of its own, so a driver that hangs doesn't take the window along.
+ * Only asking; the one thing it changes are NVIDIA's 3D settings (rules.c), when the person does. Each maker gets a thread of its own, so a driver that hangs doesn't take the window along.
  */
 #include "overpaw.h"
 #include "maker.h"
@@ -62,49 +62,6 @@ static void state(WORKER *w, const char *text)
     LeaveCriticalSection(&Lock);
 }
 
-/* System32 first; some drivers keep the file only in their own folder, beside the driver. Nowhere else. */
-static HMODULE library(const WCHAR *name, int vendor)
-{
-    WCHAR path[MAX_PATH], image[MAX_PATH], key[160], *p;
-    HMODULE dll;
-    HKEY k;
-    int i;
-    UINT n = GetSystemDirectoryW(path, MAX_PATH - 40);
-
-    wsprintfW(path + n, L"\\%s", name);
-    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    for (i = 0; i < FoundCount && !dll; i++)
-    {
-        DWORD size = sizeof(image) - sizeof(WCHAR), type;
-        if (Found[i].vendor != vendor || Found[i].driver != DRIVER_MAKER)
-            continue;
-        wsprintfW(key, L"SYSTEM\\CurrentControlSet\\Services\\%s", Found[i].service);
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k) != ERROR_SUCCESS)
-            continue;
-        ZeroMemory(image, sizeof(image));
-        if (RegQueryValueExW(k, L"ImagePath", NULL, &type, (BYTE *)image, &size) == ERROR_SUCCESS)
-        {
-            /* \SystemRoot\System32\DriverStore\FileRepository\...\nvlddmkm.sys, or System32\... */
-            const WCHAR *from = image;
-            if (!_wcsnicmp(from, L"\\SystemRoot\\", 12))
-                from += 12;
-            p = wcsrchr(image, '\\');
-            if (p && !_wcsnicmp(from, L"System32\\", 9) && !wcsstr(from, L".."))
-            {
-                p[0] = 0;
-                n = GetWindowsDirectoryW(path, MAX_PATH - 1);
-                if (n + lstrlenW(from) + lstrlenW(name) + 3 < MAX_PATH)
-                {
-                    wsprintfW(path + n, L"\\%s\\%s", from, name);
-                    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-                }
-            }
-        }
-        RegCloseKey(k);
-    }
-    return dll;
-}
-
 /* ---- NVIDIA ---- */
 
 typedef void *NVDEV;
@@ -155,7 +112,7 @@ static const char *nv_open(NVIDIA *n)
     int (*start)(void), (*all)(void **, int *);
     int got;
 
-    n->dll = library(L"nvml.dll", VENDOR_NVIDIA);
+    n->dll = maker_library(L"nvml.dll", VENDOR_NVIDIA);
     if (!n->dll)
         return "NVIDIA's driver runs, but it didn't bring the part that answers questions (nvml.dll).";
     init = (void *)nv(n, "nvmlInit_v2");
@@ -171,14 +128,16 @@ static const char *nv_open(NVIDIA *n)
     if (version && version(n->driver, sizeof(n->driver)))
         n->driver[0] = 0;
 
-    /* NVAPI is only asked for the fan's revolutions, which NVML knows on newer cards alone. */
-    n->api = library(L"nvapi64.dll", VENDOR_NVIDIA);
+    /* NVAPI: the 3D settings, and the fan's revolutions, which NVML knows on newer cards alone. */
+    n->api = maker_library(L"nvapi64.dll", VENDOR_NVIDIA);
     n->query = n->api ? (void *)GetProcAddress(n->api, "nvapi_QueryInterface") : NULL;
     if (n->query)
     {
         start = n->query(0x0150e828);
         all = n->query(0xe5ac921f);
-        if (!start || !all || start() || all(n->handles, &n->nhandles))
+        if (!start || start())
+            n->query = NULL;
+        else if (!all || all(n->handles, &n->nhandles))
             n->nhandles = 0;
     }
     return NULL;
@@ -187,6 +146,7 @@ static const char *nv_open(NVIDIA *n)
 static void nv_close(NVIDIA *n)
 {
     int (*end)(void);
+    rules_gone();
     end = n->query ? n->query(0xd22bdd7e) : NULL;
     if (end)
         end();
@@ -376,6 +336,8 @@ static int nv_read(NVIDIA *n, TOLD *out)
     for (i = 0; i < all && got < MAX_TOLD; i++)
         if (!at(i, &d))
             nv_card(n, d, &out[got++]);
+    if (n->query)
+        rules_work(n->query);
     return got;
 }
 
@@ -429,7 +391,7 @@ static const char *amd_open(AMD *a)
     int (*create)(void *, int, void **), (*count)(void *, int *), (*list)(void *, ADLCARD *, int);
     int n = 0;
 
-    a->dll = library(L"atiadlxx.dll", VENDOR_AMD);
+    a->dll = maker_library(L"atiadlxx.dll", VENDOR_AMD);
     if (!a->dll)
         return "AMD's driver runs, but it didn't bring the part that answers questions (atiadlxx.dll).";
     create = (void *)GetProcAddress(a->dll, "ADL2_Main_Control_Create");
@@ -449,12 +411,14 @@ static const char *amd_open(AMD *a)
     if (list(a->ctx, a->cards, n * sizeof(ADLCARD)) < 0)
         return "AMD's own part doesn't list its cards.";
     a->ncards = n;
+    tweaks_open();
     return NULL;
 }
 
 static void amd_close(AMD *a)
 {
     int (*end)(void *) = a->dll ? (void *)GetProcAddress(a->dll, "ADL2_Main_Control_Destroy") : NULL;
+    tweaks_close();
     if (end && a->ctx)
         end(a->ctx);
     free(a->cards);
@@ -520,6 +484,7 @@ static int amd_read(AMD *a, TOLD *out)
         if (k == got)
             amd_card(a, &a->cards[i], &out[got++]);
     }
+    tweaks_work();
     return got;
 }
 
@@ -561,6 +526,10 @@ static DWORD WINAPI work(void *arg)
             why = "The maker's own part crashed, so Overpaw stopped asking it. The card itself goes on as before.";
             dead = TRUE;
             n = 0;
+            if (w->vendor == VENDOR_NVIDIA)
+                rules_gone();
+            else
+                tweaks_gone();
         }
         _SEH2_END;
         EnterCriticalSection(&Lock);

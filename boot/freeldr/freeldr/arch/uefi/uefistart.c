@@ -604,6 +604,19 @@ IsFixedPartition(
            !BlockIo->Media->RemovableMedia;
 }
 
+/* A stick or another drive on USB. It belongs to no PC, so it leaves no notes in the firmware. */
+static
+BOOLEAN
+IsUsbPartition(
+    _In_ EFI_HANDLE Device)
+{
+    EFI_DEVICE_PATH_PROTOCOL* Path = GetPath(Device);
+
+    return Path && FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL) &&
+           (FindNode(Path, MESSAGING_DEVICE_PATH, MSG_USB_DP, NULL) ||
+            FindNode(Path, MESSAGING_DEVICE_PATH, MSG_USB_WWID_DP, NULL));
+}
+
 static
 VOID
 DrawMenu(
@@ -614,7 +627,7 @@ DrawMenu(
     ULONG i;
 
     GlobalSystemTable->ConOut->SetCursorPosition(GlobalSystemTable->ConOut, 0, 0);
-    PrintColored(EFI_LIGHTCYAN, FromMedium ? L"\r\n   PawOS is on this PC already\r\n\r\n"
+    PrintColored(EFI_LIGHTCYAN, FromMedium ? L"\r\n   PawOS is installed already\r\n\r\n"
                                            : L"\r\n   What should this PC start?\r\n\r\n");
     for (i = 0; i < SystemCount; ++i)
     {
@@ -717,6 +730,11 @@ UefiChooseSystem(VOID)
         return;
     }
 
+    /* PawOS on a stick is a guest on this PC. Somebody has just picked the stick,
+     * so there is nothing to ask, and the PC's own systems are none of its business. */
+    if (Installed && IsUsbPartition(OurImage->DeviceHandle))
+        return;
+
     ConnectDrives();
     if (EFI_ERROR(Boot->LocateHandleBuffer(ByProtocol, &FileSystemGuid, NULL, &HandleCount, &Handles)))
         return;
@@ -727,7 +745,16 @@ UefiChooseSystem(VOID)
         AddSystem(OurImage->DeviceHandle, L"PawOS", NULL, LOADER_PATH);
     for (i = 0; i < HandleCount; ++i)
     {
-        if (Handles[i] == OurImage->DeviceHandle || !IsFixedPartition(Handles[i]))
+        if (Handles[i] == OurImage->DeviceHandle)
+            continue;
+        if (IsUsbPartition(Handles[i]) && HasFile(Handles[i], NOTE_PATH))
+        {
+            /* Setup has just put PawOS on it, or it is plugged in together with the install stick */
+            if (!Installed && HasFile(Handles[i], LOADER_PATH))
+                AddSystem(Handles[i], L"Start PawOS from the other USB stick", NULL, LOADER_PATH);
+            continue;
+        }
+        if (!IsFixedPartition(Handles[i]))
             continue;
         if (!HasFile(Handles[i], NOTE_PATH))
         {
@@ -782,9 +809,12 @@ UefiChooseSystem(VOID)
         }
         else
         {
-            PutFirstInBootOrder(FindNode(GetPath(Systems[Selected].Device), MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL));
-            /* It has just been asked for, or Setup isn't finished yet */
-            RememberStart(L"PawOS");
+            if (!IsUsbPartition(Systems[Selected].Device))
+            {
+                PutFirstInBootOrder(FindNode(GetPath(Systems[Selected].Device), MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL));
+                /* It has just been asked for, or Setup isn't finished yet */
+                RememberStart(L"PawOS");
+            }
             Asked = 1;
             GlobalSystemTable->RuntimeServices->SetVariable(ASKED_VARIABLE, &PawGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS,
                                                             sizeof(Asked), &Asked);

@@ -74,7 +74,6 @@ typedef struct _FIND_FILE_DATA
 {
     HANDLE Handle;
     FINDEX_INFO_LEVELS InfoLevel;
-    FINDEX_SEARCH_OPS SearchOp;
 
     /*
      * For handling STATUS_BUFFER_OVERFLOW errors emitted by
@@ -483,11 +482,12 @@ FindNextFileW(IN HANDLE hFindFile,
                 FindFileData->NextDirInfo.DirInfo = NULL;
             }
 
-            if ((FindFileData->SearchOp != FindExSearchLimitToDirectories) ||
-                (DirInfo.FullDirInfo->FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            {
-                FoundFile = DirInfo;
-            }
+            /*
+             * FindExSearchLimitToDirectories is only advice, and Windows gives
+             * the files too. Qt 6.8 asks that way for files and doesn't find
+             * its plugins without them.
+             */
+            FoundFile = DirInfo;
         } while ( FoundFile.DirInfo == NULL && (FindFileData->NextDirInfo.DirInfo || FindFileData->HasMoreData) );
 
         if (FoundFile.DirInfo != NULL)
@@ -1029,7 +1029,6 @@ FindFirstFileInternal(IN LPCWSTR lpFileName,
 
         FindFileData->Handle = hDirectory;
         FindFileData->InfoLevel = fInfoLevelId;
-        FindFileData->SearchOp = fSearchOp;
         FindFileData->HasMoreData = FALSE;
         FindFileData->NextDirInfo.DirInfo = NULL;
 

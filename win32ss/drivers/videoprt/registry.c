@@ -730,3 +730,88 @@ IntCreateRegistryPath(
 
     return STATUS_SUCCESS;
 }
+
+/*
+ * A display that shares its adapter with others needs settings of its own:
+ * ...\Services\<Driver>\Device0_1 beside Device0. It starts as a copy, without
+ * the first display's place on the desktop.
+ */
+NTSTATUS
+NTAPI
+IntCreateSecondaryRegistryPath(
+    _In_ ULONG DisplayNumber,
+    _Inout_ PUNICODE_STRING DeviceRegistryPath)
+{
+    static const PCWSTR Places[] = { L"Attach.ToDesktop", L"Attach.RelativeX", L"Attach.RelativeY" };
+    UNICODE_STRING FirstPath = *DeviceRegistryPath;
+    UNICODE_STRING Path, ValueName;
+    WCHAR Suffix[12];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE SourceKey, DestKey;
+    ULONG Disposition, i;
+    NTSTATUS Status;
+
+    _swprintf(Suffix, L"_%lu", DisplayNumber);
+    Path.Length = 0;
+    Path.MaximumLength = FirstPath.Length + sizeof(Suffix);
+    Path.Buffer = ExAllocatePoolWithTag(PagedPool, Path.MaximumLength, TAG_VIDEO_PORT);
+    if (!Path.Buffer)
+        return STATUS_NO_MEMORY;
+    RtlCopyUnicodeString(&Path, &FirstPath);
+    RtlAppendUnicodeToString(&Path, Suffix);
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &FirstPath,
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&SourceKey, KEY_READ, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR_(VIDEOPRT, "Failed to open '%wZ', status 0x%lx\n", &FirstPath, Status);
+        ExFreePoolWithTag(Path.Buffer, TAG_VIDEO_PORT);
+        return Status;
+    }
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &Path,
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = ZwCreateKey(&DestKey,
+                         KEY_ALL_ACCESS,
+                         &ObjectAttributes,
+                         0,
+                         NULL,
+                         REG_OPTION_NON_VOLATILE,
+                         &Disposition);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR_(VIDEOPRT, "Failed to create '%wZ', status 0x%lx\n", &Path, Status);
+        ObCloseHandle(SourceKey, KernelMode);
+        ExFreePoolWithTag(Path.Buffer, TAG_VIDEO_PORT);
+        return Status;
+    }
+
+    if (Disposition == REG_CREATED_NEW_KEY)
+    {
+        IntCopyRegistryKey(SourceKey, DestKey);
+        for (i = 0; i < RTL_NUMBER_OF(Places); i++)
+        {
+            RtlInitUnicodeString(&ValueName, Places[i]);
+            ZwDeleteValueKey(DestKey, &ValueName);
+        }
+    }
+    else
+    {
+        /* The driver may have been updated since */
+        IntCopyRegistryValue(SourceKey, DestKey, L"InstalledDisplayDrivers");
+        IntCopyRegistryValue(SourceKey, DestKey, L"Device Description");
+    }
+
+    ObCloseHandle(SourceKey, KernelMode);
+    ObCloseHandle(DestKey, KernelMode);
+    ExFreePoolWithTag(FirstPath.Buffer, TAG_VIDEO_PORT);
+    *DeviceRegistryPath = Path;
+    return STATUS_SUCCESS;
+}

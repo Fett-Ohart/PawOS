@@ -12,8 +12,9 @@ set(ARM64_BOOT_FILE_DEPS "")
 
 if(ARCH STREQUAL "arm64")
     # Raspberry Pi support (all models: Pi 2/3/4/5, CM3/4/5, Zero 2)
-    # Controlled by RPI_SUPPORT option - default ON for arm64 builds
-    option(RPI_SUPPORT "Include Raspberry Pi boot files in ARM64 images" ON)
+    # Controlled by RPI_SUPPORT option - default OFF, its files are not included
+    # PawOS leaves out the Raspberry Pi files: some are closed. Put them into media/boot/rpi yourself to use this.
+    option(RPI_SUPPORT "Include Raspberry Pi boot files in ARM64 images" OFF)
 
     if(RPI_SUPPORT)
         set(RPI_BOOT_DIR "${_ARM64_BOOT_MEDIA_DIR}/rpi")

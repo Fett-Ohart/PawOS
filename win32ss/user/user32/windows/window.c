@@ -984,6 +984,11 @@ GetClientRect(HWND hWnd, LPRECT lpRect)
         *lpRect = Wnd->rcClient;
         OffsetRect(lpRect, -Wnd->rcClient.left, -Wnd->rcClient.top);
     }
+    else if (GetSystemMetrics(SM_CMONITORS) > 1)
+    {
+        /* Programs that ask for the size of the desktop expect one display */
+        SetRect(lpRect, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    }
     else
     {
         lpRect->left = lpRect->top = 0;
@@ -1281,6 +1286,11 @@ GetWindowRect(HWND hWnd,
     if ( hWnd != GetDesktopWindow()) // Wnd->fnid != FNID_DESKTOP )
     {
         *lpRect = Wnd->rcWindow;
+    }
+    else if (GetSystemMetrics(SM_CMONITORS) > 1)
+    {
+        /* Programs that ask for the size of the desktop expect one display */
+        SetRect(lpRect, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     }
     else
     {
@@ -1585,6 +1595,11 @@ IsWindowVisible(HWND hWnd)
 
             do
             {
+                /* The windows of a desktop that is not on the screen count as visible too:
+                 * programs that work on a hidden desktop ask for it */
+                if (Wnd->fnid == FNID_DESKTOP)
+                    break;
+
                 if (!(Wnd->style & WS_VISIBLE))
                 {
                     Ret = FALSE;

@@ -2012,6 +2012,25 @@ LdrpInitializeProcessCompat(PVOID pProcessActctx, PVOID* pOldShimData)
     if (ContextCompatInfo->ElementCount == 0)
         return;
 
+    /* A program that says it knows Windows 10 gets told it is there, like on Windows.
+       Many of them only then ask for newer things (dark looks, for example).
+       GetVersionEx and RtlGetVersion read these fields. */
+    for (n = 0; n < ContextCompatInfo->ElementCount; ++n)
+    {
+        if (ContextCompatInfo->Elements[n].Type == ACTCTX_COMPATIBILITY_ELEMENT_TYPE_OS &&
+            RtlCompareMemory(&ContextCompatInfo->Elements[n].Id, &COMPAT_GUID_WIN10, sizeof(GUID)) == sizeof(GUID) &&
+            !LdrpDisableProcessCompatGuidDetection())
+        {
+            PPEB Peb = NtCurrentPeb();
+
+            Peb->OSMajorVersion = 10;
+            Peb->OSMinorVersion = 0;
+            Peb->OSBuildNumber = 19045;
+            Peb->OSCSDVersion = 0;
+            break;
+        }
+    }
+
     /* Search for known GUIDs, starting from oldest to newest.
        Note that on Windows it is somewhat reversed, starting from the latest known
        version, going down. But we are not Windows, trying to allow a lower version,
@@ -2253,6 +2272,11 @@ LdrpInitializeProcess(IN PCONTEXT Context,
                                               TRUE,
                                               IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                               &ConfigSize);
+
+    /* A 32-bit image in a 64-bit process has the 32-bit layout; the 32-bit ntdll
+     * applies it. Read with our layout, pointers would end up as heap flags. */
+    if (NtHeader->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
+        LoadConfig = NULL;
 
     /* Setup the Heap Parameters */
     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));

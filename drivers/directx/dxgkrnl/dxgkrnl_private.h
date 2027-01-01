@@ -197,66 +197,6 @@ typedef struct _DXGKRNL_PROCESS          *PDXGKRNL_PROCESS;
 typedef struct _DXGKRNL_SUBMIT_DMA_BUFFER DXGKRNL_SUBMIT_DMA_BUFFER;
 typedef struct _DXGKRNL_SUBMIT_DMA_BUFFER *PDXGKRNL_SUBMIT_DMA_BUFFER;
 
-/* ========================================================================
- * DXGKARGCB_* — Callback argument structures (Vista WDK layout)
- *
- * These structures are used by the DxgkCb* callbacks that dxgkrnl exports
- * to the miniport.  They are not yet present in the ReactOS SDK so we
- * define them inline here.  All field offsets must match the Vista WDK.
- * ====================================================================== */
-
-/*
- * DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
- *
- * Argument structure for DxgkCbAllocateContiguousMemory.
- * Layout matches the Vista WDK / dispmprt.h definition.
- */
-typedef struct _DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
-{
-    SIZE_T              NumberOfBytes;              /* in:  bytes to allocate          */
-    PHYSICAL_ADDRESS    LowestAcceptableAddress;    /* in:  min physical address       */
-    PHYSICAL_ADDRESS    HighestAcceptableAddress;   /* in:  max physical address       */
-    PHYSICAL_ADDRESS    BoundaryAddressMultiple;    /* in:  alignment boundary         */
-    MEMORY_CACHING_TYPE CacheType;                  /* in:  cache type                 */
-    PVOID               pContiguousMemoryAddress;   /* out: kernel VA of allocation    */
-    PMDL                pMemoryDescriptorList;       /* out: MDL for the allocation     */
-} DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, *PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY;
-
-/*
- * DXGKARGCB_FREECONTIGUOUSMEMORY
- *
- * Argument structure for DxgkCbFreeContiguousMemory.
- */
-typedef struct _DXGKARGCB_FREECONTIGUOUSMEMORY
-{
-    PVOID   pContiguousMemoryAddress;   /* in: kernel VA returned by AllocContiguous */
-    PMDL    pMemoryDescriptorList;      /* in: MDL returned by AllocContiguous       */
-} DXGKARGCB_FREECONTIGUOUSMEMORY, *PDXGKARGCB_FREECONTIGUOUSMEMORY;
-
-/*
- * DXGKARGCB_MAPPHYSICALMEMORY
- *
- * Argument structure for DxgkCbMapPhysicalMemory.
- */
-typedef struct _DXGKARGCB_MAPPHYSICALMEMORY
-{
-    PHYSICAL_ADDRESS    PhysicalAddress; /* in:  physical address to map      */
-    SIZE_T              NumberOfBytes;   /* in:  byte count                   */
-    MEMORY_CACHING_TYPE CacheType;       /* in:  cache attribute              */
-    PVOID               pVirtualAddress; /* out: kernel VA                    */
-} DXGKARGCB_MAPPHYSICALMEMORY, *PDXGKARGCB_MAPPHYSICALMEMORY;
-
-/*
- * DXGKARGCB_UNMAP_PHYSICAL_MEMORY
- *
- * Argument structure for DxgkCbUnmapPhysicalMemory.
- */
-typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
-{
-    PVOID   pVirtualAddress;    /* in: kernel VA returned by MapPhysicalMemory */
-    SIZE_T  NumberOfBytes;      /* in: byte count                              */
-} DXGKARGCB_UNMAP_PHYSICAL_MEMORY, *PDXGKARGCB_UNMAP_PHYSICAL_MEMORY;
-
 /*
  * PDXGKCB_* callback typedefs and DXGK_INTERFACE are defined in dispmprt.h
  * (included above via dxgkrnl_private.h → dispmprt.h).  Do not redefine them
@@ -268,7 +208,7 @@ typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
  * target the adapter as a whole rather than a child display.
  */
 #ifndef DISPLAY_ADAPTER_HW_ID
-#define DISPLAY_ADAPTER_HW_ID  0xFFFEFFFFUL
+#define DISPLAY_ADAPTER_HW_ID  0xFFFFFFFFUL     /* as in video.h */
 #endif
 
 /*
@@ -276,6 +216,9 @@ typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
  * validating a miniport-supplied DriverInitDataSize: if the size is at
  * least this large the miniport has declared all WDDM 1.0 callbacks.
  */
+/* DRIVER_INITIALIZATION_DATA of WDDM 3.2: the version and 192 functions */
+#define DXGKRNL_INIT_DATA_SLOTS 193
+
 #define DXGKRNL_DRIVER_INIT_DATA_MIN_SIZE \
     (FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetDisplayPrivateDriverFormat) + \
      sizeof(PDXGKDDI_SET_DISPLAY_PRIVATE_DRIVER_FORMAT))
@@ -311,7 +254,7 @@ struct _DXGKRNL_MINIPORT_CONTEXT
     union {
         DRIVER_INITIALIZATION_DATA      s;      /* Full WDDM driver layout */
         KMDDOD_INITIALIZATION_DATA      dod;    /* DOD driver layout */
-        UCHAR                           Raw[1024];
+        PVOID                           Slot[DXGKRNL_INIT_DATA_SLOTS]; /* everything up to WDDM 3.2 */
     } InitData;
 
     /* Byte count actually provided by the miniport (for version tracking). */
@@ -392,6 +335,9 @@ struct _DXGKRNL_ADAPTER
      * back as the first argument to every subsequent miniport DDI call.
      */
     PVOID                       MiniportDeviceContext;
+
+    /* Path of the card's software key, for DxgkCbGetDeviceInformation. */
+    UNICODE_STRING              DeviceRegistryPath;
 
     /* Current adapter lifecycle state. */
     DXGKRNL_ADAPTER_STATE       State;
@@ -655,6 +601,9 @@ struct _DXGKRNL_ADAPTER
     volatile LONG               NextSubmissionFenceId;
     volatile ULONG              LastCompletedSubmissionFenceId;
 
+    /* The job queue of adapters with engines, else NULL. See sched.c. */
+    struct _DXGKRNL_SCHED      *Sched;
+
     /*
      * Per-VidPnSource present queues.
      *
@@ -715,6 +664,12 @@ struct _DXGKRNL_DEVICE
      */
     HANDLE                      hMiniportDevice;
 
+    /* DMA buffer sizes, for miniports without contexts. */
+    DXGK_DEVICEINFO             Info;
+
+    /* The process it was made for; NULL for our own. Compared, never followed. */
+    PEPROCESS                   Process;
+
     /*
      * Linkage in Adapter->DeviceListHead.
      * Protected by Adapter->AdapterMutex.
@@ -760,6 +715,29 @@ struct _DXGKRNL_CONTEXT
     UINT                        NodeOrdinal;
     UINT                        EngineAffinity;
     INT                         SchedulingPriority;
+
+    /* Everything from here to ContextListEntry belongs to sched.c. */
+    BOOLEAN                     Scheduled;          /* attached; else none of it is valid */
+    BOOLEAN                     Lost;
+    NTSTATUS                    LostStatus;
+    LONG                        Generation;         /* resets of the GPU it has seen */
+    DXGK_CONTEXTINFO            Info;
+    UINT                        Node;
+    LIST_ENTRY                  SchedEntry;
+    LIST_ENTRY                  Queue;              /* DXGKRNL_DMA waiting for the GPU */
+    LIST_ENTRY                  FreeDmas;
+    ULONG                       DmaCount;
+    ULONG                       Pending;            /* queued or on the hardware */
+    KEVENT                      Idle;
+    KEVENT                      DmaFreed;
+    KMUTEX                      RenderMutex;
+    PEPROCESS                   UserProcess;        /* where the program's buffers are */
+    PVOID                       UserCommands;
+    D3DDDI_ALLOCATIONLIST      *UserAllocations;
+    D3DDDI_PATCHLOCATIONLIST   *UserPatches;
+
+    /* Held by calls that use the context, waited for before it goes. */
+    EX_RUNDOWN_REF              Rundown;
 
     /*
      * Miniport-side context handle returned from DxgkDdiCreateContext.
@@ -1066,30 +1044,6 @@ VOID
 APIENTRY
 DxgkCbNotifyDpc(
     _In_ HANDLE DeviceHandle);
-
-NTSTATUS
-APIENTRY
-DxgkCbAllocateContiguousMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   AllocContiguousMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbFreeContiguousMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   FreeContiguousMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbMapPhysicalMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   MapPhysicalMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbUnmapPhysicalMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   UnmapPhysicalMemory);
 
 NTSTATUS
 APIENTRY
@@ -1832,5 +1786,28 @@ DxgkLegacyDetach(
 VOID
 NTAPI
 DxgkDebugInit(VOID);
+
+/* memory.c: the callbacks a miniport gets its memory from (WDDM 2.4 to 3.2) */
+VOID
+DxgkpFillMemoryCallbacks(_Inout_ PDXGK_INTERFACE Interface);
+
+/* The adapter behind a DeviceHandle, or NULL when there is none (any more) */
+PDXGKRNL_ADAPTER
+DxgkpHandleToAdapter(_In_ HANDLE DeviceHandle);
+
+/* The most a program may hand to the miniport in one piece. */
+#define DXGKP_MAX_PRIVATE_DATA  (64 * 1024 * 1024)
+
+/* acpi.c: the miniport's questions to the firmware. */
+struct _ACPI_EVAL_INPUT_BUFFER_COMPLEX;
+NTSTATUS
+APIENTRY
+DxgkCbEvalAcpiMethod(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DeviceUid,
+    _In_reads_bytes_(AcpiInputSize) struct _ACPI_EVAL_INPUT_BUFFER_COMPLEX *AcpiInputBuffer,
+    _In_ ULONG AcpiInputSize,
+    _Out_writes_bytes_opt_(AcpiOutputSize) PVOID AcpiOutputBuffer,
+    _In_ ULONG AcpiOutputSize);
 
 #endif /* _DXGKRNL_PRIVATE_H_ */

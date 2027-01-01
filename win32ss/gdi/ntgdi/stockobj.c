@@ -258,6 +258,53 @@ CreateStockFonts(void)
 }
 
 /*!
+ * Makes the system's own letters bigger or smaller. Programs keep the same handles.
+ * The old bitmap fonts only exist in one size, so on a scaled screen outlines take their place.
+*/
+VOID FASTCALL
+StockFontsSetDpi(ULONG Dpi)
+{
+    static const struct
+    {
+        UINT Object;
+        LOGFONTW *Font;
+        PCWSTR Outline;
+    } Fonts[] =
+    {
+        { OEM_FIXED_FONT, &OEMFixedFont, L"Lucida Console" },
+        { ANSI_FIXED_FONT, &AnsiFixedFont, L"Courier New" },
+        { ANSI_VAR_FONT, &AnsiVarFont, L"MS Shell Dlg" },
+        { SYSTEM_FONT, &SystemFont, L"MS Shell Dlg" },
+        { DEVICE_DEFAULT_FONT, &DeviceDefaultFont, L"MS Shell Dlg" },
+        { SYSTEM_FIXED_FONT, &SystemFixedFont, L"Lucida Console" },
+        { DEFAULT_GUI_FONT, &DefaultGuiFont, NULL },
+    };
+    PTEXTOBJ Font;
+    LOGFONTW *Log;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Fonts); i++)
+    {
+        Font = TEXTOBJ_LockText(StockObjects[Fonts[i].Object]);
+        if (!Font)
+            continue;
+
+        Log = &Font->logfont.elfEnumLogfontEx.elfLogFont;
+        *Log = *Fonts[i].Font;
+        if (Dpi != USER_DEFAULT_SCREEN_DPI)
+        {
+            Log->lfHeight = EngMulDiv(Log->lfHeight, Dpi, USER_DEFAULT_SCREEN_DPI);
+            if (Fonts[i].Outline)
+                RtlStringCchCopyW(Log->lfFaceName, LF_FACESIZE, Fonts[i].Outline);
+        }
+
+        /* Found again the next time somebody writes with it */
+        Font->fl &= ~TEXTOBJECT_INIT;
+        TEXTOBJ_UnlockText(Font);
+    }
+}
+
+/*!
  * Creates a bunch of stock objects: brushes, pens, fonts.
 */
 VOID FASTCALL

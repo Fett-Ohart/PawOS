@@ -21,7 +21,7 @@ typedef struct PRETEND
     double (*clock)(void);
     double load, last, began, hot, edge, memt;
     int edit[3], used[3]; /* core, memory, voltage: being edited, and in use */
-    int cap, fan_mode, pwm, locked;
+    int cap, fan_mode, pwm, locked, awake, link;
     char level[16];
     /* for the tests */
     const char *refuse;

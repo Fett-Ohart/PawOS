@@ -193,6 +193,12 @@ DWORD ScmDereferenceService(PSERVICE lpService);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
 PSERVICE ScmGetServiceEntryByName(LPCWSTR lpServiceName);
+PSERVICE ScmGetServiceEntryByStatusHandle(DWORD dwStatusHandle);
+
+/* The status handle is the service's unique number, not a pointer:
+ * it must fit into 32-bit services, and clients can send anything. */
+#define ScmGetStatusHandle(Service) \
+    ((SERVICE_STATUS_HANDLE)(ULONG_PTR)(Service)->dwResumeCount)
 PSERVICE ScmGetServiceEntryByDisplayName(LPCWSTR lpDisplayName);
 PSERVICE ScmGetServiceEntryByResumeCount(DWORD dwResumeCount);
 DWORD ScmCreateNewServiceRecord(LPCWSTR lpServiceName,

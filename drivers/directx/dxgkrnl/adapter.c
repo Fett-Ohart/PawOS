@@ -51,6 +51,7 @@
 
 /* dxgkrnl_private.h includes NDEBUG, <debug.h>, and "debug.h" via PCH. */
 #include "dxgkrnl_private.h"
+#include "sched.h"
 #include "vidmm.h"
 #include "pnp.h"
 #include "context.h"
@@ -344,11 +345,9 @@ DxgkAllocateSubmissionFenceId(
         return 0;
 
     FenceId = InterlockedIncrement(&Adapter->NextSubmissionFenceId);
-    if (FenceId <= 0)
-    {
-        Adapter->NextSubmissionFenceId = 1;
-        FenceId = 1;
-    }
+    /* Fences count up and wrap; 0 means "none". */
+    if (FenceId == 0)
+        FenceId = InterlockedIncrement(&Adapter->NextSubmissionFenceId);
 
     return (ULONG)FenceId;
 }
@@ -657,7 +656,7 @@ DxgkpRefreshTrackedSharedPrimaryScanout(
     SetSourceAddress.VidPnSourceId = Entry->RefreshVidPnSourceId;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.FlipImmediate = 1;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress)(
@@ -1010,10 +1009,12 @@ DxgkpAdapterDpcRoutine(
     }
 
     DxgkRetireCompletedDmaBuffers(Adapter);
+    DxgkSchedDpc(Adapter);
 }
 
 /* Forward declarations for callbacks defined later in this file */
 NTSTATUS APIENTRY DxgkCbQueryServices(HANDLE, ULONG, PVOID);
+static NTSTATUS APIENTRY DxgkCbAcquirePostDisplayOwnership2(HANDLE, PDXGK_DISPLAY_INFORMATION, PDXGK_DISPLAY_OWNERSHIP_FLAGS);
 NTSTATUS APIENTRY DxgkCbMapMemory(HANDLE, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, MEMORY_CACHING_TYPE, PVOID*);
 NTSTATUS APIENTRY DxgkCbUnmapMemory(HANDLE, PVOID);
 BOOLEAN  APIENTRY DxgkCbQueueDpc(HANDLE);
@@ -1225,28 +1226,120 @@ DxgkCbPowerRuntimeControlRequestStub(
 }
 
 /*
- * DxgkCbEvalAcpiMethodStub — offset 0x10
- * ACPI method evaluation for GPU power management.
+ * Placeholders for callbacks dxgkrnl doesn't have yet. A miniport takes for
+ * granted that every function of its interface version exists; a NULL there
+ * would be a jump to nowhere. These say who was asked for and refuse.
  */
-static NTSTATUS
-APIENTRY
-DxgkCbEvalAcpiMethodStub(
-    _In_  HANDLE DeviceHandle,
-    _In_  ULONG  DeviceUid,
-    _In_  PVOID  AcpiInputBuffer,
-    _In_  ULONG  AcpiInputSize,
-    _Out_ PVOID  AcpiOutputBuffer,
-    _In_  ULONG  AcpiOutputSize)
+#define DXGKP_CALLBACK_COUNT \
+    ((sizeof(DXGK_INTERFACE) - FIELD_OFFSET(DXGK_INTERFACE, DxgkCbEvalAcpiMethod)) / sizeof(PVOID))
+
+static const PCSTR DxgkpCallbackNames[] =
 {
-    UNREFERENCED_PARAMETER(DeviceHandle);
-    UNREFERENCED_PARAMETER(DeviceUid);
-    UNREFERENCED_PARAMETER(AcpiInputBuffer);
-    UNREFERENCED_PARAMETER(AcpiInputSize);
-    UNREFERENCED_PARAMETER(AcpiOutputBuffer);
-    UNREFERENCED_PARAMETER(AcpiOutputSize);
-    DXGKRNL_TRACE("DxgkCbEvalAcpiMethod: called (stub returning NOT_SUPPORTED)\n");
-    return STATUS_NOT_SUPPORTED;
+    "DxgkCbEvalAcpiMethod",
+    "DxgkCbGetDeviceInformation",
+    "DxgkCbIndicateChildStatus",
+    "DxgkCbMapMemory",
+    "DxgkCbQueueDpc",
+    "DxgkCbQueryServices",
+    "DxgkCbReadDeviceSpace",
+    "DxgkCbSynchronizeExecution",
+    "DxgkCbUnmapMemory",
+    "DxgkCbWriteDeviceSpace",
+    "DxgkCbIsDevicePresent",
+    "DxgkCbGetHandleData",
+    "DxgkCbGetHandleParent",
+    "DxgkCbEnumHandleChildren",
+    "DxgkCbNotifyInterrupt",
+    "DxgkCbNotifyDpc",
+    "DxgkCbQueryVidPnInterface",
+    "DxgkCbQueryMonitorInterface",
+    "DxgkCbGetCaptureAddress",
+    "DxgkCbLogEtwEvent",
+    "DxgkCbExcludeAdapterAccess",
+    "DxgkCbCreateContextAllocation",
+    "DxgkCbDestroyContextAllocation",
+    "DxgkCbSetPowerComponentActive",
+    "DxgkCbSetPowerComponentIdle",
+    "DxgkCbAcquirePostDisplayOwnership",
+    "DxgkCbPowerRuntimeControlRequest",
+    "DxgkCbSetPowerComponentLatency",
+    "DxgkCbSetPowerComponentResidency",
+    "DxgkCbCompleteFStateTransition",
+    "DxgkCbCompletePStateTransition",
+    "DxgkCbMapContextAllocation",
+    "DxgkCbUpdateContextAllocation",
+    "DxgkCbReserveGpuVirtualAddressRange",
+    "DxgkCbAcquireHandleData",
+    "DxgkCbReleaseHandleData",
+    "DxgkCbHardwareContentProtectionTeardown",
+    "DxgkCbMultiPlaneOverlayDisabled",
+    "DxgkCbMitigatedRangeUpdate",
+    "DxgkCbInvalidateHwContext",
+    "DxgkCbIndicateConnectorChange",
+    "DxgkCbUnblockUEFIFrameBufferRanges",
+    "DxgkCbAcquirePostDisplayOwnership2",
+    "DxgkCbSetProtectedSessionStatus",
+    "DxgkCbAllocateContiguousMemory",
+    "DxgkCbFreeContiguousMemory",
+    "DxgkCbAllocatePagesForMdl",
+    "DxgkCbFreePagesFromMdl",
+    "DxgkCbPinFrameBufferForSave",
+    "DxgkCbUnpinFrameBufferForSave",
+    "DxgkCbMapFrameBufferPointer",
+    "DxgkCbUnmapFrameBufferPointer",
+    "DxgkCbMapMdlToIoMmu",
+    "DxgkCbUnmapMdlFromIoMmu",
+    "DxgkCbReportDiagnostic",
+    "DxgkCbSignalEvent",
+    "DxgkCbIsFeatureEnabled",
+    "DxgkCbSaveMemoryForHotUpdate",
+    "DxgkCbNotifyCursorSupportChange",
+    "DxgkCbQueryFeatureSupport",
+    "DxgkCbCreatePhysicalMemoryObject",
+    "DxgkCbDestroyPhysicalMemoryObject",
+    "DxgkCbMapPhysicalMemory",
+    "DxgkCbUnmapPhysicalMemory",
+    "DxgkCbAllocateAdl",
+    "DxgkCbFreeAdl",
+    "DxgkCbOpenPhysicalMemoryObject",
+    "DxgkCbClosePhysicalMemoryObject",
+    "DxgkCbPinFrameBufferForSave2",
+    "DxgkCbDisconnectDoorbell",
+};
+C_ASSERT(RTL_NUMBER_OF(DxgkpCallbackNames) == DXGKP_CALLBACK_COUNT);
+
+static
+NTSTATUS
+DxgkpMissingCallback(
+    _In_ ULONG Index,
+    _In_ PVOID Argument1,
+    _In_ PVOID Argument2,
+    _In_ PVOID Caller)
+{
+    DXGKRNL_WARN("%s(%p, %p) called from %p: not implemented\n",
+                 DxgkpCallbackNames[Index], Argument1, Argument2, Caller);
+    return STATUS_NOT_IMPLEMENTED;
 }
+
+#define MISSING(n) \
+    static NTSTATUS APIENTRY DxgkpMissing##n(PVOID Argument1, PVOID Argument2) \
+    { return DxgkpMissingCallback(n, Argument1, Argument2, _ReturnAddress()); }
+#define MISSING10(t) MISSING(t##0) MISSING(t##1) MISSING(t##2) MISSING(t##3) MISSING(t##4) \
+                     MISSING(t##5) MISSING(t##6) MISSING(t##7) MISSING(t##8) MISSING(t##9)
+MISSING10() MISSING10(1) MISSING10(2) MISSING10(3) MISSING10(4) MISSING10(5) MISSING10(6)
+#undef MISSING10
+#undef MISSING
+
+#define MISSING10(t) DxgkpMissing##t##0, DxgkpMissing##t##1, DxgkpMissing##t##2, \
+                     DxgkpMissing##t##3, DxgkpMissing##t##4, DxgkpMissing##t##5, \
+                     DxgkpMissing##t##6, DxgkpMissing##t##7, DxgkpMissing##t##8, \
+                     DxgkpMissing##t##9
+static const PVOID DxgkpMissingCallbacks[] =
+{
+    MISSING10(), MISSING10(1), MISSING10(2), MISSING10(3), MISSING10(4), MISSING10(5), MISSING10(6)
+};
+#undef MISSING10
+C_ASSERT(RTL_NUMBER_OF(DxgkpMissingCallbacks) == DXGKP_CALLBACK_COUNT);
 
 /*
  * DxgkpFillInterface
@@ -1274,7 +1367,7 @@ DxgkpFillInterface(
                   Interface->DeviceHandle, Interface->Size, Interface->Version);
 
     /* WDDM 1.0 (Vista) baseline callbacks — correct WDK field order */
-    Interface->DxgkCbEvalAcpiMethod                = (PVOID)DxgkCbEvalAcpiMethodStub; /* 0x10 */
+    Interface->DxgkCbEvalAcpiMethod                = (PVOID)DxgkCbEvalAcpiMethod; /* 0x10 */
     Interface->DxgkCbGetDeviceInformation          = DxgkCbGetDeviceInformation;  /* 0x18 */
     Interface->DxgkCbIndicateChildStatus           = DxgkCbIndicateChildStatus;   /* 0x20 */
     Interface->DxgkCbMapMemory                     = DxgkCbMapMemory;             /* 0x28 */
@@ -1316,25 +1409,26 @@ DxgkpFillInterface(
             (PVOID)DxgkCbPowerRuntimeControlRequestStub; /* 0xe0 */
     }
 
-#ifdef DXGKDDI_INTERFACE_VERSION_WDDM2_4
-    if (Interface->Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_4)
+    if (Interface->Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
     {
-        Interface->DxgkCbAllocateContiguousMemory =
-            DxgkCbAllocateContiguousMemory; /* 0x170 */
-        Interface->DxgkCbFreeContiguousMemory =
-            DxgkCbFreeContiguousMemory; /* 0x178 */
+        Interface->DxgkCbAcquirePostDisplayOwnership2 =
+            (PVOID)DxgkCbAcquirePostDisplayOwnership2; /* 0x160 */
     }
-#endif
 
-#ifdef DXGKDDI_INTERFACE_VERSION_WDDM2_9
-    if (Interface->Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_9)
+    DxgkpFillMemoryCallbacks(Interface);
+
+    /* The rest of what the miniport's version knows, see DxgkpMissingCallback */
+    if (Interface->Version > DXGKDDI_INTERFACE_VERSION_WIN8)
     {
-        Interface->DxgkCbMapPhysicalMemory =
-            DxgkCbMapPhysicalMemory; /* 0x200 */
-        Interface->DxgkCbUnmapPhysicalMemory =
-            DxgkCbUnmapPhysicalMemory; /* 0x208 */
+        PVOID *Callbacks = (PVOID *)&Interface->DxgkCbEvalAcpiMethod;
+        ULONG i;
+
+        for (i = 0; i < DXGKP_CALLBACK_COUNT; i++)
+        {
+            if (Callbacks[i] == NULL)
+                Callbacks[i] = DxgkpMissingCallbacks[i];
+        }
     }
-#endif
 }
 
 /*
@@ -1348,7 +1442,7 @@ DxgkpFillInterface(
  *
  * IRQL: any (the global list walk uses a spinlock)
  */
-static PDXGKRNL_ADAPTER
+PDXGKRNL_ADAPTER
 DxgkpHandleToAdapter(
     _In_ HANDLE DeviceHandle)
 {
@@ -1415,6 +1509,9 @@ DxgkCbNotifyInterrupt(
     {
         static LONG NotifyCount = 0;
         LONG c = InterlockedIncrement(&NotifyCount);
+
+        DxgkSchedInterrupt(Adapter, NotifyInterruptData);
+
         if (NotifyInterruptData->InterruptType == DXGK_INTERRUPT_DMA_COMPLETED)
         {
             InterlockedExchange((volatile LONG *)&Adapter->LastCompletedSubmissionFenceId,
@@ -1465,6 +1562,71 @@ DxgkCbNotifyDpc(
         return;
 
     KeSetEvent(&Adapter->SyncEvent, IO_NO_INCREMENT, FALSE);
+    DxgkSchedDpc(Adapter);
+}
+
+/*
+ * DxgkpBuildDeviceRegistryPath
+ *
+ * The software key of the card, as a path: the driver key name PnP keeps is
+ * "{class}\\0000", below the Class key.
+ */
+static
+VOID
+DxgkpBuildDeviceRegistryPath(_Inout_ PDXGKRNL_ADAPTER Adapter)
+{
+    static const WCHAR Root[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\";
+    const ULONG RootLength = sizeof(Root) - sizeof(WCHAR);
+    ULONG Length = 0;
+    PWCHAR Path;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    IoGetDeviceProperty(Adapter->PhysicalDeviceObject, DevicePropertyDriverKeyName,
+                        0, NULL, &Length);
+    if (Length < sizeof(WCHAR) || Length > 512)
+        return;
+
+    Path = ExAllocatePoolWithTag(PagedPool, RootLength + Length, TAG_DXGK_REGISTRY);
+    if (Path == NULL)
+        return;
+
+    RtlCopyMemory(Path, Root, RootLength);
+    Status = IoGetDeviceProperty(Adapter->PhysicalDeviceObject, DevicePropertyDriverKeyName,
+                                 Length, (PUCHAR)Path + RootLength, &Length);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Path, TAG_DXGK_REGISTRY);
+        return;
+    }
+    RtlInitUnicodeString(&Adapter->DeviceRegistryPath, Path);
+}
+
+/* How much memory the PC has, and where it ends */
+static
+VOID
+DxgkpDescribeSystemMemory(
+    _Out_ PLARGE_INTEGER Size,
+    _Out_ PPHYSICAL_ADDRESS Highest)
+{
+    PPHYSICAL_MEMORY_RANGE Ranges, Range;
+
+    PAGED_CODE();
+
+    Size->QuadPart = (LONGLONG)SharedUserData->NumberOfPhysicalPages << PAGE_SHIFT;
+    Highest->QuadPart = Size->QuadPart - 1;
+
+    Ranges = MmGetPhysicalMemoryRanges();
+    if (Ranges == NULL)
+        return;
+
+    for (Range = Ranges; Range->NumberOfBytes.QuadPart != 0; Range++)
+    {
+        Highest->QuadPart = max(Highest->QuadPart,
+                                Range->BaseAddress.QuadPart + Range->NumberOfBytes.QuadPart - 1);
+    }
+    ExFreePool(Ranges);
 }
 
 /*
@@ -1482,14 +1644,8 @@ DxgkCbGetDeviceInformation(
     _Out_ PDXGK_DEVICE_INFO DeviceInformation)
 {
     PDXGKRNL_ADAPTER Adapter;
-    ULONG            BusNumber = 0;
-    ULONGLONG        TotalStart100ns;
-    ULONGLONG        PropertyStart100ns;
-    ULONGLONG        PropertyUs;
 
     PAGED_CODE();
-
-    TotalStart100ns = DxgkpTraceNow100ns();
 
     DXGKRNL_TRACE("DxgkCbGetDeviceInformation: handle=%p DeviceInfo=%p\n",
                   DeviceHandle, DeviceInformation);
@@ -1507,139 +1663,22 @@ DxgkCbGetDeviceInformation(
 
     RtlZeroMemory(DeviceInformation, sizeof(*DeviceInformation));
 
+    if (Adapter->DeviceRegistryPath.Buffer == NULL)
+        DxgkpBuildDeviceRegistryPath(Adapter);
+
+    DeviceInformation->MiniportDeviceContext = Adapter->MiniportDeviceContext;
     DeviceInformation->PhysicalDeviceObject = Adapter->PhysicalDeviceObject;
-    DeviceInformation->MiniportRegistryPath = &Adapter->MiniportContext->RegistryPath;
+    DeviceInformation->DeviceRegistryPath = Adapter->DeviceRegistryPath;
     DeviceInformation->TranslatedResourceList = Adapter->TranslatedResources;
+    DeviceInformation->DockingState = DockStateUnsupported;
+    DxgkpDescribeSystemMemory(&DeviceInformation->SystemMemorySize,
+                              &DeviceInformation->HighestPhysicalAddress);
 
-    /* Query the PCI bus number for the GPU's PDO. */
-    {
-        ULONG ResultLength = 0;
-
-        PropertyStart100ns = DxgkpTraceNow100ns();
-        IoGetDeviceProperty(Adapter->PhysicalDeviceObject,
-                            DevicePropertyBusNumber,
-                            sizeof(BusNumber),
-                            &BusNumber,
-                            &ResultLength);
-        PropertyUs = DxgkpTraceElapsedUs(PropertyStart100ns);
-    }
-    DeviceInformation->SystemIoBusNumber  = BusNumber;
-    DeviceInformation->AdapterInterfaceType = PCIBus;
-    DeviceInformation->DmaAddressWidth = 64; /* VirtIO GPU supports 64-bit DMA */
-    DeviceInformation->BusInterruptVector = Adapter->InterruptVector;
-    DeviceInformation->BusInterruptLevel = (ULONG)Adapter->InterruptLevel;
-    DeviceInformation->InterruptMode = Adapter->InterruptMode;
-
-    /*
-     * Report system memory size in MB.  Use SharedUserData which is always
-     * accessible from kernel mode without a syscall.
-     */
-    DeviceInformation->SystemMemorySize = (ULONG)(SharedUserData->NumberOfPhysicalPages >> (20 - PAGE_SHIFT));
-
-    DXGKRNL_TRACE("DxgkCbGetDeviceInformation: PDO %p Bus %lu SysMem=%luMB TransRes=%p\n",
-                  Adapter->PhysicalDeviceObject, BusNumber,
-                  DeviceInformation->SystemMemorySize,
+    DXGKRNL_TRACE("DxgkCbGetDeviceInformation: key '%wZ', %I64u MB, highest 0x%I64x, resources %p\n",
+                  &DeviceInformation->DeviceRegistryPath,
+                  DeviceInformation->SystemMemorySize.QuadPart >> 20,
+                  DeviceInformation->HighestPhysicalAddress.QuadPart,
                   DeviceInformation->TranslatedResourceList);
-    DXGKRNL_TRACE("DxgkCbGetDeviceInformation: property=%I64u us total=%I64u us\n",
-                  PropertyUs,
-                  DxgkpTraceElapsedUs(TotalStart100ns));
-
-    return STATUS_SUCCESS;
-}
-
-/*
- * DxgkCbAllocateContiguousMemory
- *
- * Allocates a physically contiguous block of memory on behalf of the
- * miniport.  Wraps MmAllocateContiguousMemorySpecifyCache.
- *
- * IRQL: PASSIVE_LEVEL
- */
-NTSTATUS
-APIENTRY
-DxgkCbAllocateContiguousMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   AllocContiguousMemoryArg)
-{
-    PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY AllocContiguousMemory =
-        (PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY)AllocContiguousMemoryArg;
-    PHYSICAL_ADDRESS HighAddr;
-    PVOID            Va;
-    ULONGLONG        TotalStart100ns;
-
-    PAGED_CODE();
-
-    TotalStart100ns = DxgkpTraceNow100ns();
-
-    UNREFERENCED_PARAMETER(DeviceHandle);
-
-    if (AllocContiguousMemory == NULL || AllocContiguousMemory->NumberOfBytes == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /*
-     * Use the highest-acceptable address from the caller; if not set
-     * default to the full 64-bit range (any physical address is OK).
-     */
-    HighAddr = AllocContiguousMemory->HighestAcceptableAddress;
-    if (HighAddr.QuadPart == 0)
-        HighAddr.QuadPart = (LONGLONG)-1; /* ~0ULL */
-
-    Va = MmAllocateContiguousMemorySpecifyCache(
-             AllocContiguousMemory->NumberOfBytes,
-             AllocContiguousMemory->LowestAcceptableAddress,
-             HighAddr,
-             AllocContiguousMemory->BoundaryAddressMultiple,
-             MmWriteCombined);
-
-    if (Va == NULL)
-    {
-        DXGKRNL_ERR("DxgkCbAllocateContiguousMemory: failed "
-                    "NumberOfBytes=%Iu\n",
-                    AllocContiguousMemory->NumberOfBytes);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    AllocContiguousMemory->pContiguousMemoryAddress = Va;
-
-    DXGKRNL_TRACE("DxgkCbAllocateContiguousMemory: VA=%p "
-                  "NumberOfBytes=%Iu total=%I64u us\n",
-                  Va,
-                  AllocContiguousMemory->NumberOfBytes,
-                  DxgkpTraceElapsedUs(TotalStart100ns));
-
-    return STATUS_SUCCESS;
-}
-
-/*
- * DxgkCbFreeContiguousMemory
- *
- * Releases memory allocated by DxgkCbAllocateContiguousMemory.
- *
- * IRQL: PASSIVE_LEVEL
- */
-NTSTATUS
-APIENTRY
-DxgkCbFreeContiguousMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   FreeContiguousMemoryArg)
-{
-    PDXGKARGCB_FREECONTIGUOUSMEMORY FreeContiguousMemory =
-        (PDXGKARGCB_FREECONTIGUOUSMEMORY)FreeContiguousMemoryArg;
-
-    PAGED_CODE();
-
-    UNREFERENCED_PARAMETER(DeviceHandle);
-
-    if (FreeContiguousMemory == NULL ||
-        FreeContiguousMemory->pContiguousMemoryAddress == NULL)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    DXGKRNL_TRACE("DxgkCbFreeContiguousMemory: VA=%p\n",
-                  FreeContiguousMemory->pContiguousMemoryAddress);
-
-    MmFreeContiguousMemory(FreeContiguousMemory->pContiguousMemoryAddress);
 
     return STATUS_SUCCESS;
 }
@@ -2133,92 +2172,6 @@ DxgkCbWriteDeviceSpace(
 }
 
 /*
- * DxgkCbMapPhysicalMemory
- *
- * Maps a physical address range into kernel virtual address space.
- * Uses MmNonCached because GPU MMIO registers must not be cached.
- *
- * IRQL: PASSIVE_LEVEL
- */
-NTSTATUS
-APIENTRY
-DxgkCbMapPhysicalMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   MapPhysicalMemoryArg)
-{
-    PDXGKARGCB_MAPPHYSICALMEMORY MapPhysicalMemory =
-        (PDXGKARGCB_MAPPHYSICALMEMORY)MapPhysicalMemoryArg;
-    PVOID Va;
-    ULONGLONG TotalStart100ns;
-
-    PAGED_CODE();
-
-    TotalStart100ns = DxgkpTraceNow100ns();
-
-    UNREFERENCED_PARAMETER(DeviceHandle);
-
-    if (MapPhysicalMemory == NULL || MapPhysicalMemory->NumberOfBytes == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    Va = MmMapIoSpace(MapPhysicalMemory->PhysicalAddress,
-                      MapPhysicalMemory->NumberOfBytes,
-                      MmNonCached);
-    if (Va == NULL)
-    {
-        DXGKRNL_ERR("DxgkCbMapPhysicalMemory: MmMapIoSpace failed "
-                    "PA=0x%I64X Len=%Iu\n",
-                    MapPhysicalMemory->PhysicalAddress.QuadPart,
-                    MapPhysicalMemory->NumberOfBytes);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    MapPhysicalMemory->pVirtualAddress = Va;
-
-    DXGKRNL_TRACE("DxgkCbMapPhysicalMemory: PA=0x%I64X -> VA=%p Len=%Iu total=%I64u us\n",
-                  MapPhysicalMemory->PhysicalAddress.QuadPart, Va,
-                  MapPhysicalMemory->NumberOfBytes,
-                  DxgkpTraceElapsedUs(TotalStart100ns));
-
-    return STATUS_SUCCESS;
-}
-
-/*
- * DxgkCbUnmapPhysicalMemory
- *
- * Unmaps a range mapped by DxgkCbMapPhysicalMemory.
- *
- * IRQL: PASSIVE_LEVEL
- */
-NTSTATUS
-APIENTRY
-DxgkCbUnmapPhysicalMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   UnmapPhysicalMemoryArg)
-{
-    PDXGKARGCB_UNMAP_PHYSICAL_MEMORY UnmapPhysicalMemory =
-        (PDXGKARGCB_UNMAP_PHYSICAL_MEMORY)UnmapPhysicalMemoryArg;
-
-    PAGED_CODE();
-
-    UNREFERENCED_PARAMETER(DeviceHandle);
-
-    if (UnmapPhysicalMemory == NULL ||
-        UnmapPhysicalMemory->pVirtualAddress == NULL)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    DXGKRNL_TRACE("DxgkCbUnmapPhysicalMemory: VA=%p Len=%Iu\n",
-                  UnmapPhysicalMemory->pVirtualAddress,
-                  UnmapPhysicalMemory->NumberOfBytes);
-
-    MmUnmapIoSpace(UnmapPhysicalMemory->pVirtualAddress,
-                   UnmapPhysicalMemory->NumberOfBytes);
-
-    return STATUS_SUCCESS;
-}
-
-/*
  * DxgkCbIndicateChildStatus
  *
  * Called by the miniport when a child device's connection status changes
@@ -2263,41 +2216,6 @@ DxgkCbIndicateChildStatus(
     IoInvalidateDeviceRelations(Adapter->PhysicalDeviceObject, BusRelations);
 
     return STATUS_SUCCESS;
-}
-
-/*
- * DxgkCbQueryServices
- *
- * Returns an interface for the requested service type. Used by miniports
- * to obtain DMA adapter, AGP, or debug report interfaces.
- */
-NTSTATUS
-APIENTRY
-DxgkCbQueryServices(
-    _In_  HANDLE  DeviceHandle,
-    _In_  ULONG   ServicesType,   /* DXGK_SERVICES enum */
-    _Inout_ PVOID Interface)
-{
-    DXGKRNL_TRACE("DxgkCbQueryServices: handle=%p type=%lu iface=%p\n",
-                  DeviceHandle, ServicesType, Interface);
-
-    /*
-     * DXGK_SERVICES enum values:
-     *   0 = DxgkServicesAgp          (AGP interface)
-     *   1 = DxgkServicesBusInterface (PCI bus interface — internal)
-     *   2 = DxgkServicesDebugReport  (debug report interface)
-     *   3 = DxgkServicesTimedOperation
-     *   4 = DxgkServicesSPB
-     *   5 = DxgkServicesFirmwareTable
-     *
-     * For DOD drivers, none of these are required.  Full WDDM drivers
-     * may use AGP or debug report.  Return NOT_SUPPORTED for now;
-     * miniports that need these services will fall back gracefully.
-     */
-    UNREFERENCED_PARAMETER(DeviceHandle);
-    UNREFERENCED_PARAMETER(Interface);
-
-    return STATUS_NOT_SUPPORTED;
 }
 
 /*
@@ -2435,6 +2353,21 @@ VbeDispiWrite(USHORT Index, USHORT Value)
     WRITE_PORT_USHORT((PUSHORT)(ULONG_PTR)VBE_DISPI_IOPORT_DATA, Value);
 }
 
+/* The ports of QEMU's cards answer whoever asks, so ask who is asking */
+static
+BOOLEAN
+DxgkpHasVbeDispi(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    USHORT Vendor = 0;
+
+    if (!Adapter->PciBusSlotCached)
+        return TRUE;
+
+    HalGetBusDataByOffset(PCIConfiguration, Adapter->PciBusNumber,
+                          Adapter->PciSlotNumber.u.AsULONG, &Vendor, 0, sizeof(Vendor));
+    return Vendor == 0x1234 || Vendor == 0x1AF4 || Vendor == 0x1B36 || Vendor == 0x80EE;
+}
+
 /**
  * Try to detect and program a VBE DISPI linear framebuffer when booting
  * on BIOS (no UEFI GOP).  Returns TRUE on success.
@@ -2449,6 +2382,9 @@ DxgkpAcquireVbeDisplayOwnership(
     PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc;
     PHYSICAL_ADDRESS FbPhysAddr = {{0}};
     ULONG i;
+
+    if (!DxgkpHasVbeDispi(Adapter))
+        return FALSE;
 
     /* Probe VBE DISPI ID register to detect bochs-display */
     DispiId = VbeDispiRead(VBE_DISPI_INDEX_ID);
@@ -2507,6 +2443,101 @@ DxgkpAcquireVbeDisplayOwnership(
     return TRUE;
 }
 
+/*
+ * DxgkpBootPictureIsElsewhere
+ *
+ * Does the boot picture belong to another card? With two graphics chips the
+ * second one's driver claims the display too, and must not take the picture
+ * away from the first. Every claimant asks here first.
+ *
+ * The picture's address lies in one of its card's memory windows, so it is the
+ * card with the nearest window below. No such card: the picture is in ordinary
+ * memory (virtio-gpu), and whoever asks may have it.
+ */
+static
+BOOLEAN
+DxgkpBootPictureIsElsewhere(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONGLONG Picture)
+{
+    PCM_PARTIAL_RESOURCE_LIST List;
+    PCI_COMMON_HEADER Config;
+    PCI_SLOT_NUMBER Slot;
+    ULONGLONG Base, Nearest = 0;
+    ULONG Bus, Device, Function, Bar, Length, i;
+    BOOLEAN Ours = TRUE;
+
+    PAGED_CODE();
+
+    /* The easy answer: it is in one of our own windows */
+    if (Adapter->TranslatedResources != NULL && Adapter->TranslatedResources->Count != 0)
+    {
+        List = &Adapter->TranslatedResources->List[0].PartialResourceList;
+        for (i = 0; i < List->Count; i++)
+        {
+            if (List->PartialDescriptors[i].Type == CmResourceTypeMemory &&
+                Picture >= (ULONGLONG)List->PartialDescriptors[i].u.Memory.Start.QuadPart &&
+                Picture - List->PartialDescriptors[i].u.Memory.Start.QuadPart <
+                    List->PartialDescriptors[i].u.Memory.Length)
+            {
+                return FALSE;
+            }
+        }
+    }
+
+    if (!Adapter->PciBusSlotCached)
+        return FALSE;
+
+    for (Bus = 0; Bus < 256; Bus++)
+    for (Device = 0; Device < PCI_MAX_DEVICES; Device++)
+    for (Function = 0; Function < PCI_MAX_FUNCTION; Function++)
+    {
+        Slot.u.AsULONG = 0;
+        Slot.u.bits.DeviceNumber = Device;
+        Slot.u.bits.FunctionNumber = Function;
+
+        Length = HalGetBusData(PCIConfiguration, Bus, Slot.u.AsULONG, &Config, sizeof(Config));
+        if (Length < sizeof(Config) || Config.VendorID == PCI_INVALID_VENDORID)
+        {
+            if (Function == 0)
+                break;
+            continue;
+        }
+
+        if (Config.BaseClass == PCI_CLASS_DISPLAY_CTLR &&
+            PCI_CONFIGURATION_TYPE(&Config) == PCI_DEVICE_TYPE)
+        {
+            for (Bar = 0; Bar < PCI_TYPE0_ADDRESSES; Bar++)
+            {
+                ULONG Low = Config.u.type0.BaseAddresses[Bar];
+
+                if (Low & PCI_ADDRESS_IO_SPACE)
+                    continue;
+
+                Base = Low & PCI_ADDRESS_MEMORY_ADDRESS_MASK;
+                if ((Low & PCI_ADDRESS_MEMORY_TYPE_MASK) == PCI_TYPE_64BIT &&
+                    Bar + 1 < PCI_TYPE0_ADDRESSES)
+                {
+                    Base |= (ULONGLONG)Config.u.type0.BaseAddresses[++Bar] << 32;
+                }
+
+                if (Base > Nearest && Base <= Picture)
+                {
+                    Nearest = Base;
+                    Ours = (Bus == Adapter->PciBusNumber &&
+                            Device == Adapter->PciSlotNumber.u.bits.DeviceNumber &&
+                            Function == Adapter->PciSlotNumber.u.bits.FunctionNumber);
+                }
+            }
+        }
+
+        if (Function == 0 && !PCI_MULTIFUNCTION_DEVICE(&Config))
+            break;
+    }
+
+    return !Ours;
+}
+
 NTSTATUS
 APIENTRY
 DxgkCbAcquirePostDisplayOwnership(
@@ -2554,6 +2585,18 @@ DxgkCbAcquirePostDisplayOwnership(
                 DXGKRNL_TRACE("DxgkCbAcquirePostDisplayOwnership: boot display "
                               "already owned by adapter %p — fallback yields\n",
                               Owner);
+                return STATUS_SUCCESS;
+            }
+
+            /* A second card: the picture stays where it is, start from nothing */
+            if (InbvHasValidGopFrameBuffer() && InbvGetGopFrameBufferInfo(&Fb)
+                    ? DxgkpBootPictureIsElsewhere(Claimant, Fb.FrameBufferBase.QuadPart)
+                    : (!DxgkpHasVbeDispi(Claimant) &&
+                       Owner->MiniportContext != NULL &&
+                       !Owner->MiniportContext->IsBasicDisplayFallback))
+            {
+                DXGKRNL_TRACE("DxgkCbAcquirePostDisplayOwnership: the boot picture "
+                              "is on another card, adapter %p keeps it\n", Owner);
                 return STATUS_SUCCESS;
             }
 
@@ -2759,6 +2802,28 @@ DxgkCbAcquirePostDisplayOwnership(
                   DxgkpTraceElapsedUs(TotalStart100ns));
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * DxgkCbAcquirePostDisplayOwnership2
+ *
+ * The same, and says whether the picture may be trusted. It may only when
+ * nobody drew over the firmware's work, and by now somebody always has.
+ */
+static
+NTSTATUS
+APIENTRY
+DxgkCbAcquirePostDisplayOwnership2(
+    _In_ HANDLE DeviceHandle,
+    _Out_ PDXGK_DISPLAY_INFORMATION DisplayInformation,
+    _Out_ PDXGK_DISPLAY_OWNERSHIP_FLAGS Flags)
+{
+    if (DisplayInformation == NULL || Flags == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Flags->Value = 0;
+    Flags->FrameBufferState = FrameBufferStateUnknown;
+    return DxgkCbAcquirePostDisplayOwnership(DeviceHandle, DisplayInformation);
 }
 
 static BOOLEAN
@@ -3128,6 +3193,7 @@ DxgkAdapterStart(
     /* Build the start-info block. */
     RtlZeroMemory(&StartInfo, sizeof(StartInfo));
     StartInfo.RequiredDmaQueueEntry = 32;
+    ExUuidCreate(&StartInfo.AdapterGuid);
     /* Assign a unique LUID for this adapter and persist it. */
     {
         static LONG NextLuid = 0x10000;
@@ -3299,6 +3365,15 @@ DxgkAdapterStart(
         Adapter->AllocatedResources  = NULL;
         Adapter->TranslatedResources = NULL;
         return Status;
+    }
+
+    /* Full drivers get their jobs from the scheduler. */
+    Status = DxgkSchedStart(Adapter);
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkAdapterStart: no job scheduler, 0x%08lX\n", Status);
+        /* The card still shows the desktop the simple way. */
+        Status = STATUS_SUCCESS;
     }
 
     /*
@@ -3496,6 +3571,7 @@ DxgkAdapterStop(
 
     DxgkDestroySharedPrimary(Adapter);
     DxgkReleaseTrackedDmaBuffers(Adapter);
+    DxgkSchedStop(Adapter);
 
     /* Tear down the video memory manager. */
     DxgkVidMmTeardownAdapter(Adapter);
@@ -3665,6 +3741,9 @@ DxgkAdapterRemove(
     }
 
     Adapter->State = DxgkAdapterStateRemoved;
+
+    if (Adapter->DeviceRegistryPath.Buffer != NULL)
+        ExFreePoolWithTag(Adapter->DeviceRegistryPath.Buffer, TAG_DXGK_REGISTRY);
 
     /* The DeviceExtension (Adapter) is freed by IoDeleteDevice below. */
     IoDeleteDevice(Adapter->FunctionalDeviceObject);
@@ -4550,10 +4629,52 @@ DxgkInitializeEx(
 }
 
 /*
+ * DxgkpInitDataSize
+ *
+ * How long is a miniport's DRIVER_INITIALIZATION_DATA? The structure has no
+ * size field; the documentation says for every member with which interface
+ * version it arrived. Reading further than that would take whatever lies
+ * behind the table for functions.
+ */
+static
+ULONG
+DxgkpInitDataSize(
+    _In_ ULONG Version)
+{
+    static const struct { ULONG Version; ULONG Slots; } Known[] =
+    {
+        { 0x11000, 193 }, /* WDDM 3.2: DxgkDdiCreateMemoryBasis and on */
+        { 0x10000, 172 }, /* WDDM 3.1: DxgkDdiCreateNativeFence */
+        { 0x0F000, 162 }, /* WDDM 3.0: DxgkDdiSetAllocationBackingStore */
+        { 0x0E000, 158 }, /* WDDM 2.9: DxgkDdiSetFlipQueueLogBuffer */
+        { 0x0C000, 154 }, /* WDDM 2.7: DxgkDdiControlInterrupt3 */
+        { 0x0B000, 153 }, /* WDDM 2.6: DxgkDdiSaveMemoryForHotUpdate */
+        { 0x0A000, 149 }, /* WDDM 2.5: DxgkDdiSignalMonitoredFence */
+        { 0x09000, 144 }, /* WDDM 2.4: DxgkDdiSetSchedulingLogBuffer */
+        { 0x08000, 132 }, /* WDDM 2.3: DxgkDdiUpdateHwContextState */
+        { 0x07000, 129 }, /* WDDM 2.2: DxgkDdiCreateHwContext */
+        { 0x06000, 110 }, /* WDDM 2.1: DxgkDdiCheckMultiPlaneOverlaySupport3 */
+        { 0x05000, 104 }, /* WDDM 2.0: DxgkDdiRenderGdi */
+        { 0x04000,  89 }, /* WDDM 1.3: DxgkDdiGetNodeMetadata */
+        { 0x03000,  83 }, /* WDDM 1.2: DxgkDdiSetPowerComponentFState */
+        { 0x02000,  71 }, /* WDDM 1.1: DxgkDdiRenderKm */
+    };
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Known); i++)
+    {
+        if (Version >= Known[i].Version)
+            return Known[i].Slots * sizeof(PVOID);
+    }
+
+    return DXGKRNL_DRIVER_INIT_DATA_MIN_SIZE;
+}
+
+/*
  * DxgkInitialize
  *
- * Simplified wrapper around DxgkInitializeEx.  Passes sizeof of the local
- * DRIVER_INITIALIZATION_DATA definition as the size parameter.
+ * Simplified wrapper around DxgkInitializeEx.  The table's size comes from
+ * the interface version the miniport was built for.
  * Exported by dxgkrnl.sys; called from WDDM miniport DriverEntry routines
  * that do not know about DxgkInitializeEx.
  *
@@ -4568,7 +4689,8 @@ DxgkInitialize(
 {
     return DxgkInitializeEx(DriverObject,
                             RegistryPath,
-                            sizeof(DRIVER_INITIALIZATION_DATA),
+                            DriverInitializationData ?
+                                DxgkpInitDataSize(DriverInitializationData->Version) : 0,
                             DriverInitializationData);
 }
 

@@ -24,9 +24,12 @@
 #include <shlwapi.h>
 #include <tzlib.h>
 #include <strsafe.h>
+#include <winioctl.h>
+#include <reactos/pawwifi.h>
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _REGISTRATIONDATA
 {
@@ -619,7 +622,8 @@ DoWriteInstallationType(INSTALLATION_TYPE nOption)
     }
 
     /* write Control Windows CSDVersion */
-    dwValue = pData->CSDVersion;
+    /* Windows 10 has no service packs, installers and drivers get confused by one */
+    dwValue = (SharedUserData->NtMajorVersion >= 10) ? 0 : pData->CSDVersion;
     cbData = sizeof(dwValue);
     error = RegSetValueExW(hKey, L"CSDVersion", 0, REG_DWORD, (const BYTE *)&dwValue, cbData);
     if (error)
@@ -2002,11 +2006,64 @@ static struct ThemeInfo
     { MAKEINTRESOURCE(IDB_RAINYWINDOW), IDS_RAINYWINDOW, L"themes\\rainywindow\\rainywindow.msstyles" },
     { MAKEINTRESOURCE(IDB_COPPERCOAT), IDS_COPPERCOAT, L"themes\\coppercoat\\coppercoat.msstyles" },
     { MAKEINTRESOURCE(IDB_FRESHTRACKS), IDS_FRESHTRACKS, L"themes\\freshtracks\\freshtracks.msstyles" },
-    { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
-    { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
-    { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },
-    { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
+
+/* One look in the list. The chosen one gets a ring instead of a veil over its picture */
+static VOID
+DrawThemeItem(HWND hListView, HDC hdc, INT iItem)
+{
+    HIMAGELIST himl = ListView_GetImageList(hListView, LVSIL_NORMAL);
+    BOOL bChosen = !!(ListView_GetItemState(hListView, iItem, LVIS_SELECTED) & LVIS_SELECTED);
+    COLORREF crText = GetSysColor(bChosen ? COLOR_HOTLIGHT : COLOR_BTNTEXT);
+    WCHAR Name[100] = L"";
+    RECT rcIcon, rcLabel;
+    INT cx = 0, cy = 0, i;
+
+    rcIcon.left = LVIR_ICON;
+    rcLabel.left = LVIR_LABEL;
+    if (!SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcIcon) ||
+        !SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcLabel))
+        return;
+
+    ImageList_GetIconSize(himl, &cx, &cy);
+    rcIcon.left += (rcIcon.right - rcIcon.left - cx) / 2;
+    rcIcon.right = rcIcon.left + cx;
+    rcIcon.top = rcIcon.bottom - cy;
+    ImageList_Draw(himl, iItem, hdc, rcIcon.left, rcIcon.top, ILD_NORMAL);
+    if (bChosen)
+    {
+        HBRUSH hBrush = CreateSolidBrush(crText);
+
+        for (i = 0; i < 3; i++)
+        {
+            FrameRect(hdc, &rcIcon, hBrush);
+            InflateRect(&rcIcon, -1, -1);
+        }
+        DeleteObject(hBrush);
+    }
+
+    ListView_GetItemText(hListView, iItem, 0, Name, _countof(Name));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, crText);
+    DrawTextW(hdc, Name, -1, &rcLabel, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+}
+
+/* The wallpapers of the looks are JPEG files. The part that reads them is only
+ * registered with all the others, after this page, so that is done here already */
+static VOID
+RegisterPictureReader(VOID)
+{
+    HRESULT (WINAPI *pDllRegisterServer)(VOID);
+    HMODULE hModule = LoadLibraryW(L"windowscodecs.dll");
+
+    if (!hModule)
+        return;
+
+    pDllRegisterServer = (PVOID)GetProcAddress(hModule, "DllRegisterServer");
+    if (pDllRegisterServer)
+        pDllRegisterServer();
+    FreeLibrary(hModule);
+}
 
 static INT_PTR CALLBACK
 ThemePageDlgProc(HWND hwndDlg,
@@ -2014,6 +2071,7 @@ ThemePageDlgProc(HWND hwndDlg,
                     WPARAM wParam,
                     LPARAM lParam)
 {
+    static BOOL bChooseOnly = FALSE;
     PSETUPDATA SetupData;
     LPNMLISTVIEW pnmv;
 
@@ -2028,6 +2086,7 @@ ThemePageDlgProc(HWND hwndDlg,
             HIMAGELIST himl;
             DWORD n;
             LVITEM lvi = {0};
+            RECT rcList;
 
             /* Save pointer to the global setup data */
             SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
@@ -2036,15 +2095,16 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(180, 163, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(PawStrip_Scale(110), PawStrip_Scale(69), ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
             {
                 WCHAR DisplayName[100] = {0};
                 /* Load the bitmap */
-                HANDLE image = LoadImageW(hDllInstance, Themes[n].PreviewBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(110), PawStrip_Scale(69));
                 ImageList_AddMasked(himl, image, RGB(255,0,255));
+                DeleteObject(image);
 
                 /* Load the string */
                 LoadStringW(hDllInstance, Themes[n].DisplayName, DisplayName, ARRAYSIZE(DisplayName));
@@ -2062,18 +2122,49 @@ ThemePageDlgProc(HWND hwndDlg,
             /* Transparent background */
             ListView_SetBkColor(hListView, CLR_NONE);
             ListView_SetTextBkColor(hListView, CLR_NONE);
-            /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            /* Four in a row */
+            GetClientRect(hListView, &rcList);
+            ListView_SetIconSpacing(hListView,
+                                    (rcList.right - GetSystemMetrics(SM_CXVSCROLL)) / 4,
+                                    PawStrip_Scale(69 + 28));
+
+            RegisterPictureReader();
+
+            /* The first one is in use already. Whoever just clicks Next keeps it */
+            bChooseOnly = TRUE;
+            ListView_SetItemState(hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            bChooseOnly = FALSE;
             break;
         }
 
         case WM_NOTIFY:
             switch (((LPNMHDR)lParam)->code)
             {
+                case NM_CUSTOMDRAW:
+                {
+                    LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
+                    LONG_PTR Result = CDRF_DODEFAULT;
+
+                    if (pcd->nmcd.hdr.idFrom != IDC_THEMEPICKER)
+                        break;
+                    if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+                    {
+                        Result = CDRF_NOTIFYITEMDRAW;
+                    }
+                    else if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
+                    {
+                        DrawThemeItem(pcd->nmcd.hdr.hwndFrom, pcd->nmcd.hdc, (INT)pcd->nmcd.dwItemSpec);
+                        Result = CDRF_SKIPDEFAULT;
+                    }
+                    SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, Result);
+                    return TRUE;
+                }
+
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
-                    if ((pnmv->uChanged & LVIF_STATE) && (pnmv->uNewState & LVIS_SELECTED))
+                    if (!bChooseOnly && (pnmv->uChanged & LVIF_STATE) &&
+                        (pnmv->uNewState & LVIS_SELECTED) && !(pnmv->uOldState & LVIS_SELECTED))
                     {
                         int iTheme = pnmv->iItem;
                         DPRINT1("Selected theme: %u\n", Themes[iTheme].DisplayName);
@@ -2088,6 +2179,9 @@ ThemePageDlgProc(HWND hwndDlg,
                         {
                             EnableVisualTheme(hwndDlg, Themes[iTheme].ThemeFile);
                         }
+
+                        /* Show it right away: the wallpaper, and all of this window */
+                        RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
                     }
                     break;
                 case PSN_SETACTIVE:
@@ -2101,6 +2195,125 @@ ThemePageDlgProc(HWND hwndDlg,
                     break;
 
                 case PSN_WIZNEXT:
+                    break;
+
+                case PSN_WIZBACK:
+                    SetupData->UnattendSetup = FALSE;
+                    break;
+
+                default:
+                    break;
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    return FALSE;
+}
+
+#define EXTRAS_KEY  L"SOFTWARE\\Rune Paw\\PawOS\\Extras"
+
+/* Starts one of our programs beside Setup. It doesn't need the desktop. */
+static VOID
+StartBeside(HWND hwndDlg, LPCWSTR Command)
+{
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInformation;
+    WCHAR CommandLine[MAX_PATH + 40];
+    UINT Length = GetSystemDirectoryW(CommandLine, MAX_PATH);
+
+    if (!Length || Length >= MAX_PATH ||
+        FAILED(StringCchPrintfW(CommandLine + Length, _countof(CommandLine) - Length, L"\\%s", Command)))
+        return;
+    if (CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInformation))
+    {
+        CloseHandle(ProcessInformation.hThread);
+        CloseHandle(ProcessInformation.hProcess);
+    }
+}
+
+/* The part about Wi-Fi is only there if a Wi-Fi driver is. It may come late, so this gets asked again and again. */
+static VOID
+ShowWifi(HWND hwndDlg)
+{
+    WCHAR Text[200];
+    PAWWIFI_STATE State = { 0 };
+    DWORD Got;
+    HANDLE hWifi = CreateFileW(PAWWIFI_DEVICE, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_EXISTING, 0, NULL);
+    INT Show = hWifi != INVALID_HANDLE_VALUE ? SW_SHOW : SW_HIDE;
+
+    if (hWifi != INVALID_HANDLE_VALUE)
+    {
+        if (DeviceIoControl(hWifi, IOCTL_PAWWIFI_STATE, NULL, 0, &State, sizeof(State), &Got, NULL) &&
+            State.State == PAWWIFI_ON && !GetWindowLongPtrW(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), GWLP_USERDATA) &&
+            LoadStringW(hDllInstance, IDS_EXTRAS_JOINED, Text, _countof(Text)))
+        {
+            SetWindowLongPtrW(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), GWLP_USERDATA, 1);
+            SetDlgItemTextW(hwndDlg, IDC_EXTRAS_WIFITEXT, Text);
+        }
+        CloseHandle(hWifi);
+    }
+    ShowWindow(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFITEXT), Show);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), Show);
+}
+
+/* Files that belong to others. Setup only writes down the answer, "pawextra /quiet" gets them after the first start.
+ * So nothing here waits for the internet, and Setup can run twice. */
+static INT_PTR CALLBACK
+ExtrasPageDlgProc(HWND hwndDlg,
+                  UINT uMsg,
+                  WPARAM wParam,
+                  LPARAM lParam)
+{
+    PSETUPDATA SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
+    DWORD Wanted = 0, Size = sizeof(Wanted);
+
+    switch (uMsg)
+    {
+        case WM_INITDIALOG:
+            SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
+            SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
+            SHGetValueW(HKEY_LOCAL_MACHINE, EXTRAS_KEY, L"Wanted", NULL, &Wanted, &Size);
+            CheckDlgButton(hwndDlg, IDC_EXTRAS_GET, Wanted == 1 ? BST_CHECKED : BST_UNCHECKED);
+            break;
+
+        case WM_COMMAND:
+            if (HIWORD(wParam) != BN_CLICKED)
+                break;
+            if (LOWORD(wParam) == IDC_EXTRAS_ABOUT)
+                StartBeside(hwndDlg, L"pawextra.exe /about");
+            else if (LOWORD(wParam) == IDC_EXTRAS_WIFI)
+                StartBeside(hwndDlg, L"pawwifi.exe");
+            break;
+
+        case WM_TIMER:
+            ShowWifi(hwndDlg);
+            break;
+
+        case WM_NOTIFY:
+            switch (((LPNMHDR)lParam)->code)
+            {
+                case PSN_SETACTIVE:
+                    if (SetupData->UnattendSetup)
+                    {
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, SetupData->uFirstNetworkWizardPage);
+                        return TRUE;
+                    }
+                    PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
+                    ShowWifi(hwndDlg);
+                    SetTimer(hwndDlg, 1, 2000, NULL);
+                    break;
+
+                case PSN_KILLACTIVE:
+                    KillTimer(hwndDlg, 1);
+                    break;
+
+                case PSN_WIZNEXT:
+                    Wanted = IsDlgButtonChecked(hwndDlg, IDC_EXTRAS_GET) == BST_CHECKED;
+                    SHSetValueW(HKEY_LOCAL_MACHINE, EXTRAS_KEY, L"Wanted", REG_DWORD, &Wanted, sizeof(Wanted));
                     break;
 
                 case PSN_WIZBACK:
@@ -2549,9 +2762,9 @@ ProcessPageDlgProc(HWND hwndDlg,
             SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
             ShowDlgItem(hwndDlg, IDC_TASKTEXT5, SW_HIDE);
             ShowDlgItem(hwndDlg, IDC_CHECK5, SW_HIDE);
-            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, 16, 16, 0);
-            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, 16, 16, 0);
-            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, 16, 16, 0);
+            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
             s_hNormalFont = (HFONT)SendDlgItemMessage(hwndDlg, IDC_TASKTEXT1, WM_GETFONT, 0, 0);
             break;
         }
@@ -3551,7 +3764,7 @@ InstallWizard(VOID)
     PSETUPDATA pSetupData = NULL;
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
-    DWORD dwPageCount = 9, dwNetworkPageCount = 0;
+    DWORD dwPageCount = 10, dwNetworkPageCount = 0;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
 
@@ -3661,6 +3874,14 @@ InstallWizard(VOID)
     psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_THEMESELECTIONSUBTITLE);
     psp.pfnDlgProc = ThemePageDlgProc;
     psp.pszTemplate = MAKEINTRESOURCE(IDD_THEMEPAGE);
+    phpage[nPages++] = CreatePropertySheetPage(&psp);
+
+    /* Create the page about files that belong to others */
+    psp.dwFlags = PSP_DEFAULT | PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE;
+    psp.pszHeaderTitle = MAKEINTRESOURCE(IDS_EXTRASTITLE);
+    psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_EXTRASSUBTITLE);
+    psp.pfnDlgProc = ExtrasPageDlgProc;
+    psp.pszTemplate = MAKEINTRESOURCE(IDD_EXTRASPAGE);
     phpage[nPages++] = CreatePropertySheetPage(&psp);
 
     pSetupData->uFirstNetworkWizardPage = IDD_PROCESSPAGE;

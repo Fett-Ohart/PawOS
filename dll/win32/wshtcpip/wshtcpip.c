@@ -204,6 +204,14 @@ GetTdiTypeId(
                  *TdiId = AO_OPTION_IP_UCASTIF;
                  return;
 
+             case IP_MULTICAST_IF:
+                 *TdiId = AO_OPTION_MCASTIF;
+                 return;
+
+             case IP_MULTICAST_TTL:
+                 *TdiId = AO_OPTION_MCASTTTL;
+                 return;
+
              default:
                 break;
           }
@@ -288,6 +296,19 @@ WSHGetSocketInformation(
 
                     /* Returned exactly as it was set: network byte order */
                     *(DWORD*)OptionValue = Context->UnicastIf;
+                    *OptionLength = sizeof(DWORD);
+                    return NO_ERROR;
+
+                case IP_MULTICAST_IF:
+                case IP_MULTICAST_TTL:
+                    if (*OptionLength < sizeof(DWORD))
+                    {
+                        *OptionLength = sizeof(DWORD);
+                        return WSAEFAULT;
+                    }
+
+                    *(DWORD*)OptionValue = (OptionName == IP_MULTICAST_IF) ?
+                                           Context->MulticastIf : Context->MulticastTtl;
                     *OptionLength = sizeof(DWORD);
                     return NO_ERROR;
 
@@ -434,6 +455,7 @@ static
 INT
 SendSocketRequest(
     _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiAddressObjectHandle,
     _In_opt_ HANDLE TdiConnectionObjectHandle,
     _In_ PTCP_REQUEST_SET_INFORMATION_EX Info)
 {
@@ -442,7 +464,7 @@ SendSocketRequest(
 
     if (Info->ID.toi_type == INFO_TYPE_CONNECTION && TdiConnectionObjectHandle &&
         DeviceIoControl(TdiConnectionObjectHandle,
-                        IOCTL_TCP_SET_INFORMATION_EX,
+                        IOCTL_TCP_WSH_SET_INFORMATION_EX,
                         Info,
                         RequestSize,
                         NULL,
@@ -451,6 +473,20 @@ SendSocketRequest(
                         NULL))
     {
         return NO_ERROR;
+    }
+
+    /* The socket's own address file says which one is meant. The number below
+     * is only a guess when several programs open sockets at once */
+    if (Info->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT && TdiAddressObjectHandle)
+    {
+        return DeviceIoControl(TdiAddressObjectHandle,
+                               IOCTL_TCP_SET_INFORMATION_EX,
+                               Info,
+                               RequestSize,
+                               NULL,
+                               0,
+                               &BytesReturned,
+                               NULL) ? NO_ERROR : WSAEINVAL;
     }
 
     if (Context->AddrFileEntityType == 0)
@@ -463,7 +499,7 @@ SendSocketRequest(
     Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
     Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
 
-    return SendRequest(Info, RequestSize, IOCTL_TCP_SET_INFORMATION_EX);
+    return SendRequest(Info, RequestSize, IOCTL_TCP_WSH_SET_INFORMATION_EX);
 }
 
 /* Sends everything that was set before the socket was ready for it */
@@ -471,6 +507,7 @@ static
 VOID
 SendQueuedRequests(
     _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiAddressObjectHandle,
     _In_opt_ HANDLE TdiConnectionObjectHandle)
 {
     PQUEUED_REQUEST QueuedRequest, NextQueuedRequest;
@@ -480,7 +517,7 @@ SendQueuedRequests(
 
     while (QueuedRequest)
     {
-        SendSocketRequest(Context, TdiConnectionObjectHandle, QueuedRequest->Info);
+        SendSocketRequest(Context, TdiAddressObjectHandle, TdiConnectionObjectHandle, QueuedRequest->Info);
 
         NextQueuedRequest = QueuedRequest->Next;
 
@@ -587,7 +624,7 @@ WSHIoctl(
             return 0;
         }
 
-        res = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
+        res = SendSocketRequest(Context, TdiAddressObjectHandle, TdiConnectionObjectHandle, Info);
 
         HeapFree(GetProcessHeap(), 0, Info);
         return res;
@@ -629,7 +666,7 @@ SendRequest(
     HANDLE TcpCC;
     DWORD BytesReturned;
 
-    if (openTcpFile(&TcpCC, FILE_READ_DATA | FILE_WRITE_DATA) != STATUS_SUCCESS)
+    if (openTcpFile(&TcpCC, FILE_READ_DATA) != STATUS_SUCCESS)
         return WSAEINVAL;
 
     Success = DeviceIoControl(TcpCC,
@@ -717,7 +754,7 @@ WSHNotify(
 
             Context->SocketState = SocketStateBound;
 
-            SendQueuedRequests(Context, TdiConnectionObjectHandle);
+            SendQueuedRequests(Context, TdiAddressObjectHandle, TdiConnectionObjectHandle);
             break;
 
         case WSH_NOTIFY_LISTEN:
@@ -730,7 +767,7 @@ WSHNotify(
             DPRINT("WSHNotify: %s\n",
                    NotifyEvent == WSH_NOTIFY_CONNECT ? "WSH_NOTIFY_CONNECT" : "WSH_NOTIFY_ACCEPT");
             Context->SocketState = SocketStateConnected;
-            SendQueuedRequests(Context, TdiConnectionObjectHandle);
+            SendQueuedRequests(Context, TdiAddressObjectHandle, TdiConnectionObjectHandle);
             break;
 
         case WSH_NOTIFY_CONNECT_ERROR:
@@ -880,6 +917,7 @@ WSHOpenSocket2(
     Context->Protocol      = *Protocol;
     Context->Flags         = Flags;
     Context->SocketState   = SocketStateCreated;
+    Context->MulticastTtl  = 1;
 
     *HelperDllSocketContext = Context;
     *NotificationEvents = WSH_NOTIFY_CLOSE |
@@ -977,6 +1015,25 @@ WSHSetSocketInformation(
                     Context->UnicastIf = *(DWORD*)OptionValue;
                     break;
 
+                case IP_MULTICAST_IF:
+                    if (OptionLength < sizeof(DWORD))
+                        return WSAEFAULT;
+                    /* Remember it for WSHGetSocketInformation and send it to TCPIP */
+                    Context->MulticastIf = *(DWORD*)OptionValue;
+                    break;
+
+                case IP_MULTICAST_TTL:
+                    /* Windows takes a single byte here too */
+                    if (OptionLength < (INT)sizeof(BYTE))
+                        return WSAEFAULT;
+                    Context->MulticastTtl = (OptionLength >= (INT)sizeof(DWORD)) ?
+                                            *(DWORD*)OptionValue : *(BYTE*)OptionValue;
+                    if (Context->MulticastTtl > 255)
+                        return WSAEINVAL;
+                    OptionValue = (PCHAR)&Context->MulticastTtl;
+                    OptionLength = sizeof(DWORD);
+                    break;
+
                 default:
                     /* Invalid option -- FIXME */
                     DPRINT1("Set: Received unsupported IPPROTO_IP option %d\n", OptionName);
@@ -1032,7 +1089,10 @@ WSHSetSocketInformation(
         *(PULONG)Info->Buffer = RtlUlongByteSwap(*(PULONG)OptionValue);
     }
 
-    if (Context->SocketState == SocketStateCreated || Context->SocketState == SocketStateBound)
+    /* What belongs to the connection waits for it, the rest only for bind():
+     * a UDP socket never gets any further than that */
+    if (Context->SocketState == SocketStateCreated ||
+        (Context->SocketState == SocketStateBound && TdiType == INFO_TYPE_CONNECTION))
     {
         if (Context->RequestQueue)
         {
@@ -1069,7 +1129,7 @@ WSHSetSocketInformation(
         return 0;
     }
 
-    Status = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
+    Status = SendSocketRequest(Context, TdiAddressObjectHandle, TdiConnectionObjectHandle, Info);
 
     HeapFree(GetProcessHeap(), 0, Info);
 

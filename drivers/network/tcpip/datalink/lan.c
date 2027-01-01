@@ -36,6 +36,22 @@ typedef struct _LAN_WQ_ITEM {
     BOOLEAN LegacyReceive;
 } LAN_WQ_ITEM, *PLAN_WQ_ITEM;
 
+/*
+ * Received packets wait here for a worker thread. Only one works on each queue, and an adapter
+ * always uses the same, so that its packets are handled in the order they came in. With a work
+ * item for each packet, several threads worked on them at once: TCP saw them out of order, and
+ * a datagram that arrived while the one before was being handed over found nobody to take it.
+ */
+typedef struct _LAN_RECEIVE_QUEUE {
+    WORK_QUEUE_ITEM WorkItem;
+    LIST_ENTRY Packets;
+    KSPIN_LOCK Lock;
+    BOOLEAN Working;
+} LAN_RECEIVE_QUEUE, *PLAN_RECEIVE_QUEUE;
+
+static LAN_RECEIVE_QUEUE LanReceiveQueues[4];
+static LONG NextReceiveQueue;
+
 typedef struct _RECONFIGURE_CONTEXT {
     ULONG State;
     PLAN_ADAPTER Adapter;
@@ -441,6 +457,38 @@ VOID LanReceiveWorker( PVOID Context ) {
     }
 }
 
+static VOID NTAPI LanReceiveQueueWorker( PVOID Context ) {
+    PLAN_RECEIVE_QUEUE Queue = Context;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+        if (IsListEmpty(&Queue->Packets))
+        {
+            Queue->Working = FALSE;
+            KeReleaseSpinLock(&Queue->Lock, OldIrql);
+            return;
+        }
+        Entry = RemoveHeadList(&Queue->Packets);
+        KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+        LanReceiveWorker(CONTAINING_RECORD(Entry, LAN_WQ_ITEM, ListEntry));
+    }
+}
+
+VOID LanInitReceiveQueues(VOID) {
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(LanReceiveQueues); i++)
+    {
+        InitializeListHead(&LanReceiveQueues[i].Packets);
+        KeInitializeSpinLock(&LanReceiveQueues[i].Lock);
+        ExInitializeWorkItem(&LanReceiveQueues[i].WorkItem, LanReceiveQueueWorker, &LanReceiveQueues[i]);
+    }
+}
+
 VOID LanSubmitReceiveWork(
     NDIS_HANDLE BindingContext,
     PNDIS_PACKET Packet,
@@ -449,18 +497,34 @@ VOID LanSubmitReceiveWork(
     PLAN_WQ_ITEM WQItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(LAN_WQ_ITEM),
                                                 WQ_CONTEXT_TAG);
     PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_RECEIVE_QUEUE Queue = &LanReceiveQueues[Adapter->ReceiveQueue];
+    BOOLEAN Start;
+    KIRQL OldIrql;
 
     TI_DbgPrint(DEBUG_DATALINK,("called\n"));
 
-    if (!WQItem) return;
+    if (!WQItem)
+    {
+        if (LegacyReceive)
+            FreeNdisPacket(Packet);
+        else
+            NdisReturnPackets(&Packet, 1);
+        return;
+    }
 
     WQItem->Packet = Packet;
     WQItem->Adapter = Adapter;
     WQItem->BytesTransferred = BytesTransferred;
     WQItem->LegacyReceive = LegacyReceive;
 
-    if (!ChewCreate( LanReceiveWorker, WQItem ))
-        ExFreePoolWithTag(WQItem, WQ_CONTEXT_TAG);
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    InsertTailList(&Queue->Packets, &WQItem->ListEntry);
+    Start = !Queue->Working;
+    Queue->Working = TRUE;
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+    if (Start)
+        ExQueueWorkItem(&Queue->WorkItem, DelayedWorkQueue);
 }
 
 VOID NTAPI ProtocolTransferDataComplete(
@@ -643,6 +707,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     UNICODE_STRING Gateway = RTL_CONSTANT_STRING(L"DefaultGateway");
     UNICODE_STRING EnableDhcp = RTL_CONSTANT_STRING(L"EnableDHCP");
     UNICODE_STRING InterfaceMetric = RTL_CONSTANT_STRING(L"InterfaceMetric");
+    UNICODE_STRING Mtu = RTL_CONSTANT_STRING(L"MTU");
     UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\");
     UNICODE_STRING TcpipRegistryPath;
     UNICODE_STRING RegistryDataU;
@@ -676,7 +741,9 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     }
     else
     {
-        KeyValueInfoLength = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 16 * sizeof(WCHAR);
+        /* Room for several addresses: each is up to 16 characters with its zero, and the
+         * list ends with one more. Too little room and a PC loses its fixed address */
+        KeyValueInfoLength = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 256 * sizeof(WCHAR);
         KeyValueInfo = ExAllocatePoolWithTag(PagedPool,
                                              KeyValueInfoLength,
                                              KEY_VALUE_TAG);
@@ -699,6 +766,21 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
             Interface->Metric = (UINT)*(PULONG)KeyValueInfo->Data;
             if (Interface->Metric > 9999)
                 Interface->Metric = 9999;
+        }
+
+        /* Read the MTU, for networks that carry less than the adapter could */
+        Interface->WantedMTU = 0;
+        Status = ZwQueryValueKey(ParameterHandle,
+                                 &Mtu,
+                                 KeyValuePartialInformation,
+                                 KeyValueInfo,
+                                 KeyValueInfoLength,
+                                 &Unused);
+        if (NT_SUCCESS(Status) && KeyValueInfo->DataLength == sizeof(ULONG))
+        {
+            Interface->WantedMTU = *(PULONG)KeyValueInfo->Data;
+            if (Interface->WantedMTU < IP_MINIMUM_MTU)
+                Interface->WantedMTU = 0;
         }
 
         /* Read the EnableDHCP entry */
@@ -856,6 +938,8 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
             Adapter->MTU = 1500;
 
         Interface->MTU = Adapter->MTU;
+        if (Interface->WantedMTU != 0 && Interface->WantedMTU < Interface->MTU)
+            Interface->MTU = Interface->WantedMTU;
 
         /* Get maximum packet size */
         NdisStatus = NDISCall(Adapter,
@@ -1570,6 +1654,7 @@ NDIS_STATUS LANRegisterAdapter(
     }
 
     RtlZeroMemory(IF, sizeof(LAN_ADAPTER));
+    IF->ReceiveQueue = (UCHAR)InterlockedIncrement(&NextReceiveQueue) % RTL_NUMBER_OF(LanReceiveQueues);
 
     /* Put adapter in stopped state */
     IF->State = LAN_STATE_STOPPED;

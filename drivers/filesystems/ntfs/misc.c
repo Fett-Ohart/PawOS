@@ -91,10 +91,6 @@ NtfsAllocateIrpContext(PDEVICE_OBJECT DeviceObject,
     if (IrpContext->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL ||
         IrpContext->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
         IrpContext->MajorFunction == IRP_MJ_SHUTDOWN ||
-        IrpContext->MajorFunction == IRP_MJ_PNP ||
-        IrpContext->MajorFunction == IRP_MJ_LOCK_CONTROL ||
-        (IrpContext->MajorFunction == IRP_MJ_DIRECTORY_CONTROL &&
-         IrpContext->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY) ||
         (IrpContext->MajorFunction != IRP_MJ_CLEANUP &&
          IrpContext->MajorFunction != IRP_MJ_CLOSE &&
          IoIsOperationSynchronous(Irp)))
@@ -190,41 +186,6 @@ NtfsLockUserBuffer(IN PIRP Irp,
     _SEH2_END;
 
     return STATUS_SUCCESS;
-}
-
-/**
-* @name NtfsIsValidFileName
-*
-* Checks a single path component against what NTFS stores and Win32 can open.
-*/
-BOOLEAN
-NtfsIsValidFileName(
-    _In_ PCUNICODE_STRING Name)
-{
-    USHORT i;
-
-    if (Name->Length == 0 ||
-        Name->Length > NTFS_MAX_NAME_LENGTH * sizeof(WCHAR) ||
-        (Name->Length % sizeof(WCHAR)) != 0)
-    {
-        return FALSE;
-    }
-
-    if ((Name->Length == sizeof(WCHAR) && Name->Buffer[0] == L'.') ||
-        (Name->Length == 2 * sizeof(WCHAR) && Name->Buffer[0] == L'.' && Name->Buffer[1] == L'.'))
-    {
-        return FALSE;
-    }
-
-    for (i = 0; i < Name->Length / sizeof(WCHAR); i++)
-    {
-        WCHAR Char = Name->Buffer[i];
-
-        if (Char < 0x20 || wcschr(L"\\/:*?\"<>|", Char) != NULL)
-            return FALSE;
-    }
-
-    return TRUE;
 }
 
 /* EOF */

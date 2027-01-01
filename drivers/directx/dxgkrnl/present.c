@@ -48,6 +48,8 @@
 #include "dxgkrnl_private.h"
 #include "vidmm.h"
 #include "present.h"
+#include "context.h"
+#include "sched.h"
 
 #define DXGK_PRESENT_EXEC_LOG_LIMIT  32
 #define DXGK_PRESENT_EXEC_SLOW_US    5000ULL
@@ -209,10 +211,8 @@ DxgkpOpenPresentAllocation(
     OpenArgs.NumAllocations = 1;
     OpenArgs.pOpenAllocation = &OpenInfo;
     OpenArgs.pPrivateDriverData = NULL;
-    OpenArgs.PrivateDriverDataSize = 0;
-    OpenArgs.hResource = (Allocation->Resource != NULL) ?
-                         Allocation->Resource->MiniportHandle : NULL;
-    OpenArgs.ReadOnly = ReadOnly;
+    OpenArgs.PrivateDriverSize = 0;
+    OpenArgs.Flags.ReadOnly = ReadOnly ? 1 : 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiOpenAllocation)(
                  Device->hMiniportDevice,
@@ -293,7 +293,7 @@ DxgkpProgramSharedPrimaryScanout(
     SetSourceAddress.VidPnSourceId = VidPnSourceId;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.FlipImmediate = 1;
 
     TraceSeq = InterlockedIncrement(&g_SharedPrimaryScanoutTraceCount);
@@ -401,6 +401,23 @@ DxgkpRefreshSharedPrimaryScanout(
                                               Entry->PresentId);
 
     *Handled = TRUE;
+    return Status;
+}
+
+NTSTATUS
+DxgkPresentShowPrimary(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKVMM_ALLOCATION Allocation)
+{
+    NTSTATUS Status;
+
+    DxgkSchedEnterDdi(Adapter);
+    Status = DxgkpProgramSharedPrimaryScanout(Adapter,
+                                              Allocation,
+                                              Adapter->SharedPrimaryVidPnSourceId,
+                                              Allocation->Handle,
+                                              0);
+    DxgkSchedLeaveDdi(Adapter);
     return Status;
 }
 
@@ -568,23 +585,8 @@ DxgkpExecuteDodPresent(
     }
     else
     {
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-        SIZE_T Offset = FIELD_OFFSET(DRIVER_INITIALIZATION_DATA,
-                                     DxgkDdiPresentDisplayOnly);
-
-        if (Adapter->MiniportContext->InitDataSize >= Offset + sizeof(PVOID))
-        {
-            PfnPresent = *(PFN_PRESENT_DISPLAY_ONLY *)
-                ((PUCHAR)&Adapter->MiniportContext->InitData + Offset);
-        }
-        else
-        {
-            PfnPresent = NULL;
-        }
-#else
-        /* Win7 full WDDM miniports do not expose PresentDisplayOnly. */
+        /* Full WDDM miniports have no DxgkDdiPresentDisplayOnly. */
         PfnPresent = NULL;
-#endif
     }
 
     if (PfnPresent == NULL)
@@ -761,6 +763,86 @@ DxgkpExecuteCpuPresent(
     return STATUS_SUCCESS;
 }
 
+/*
+ * DxgkpExecuteScheduledPresent
+ *
+ * A present as a job for the GPU, for adapters with a scheduler.
+ */
+static NTSTATUS
+DxgkpExecuteScheduledPresent(
+    _In_ PDXGKRNL_ADAPTER        Adapter,
+    _In_ PDXGKRNL_PRESENT_ENTRY  Entry)
+{
+    DXGKRNL_SCHED_PRESENT Present;
+    PDXGKRNL_CONTEXT Context = NULL, Used;
+    BOOLEAN ToPrimary;
+    NTSTATUS Status;
+
+    ToPrimary = Entry->hDestination != 0 &&
+                (HANDLE)(ULONG_PTR)Entry->hDestination == Adapter->SharedPrimaryAllocationHandle;
+
+    /* The desktop asks for its own picture again. */
+    if (ToPrimary && Entry->hSource == Entry->hDestination)
+        return DxgkSchedDesktopPresent(Adapter, &Entry->DstRect);
+
+    if (Entry->hContext != 0)
+        Context = DxgkReferenceContext(Entry->hContext);
+    Used = (Context != NULL) ? Context : DxgkSchedDesktopContext(Adapter);
+    if (Used == NULL)
+        return STATUS_DEVICE_NOT_READY;
+
+    RtlZeroMemory(&Present, sizeof(Present));
+    if (Entry->hSource != 0)
+        Present.Source = DxgkVidMmReferenceAllocation(Entry->hSource);
+    if (Entry->hDestination != 0)
+        Present.Destination = DxgkVidMmReferenceAllocation(Entry->hDestination);
+
+    if ((Entry->hSource != 0 && (Present.Source == NULL || Present.Source->Adapter != Adapter)) ||
+        (Entry->hDestination != 0 &&
+         (Present.Destination == NULL || Present.Destination->Adapter != Adapter)))
+    {
+        Status = STATUS_INVALID_HANDLE;
+        goto Done;
+    }
+
+    Present.SrcRect = Entry->SrcRect;
+    Present.DstRect = Entry->DstRect;
+    Present.SubRectCount = 1;
+    Present.SubRects = &Present.DstRect;
+    Present.Color = Entry->Color;
+    Present.FlipInterval = Entry->FlipInterval;
+    Present.VidPnSourceId = Entry->VidPnSourceId;
+    if (Entry->Type == DxgkPresentTypeFlip)
+        Present.Flags.Flip = 1;
+    else if (Entry->Type == DxgkPresentTypeColorFill)
+        Present.Flags.ColorFill = 1;
+    else
+        Present.Flags.Blt = 1;
+
+    /* A window's picture with nowhere to go: nothing to copy. */
+    if (Present.Destination == NULL && Entry->Type != DxgkPresentTypeFlip)
+    {
+        Status = STATUS_SUCCESS;
+        goto Done;
+    }
+
+    Status = DxgkSchedPresent(Used, &Present);
+    if (NT_SUCCESS(Status) && ToPrimary && Entry->Type != DxgkPresentTypeFlip)
+    {
+        DxgkSchedWaitContext(Used);
+        Status = DxgkPresentShowPrimary(Adapter, Present.Destination);
+    }
+
+Done:
+    if (Present.Source != NULL)
+        InterlockedDecrement(&Present.Source->Jobs);
+    if (Present.Destination != NULL)
+        InterlockedDecrement(&Present.Destination->Jobs);
+    if (Context != NULL)
+        DxgkReleaseContext(Context);
+    return Status;
+}
+
 /* ========================================================================
  * DxgkpExecuteFullPresent  (private)
  *
@@ -802,6 +884,20 @@ DxgkpExecuteFullPresent(
     LONG TraceSeq;
     NTSTATUS Status;
     BOOLEAN Handled;
+
+    if (Adapter->Sched != NULL)
+    {
+        PDXGKVMM_ALLOCATION Source, Destination;
+
+        /* Allocations the miniport has never heard of are copied by the CPU. */
+        Source = DxgkVidMmHandleToAllocation((HANDLE)(ULONG_PTR)Entry->hSource);
+        Destination = DxgkVidMmHandleToAllocation((HANDLE)(ULONG_PTR)Entry->hDestination);
+        if ((Source == NULL || Source->MiniportHandle != NULL) &&
+            (Destination == NULL || Destination->MiniportHandle != NULL))
+        {
+            return DxgkpExecuteScheduledPresent(Adapter, Entry);
+        }
+    }
 
     Status = DxgkpExecuteCpuPresent(Adapter, Entry, &Handled);
     if (Handled)
@@ -1047,20 +1143,18 @@ DxgkpExecuteFullPresent(
         if (Entry->Type == DxgkPresentTypeFlip)
             SubmitFlags.Flip = 1;
 
-        SubmitArgs.pDmaBuffer = DmaBuffer;
+        SubmitArgs.DmaBufferPhysicalAddress = MmGetPhysicalAddress(DmaBuffer);
         SubmitArgs.DmaBufferSize = DXGK_PRESENT_IMMEDIATE_DMA_BYTES;
         SubmitArgs.pDmaBufferPrivateData = &DmaBufferPrivateData;
         SubmitArgs.DmaBufferPrivateDataSize = sizeof(DmaBufferPrivateData);
         SubmitArgs.DmaBufferSubmissionStartOffset = 0;
         SubmitArgs.DmaBufferSubmissionEndOffset = DmaBytesUsed;
-        SubmitArgs.pAllocationList = SubmitAllocationList;
-        SubmitArgs.AllocationListSize = RTL_NUMBER_OF(SubmitAllocationList);
         SubmitArgs.SubmissionFenceId = SubmissionFenceId;
         SubmitArgs.VidPnSourceId = Entry->VidPnSourceId;
         SubmitArgs.NodeOrdinal = 0;
         SubmitArgs.EngineOrdinal = 0;
         SubmitArgs.hContext = MiniportPresentContext;
-        SubmitArgs.Flags = SubmitFlags.Value;
+        SubmitArgs.Flags = SubmitFlags;
 
         Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(
                      Adapter->MiniportDeviceContext,

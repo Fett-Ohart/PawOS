@@ -29,6 +29,7 @@
 #include <tdi.h>
 #include <afd/shared.h>
 #include <mswsock.h>
+#include <ws2bth.h>
 
 #include <wine/debug.h>
 WINE_DEFAULT_DEBUG_CHANNEL(msafd);
@@ -437,6 +438,15 @@ WSPTransmitFile(
     IN OUT LPOVERLAPPED lpOverlapped,
     IN LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers,
     IN DWORD dwFlags);
+
+INT
+WSPAPI
+WSPRecvMsg(
+    IN SOCKET s,
+    IN OUT LPWSAMSG lpMsg,
+    OUT LPDWORD lpdwNumberOfBytesRecvd,
+    IN OUT LPWSAOVERLAPPED lpOverlapped,
+    IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine);
 
 VOID
 WSPAPI

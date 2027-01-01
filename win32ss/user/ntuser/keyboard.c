@@ -835,6 +835,7 @@ APIENTRY
 NtUserGetAsyncKeyState(INT Key)
 {
     WORD wRet = 0;
+    PTHREADINFO pti;
 
     TRACE("Enter NtUserGetAsyncKeyState\n");
 
@@ -846,6 +847,14 @@ NtUserGetAsyncKeyState(INT Key)
     }
 
     UserEnterExclusive();
+
+    /* What is typed on another desktop (somebody else's, a password) is a secret */
+    pti = PsGetCurrentThreadWin32Thread();
+    if (pti->rpdesk && pti->rpdesk != gpdeskInputDesktop)
+    {
+        UserLeave();
+        return 0;
+    }
 
     if (IS_KEY_DOWN(gafAsyncKeyState, Key))
         wRet |= 0x8000; // If down, windows returns 0x8000.
@@ -1774,14 +1783,14 @@ UserProcessKeyboardInput(
 
         KbdInput.time = 0;
         KbdInput.dwExtraInfo = pKbdInputData->ExtraInformation;
-        UserSendKeyboardInput(&KbdInput, FALSE);
+        AccessKeyboardInput(&KbdInput, wScanCode);
 
         /* E1 keys don't have break code */
         if (pKbdInputData->Flags & KEY_E1)
         {
             /* Send key up event */
             KbdInput.dwFlags |= KEYEVENTF_KEYUP;
-            UserSendKeyboardInput(&KbdInput, FALSE);
+            AccessKeyboardInput(&KbdInput, wScanCode);
         }
     }
 }

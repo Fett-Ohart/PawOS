@@ -4,7 +4,9 @@
 #include "resource.h"
 
 IDB_WATERMARK BITMAP "resources/watermark.bmp"
+2100 BITMAP "resources/watermarkx2.bmp" /* IDB_WATERMARK at 200% */
 IDB_HEADER BITMAP "resources/header.bmp"
+2101 BITMAP "resources/headerx2.bmp" /* IDB_HEADER at 200% */
 
 #include <reactos/manifest_hosted.rc>
 

@@ -60,9 +60,12 @@ void ThemeDestroyWndData(HWND hWnd)
 
     if (pwndData->hTabBackgroundBrush != NULL)
     {
-        CloseThemeData(GetWindowTheme(hWnd));
-
         DeleteObject(pwndData->hTabBackgroundBrush);
+    }
+
+    if (pwndData->hthemeTab)
+    {
+        CloseThemeData(pwndData->hthemeTab);
     }
 
     if (pwndData->hTabBackgroundBmp != NULL)
@@ -212,7 +215,9 @@ void SetThemeRegion(HWND hWnd)
 
     DeleteObject(hrgn1);
 
+    /* win32k keeps a copy of its own */
     g_user32ApiHook.SetWindowRgn(hWnd, hrgn, TRUE);
+    DeleteObject(hrgn);
 }
 
 int OnPostWinPosChanged(HWND hWnd, WINDOWPOS* pWinPos)
@@ -340,6 +345,16 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             break;
         }
+        case WM_SETTINGCHANGE:
+        {
+            /* Another wallpaper lies behind the glass now */
+            if (wParam == SPI_SETDESKWALLPAPER && IsAppThemed() && !(GetWindowLongW(hWnd, GWL_STYLE) & WS_CHILD))
+            {
+                UXTHEME_GlassReset();
+                RedrawWindow(hWnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            }
+            break;
+        }
         case WM_THEMECHANGED:
         {
             PWND_DATA pwndData = ThemeGetWndData(hWnd);
@@ -360,6 +375,12 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
             {
                 DeleteObject(pwndData->hTabBackgroundBmp);
                 pwndData->hTabBackgroundBmp = NULL;
+            }
+
+            if (pwndData->hthemeTab)
+            {
+                CloseThemeData(pwndData->hthemeTab);
+                pwndData->hthemeTab = NULL;
             }
 
             if (pwndData->hthemeWindow)
@@ -406,7 +427,12 @@ ThemePostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR
     {
         case WM_WINDOWPOSCHANGED:
         {
-            return OnPostWinPosChanged(hWnd, (WINDOWPOS*)lParam);
+            int ret = OnPostWinPosChanged(hWnd, (WINDOWPOS*)lParam);
+
+            /* A moved window has another piece of the desktop behind it */
+            if (!(((WINDOWPOS*)lParam)->flags & SWP_NOMOVE))
+                ThemeGlassFrameMoved(hWnd);
+            return ret;
         }
         case WM_NCDESTROY:
         {
@@ -543,6 +569,7 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             HDC hdc = (HDC)wParam;
             HBRUSH* phbrush = (HBRUSH*)ret;
             HTHEME hTheme;
+            PWND_DATA pwndData;
             WCHAR controlClass[32];
 
             /* An app that didn't pick a text color gets the theme's one */
@@ -565,10 +592,15 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             if (!IsThemeDialogTextureEnabled (hWnd))
                 break;
 
-            hTheme = GetWindowTheme(hWnd);
-            if (!hTheme)
-                hTheme = OpenThemeData(hWnd, L"TAB");
+            /* A handle of our own: the one from GetWindowTheme can be from the theme before */
+            pwndData = ThemeGetWndData(hWnd);
+            if (!pwndData)
+                break;
 
+            if (!pwndData->hthemeTab)
+                pwndData->hthemeTab = OpenThemeData(hWnd, L"TAB");
+
+            hTheme = pwndData->hthemeTab;
             if (!hTheme)
                 break;
 

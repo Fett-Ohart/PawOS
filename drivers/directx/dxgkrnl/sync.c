@@ -10,6 +10,8 @@
  */
 
 #include "dxgkrnl_private.h"
+#include "context.h"
+#include "sched.h"
 
 /* Sync-object handles are opaque 32-bit ids tracked in a validated list. */
 static ULONG DxgkSyncHandleCookie = 0x434E5953; /* "SYNC" */
@@ -253,6 +255,7 @@ DxgkSignalSynchronizationObject(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  Device;
+    PDXGKRNL_CONTEXT Context;
     PDXGKRNL_SYNC_OBJECT SyncObjs[D3DDDI_MAX_OBJECT_SIGNALED];
     D3DKMT_HANDLE DeviceHandle;
     ULONG i;
@@ -276,6 +279,13 @@ DxgkSignalSynchronizationObject(
     {
         return STATUS_INVALID_HANDLE;
     }
+
+    /* The signal comes after everything the context was given so far. */
+    Context = DxgkReferenceContext(pSignalSyncObject->hContext);
+    if (Context == NULL)
+        return STATUS_INVALID_HANDLE;
+    DxgkSchedWaitContext(Context);
+    DxgkReleaseContext(Context);
 
     DeviceHandle = Device->Handle;
     RtlZeroMemory(SyncObjs, sizeof(SyncObjs));

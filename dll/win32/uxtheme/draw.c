@@ -21,12 +21,36 @@
 #include "uxthemep.h"
 
 #include <stdlib.h>
+#include <reactos/pawstrip.h>
 
 /***********************************************************************
  * Defines and global variables
  */
 
 extern ATOM atDialogThemeEnabled;
+
+/* A smooth, smaller copy of a part of a picture with see-through parts */
+static HBITMAP UXTHEME_ShrinkPart(HDC hdc, HBITMAP hbm, const RECT *prc, LONG cx, LONG cy)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), prc->right - prc->left, -(prc->bottom - prc->top), 1, 32, BI_RGB } };
+    HDC hdcFrom = CreateCompatibleDC(hdc), hdcTo = CreateCompatibleDC(hdc);
+    HBITMAP hbmPart = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, NULL, NULL, 0), hbmNew = NULL;
+
+    if (hdcFrom && hdcTo && hbmPart)
+    {
+        HGDIOBJ hOldFrom = SelectObject(hdcFrom, hbm), hOldTo = SelectObject(hdcTo, hbmPart);
+        BOOL ok = BitBlt(hdcTo, 0, 0, prc->right - prc->left, prc->bottom - prc->top, hdcFrom, prc->left, prc->top, SRCCOPY);
+        GdiFlush();
+        SelectObject(hdcFrom, hOldFrom);
+        SelectObject(hdcTo, hOldTo);
+        if (ok)
+            hbmNew = PawPicture_Resize(hbmPart, cx, cy);
+    }
+    if (hbmPart) DeleteObject(hbmPart);
+    if (hdcFrom) DeleteDC(hdcFrom);
+    if (hdcTo) DeleteDC(hdcTo);
+    return hbmNew;
+}
 
 /***********************************************************************/
 
@@ -164,7 +188,7 @@ static PTHEME_PROPERTY UXTHEME_SelectImage(HTHEME hTheme, HDC hdc, int iPartId, 
 
     if(imageselecttype == IST_DPI) {
         int reqdpi = 0;
-        int screendpi = GetDeviceCaps(hdc, LOGPIXELSX);
+        int screendpi = 96; /* the theme is written for 96, art.c makes its pictures bigger */
         for(i=4; i>=0; i--) {
             reqdpi = 0;
             if(SUCCEEDED(GetThemeInt(hTheme, iPartId, iStateId, i + TMT_MINDPI1, &reqdpi))) {
@@ -195,11 +219,10 @@ static PTHEME_PROPERTY UXTHEME_SelectImage(HTHEME hTheme, HDC hdc, int iPartId, 
 
                 lstrcpynW(szPath, fileProp->lpValue, 
                     min(fileProp->dwValueLen+1, sizeof(szPath)/sizeof(szPath[0])));
-                hBmp = MSSTYLES_LoadBitmap(pClass, szPath, &hasAlpha);
-                if(!hBmp) continue;
-
                 GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
                 GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
+                hBmp = MSSTYLES_LoadBitmap(pClass, szPath, imagecount, imagelayout == IL_VERTICAL, &hasAlpha);
+                if(!hBmp) continue;
 
                 GetObjectW(hBmp, sizeof(bmp), &bmp);
                 if(imagelayout == IL_VERTICAL) {
@@ -248,15 +271,14 @@ HRESULT UXTHEME_LoadImage(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, con
         return E_PROP_ID_UNSUPPORTED;
     }
     lstrcpynW(szPath, tp->lpValue, min(tp->dwValueLen+1, sizeof(szPath)/sizeof(szPath[0])));
-    *hBmp = MSSTYLES_LoadBitmap(pClass, szPath, hasImageAlpha);
+    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
+    GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
+    *hBmp = MSSTYLES_LoadBitmap(pClass, szPath, imagecount, imagelayout == IL_VERTICAL, hasImageAlpha);
     if(!*hBmp) {
         TRACE("Failed to load bitmap %s\n", debugstr_w(szPath));
         return HRESULT_FROM_WIN32(GetLastError());
     }
     
-    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
-    GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
-
     imagenum = max (min (imagecount, iStateId), 1) - 1;
     GetObjectW(*hBmp, sizeof(bmp), &bmp);
 
@@ -527,6 +549,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
     BOOL hasAlpha;
     MARGINS sm;
     GDI_DRAW_STREAM DrawStream;
+    HBITMAP hbmSmall = NULL;
 
     hr = UXTHEME_LoadImage(hTheme, hdc, iPartId, iStateId, pRect, FALSE, &bmpSrc, &rcSrc, &hasAlpha);
     if(FAILED(hr)) 
@@ -563,6 +586,35 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         *pRect = rcDst;
     }
 
+    /* PawOS: a picture that only stretches sideways, but is taller than its place (the Start
+     * button on a slim taskbar). Make all of it smaller, or its ends would look squashed. */
+    if (hasAlpha && sizingtype == ST_STRETCH && !sm.cyTopHeight && !sm.cyBottomHeight &&
+        dstSize.y > 0 && dstSize.y < rcSrc.bottom - rcSrc.top)
+    {
+        LONG cx = rcSrc.right - rcSrc.left, cy = rcSrc.bottom - rcSrc.top;
+        LONG cxNew = max(MulDiv(cx, dstSize.y, cy), 1);
+
+        hbmSmall = UXTHEME_ShrinkPart(hdc, bmpSrc, &rcSrc, cxNew, dstSize.y);
+        if (hbmSmall)
+        {
+            bmpSrc = hbmSmall;
+            SetRect(&rcSrc, 0, 0, cxNew, dstSize.y);
+            sm.cxLeftWidth = MulDiv(sm.cxLeftWidth, dstSize.y, cy);
+            sm.cxRightWidth = MulDiv(sm.cxRightWidth, dstSize.y, cy);
+        }
+    }
+
+    /* PawOS: ends that fill the whole picture leave no middle to stretch, and the slider's track had a hole there */
+    if (sizingtype == ST_STRETCH)
+    {
+        LONG cx = rcSrc.right - rcSrc.left, cy = rcSrc.bottom - rcSrc.top;
+
+        if (cx > 2 && sm.cxLeftWidth + sm.cxRightWidth >= cx && dstSize.x > cx)
+            sm.cxLeftWidth = sm.cxRightWidth = (cx - 1) / 2;
+        if (cy > 2 && sm.cyTopHeight + sm.cyBottomHeight >= cy && dstSize.y > cy)
+            sm.cyTopHeight = sm.cyBottomHeight = (cy - 1) / 2;
+    }
+
     DrawStream.signature = 0x44727753;
     DrawStream.reserved = 0;
     DrawStream.unknown1 = 1;
@@ -589,7 +641,10 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         DrawStream.drawOption |= DS_TRUESIZE;
 
     GdiDrawStream(hdc, sizeof(DrawStream), &DrawStream);  
-    return HRESULT_FROM_WIN32(GetLastError());
+    hr = HRESULT_FROM_WIN32(GetLastError());
+    if (hbmSmall)
+        DeleteObject(hbmSmall);
+    return hr;
 }
 
 /***********************************************************************
@@ -610,6 +665,31 @@ static HRESULT UXTHEME_DrawBorderRectangle(HTHEME hTheme, HDC hdc, int iPartId,
     GetThemeInt(hTheme, iPartId, iStateId, TMT_BORDERSIZE, &bordersize);
     if(bordersize > 0) {
         POINT ptCorners[5];
+        if(bordersize > 1) {
+            /* a thick pen draws on both sides of the line, so fill four bars instead */
+            RECT rc = *pRect;
+            InflateRect(pRect, -bordersize, -bordersize);
+            if(pOptions->dwFlags & DTBG_OMITBORDER)
+                return S_OK;
+            GetThemeColor(hTheme, iPartId, iStateId, TMT_BORDERCOLOR, &bordercolor);
+            {
+                HBRUSH hbr = CreateSolidBrush(bordercolor);
+                RECT bar = rc;
+                bar.bottom = min(rc.bottom, rc.top + bordersize);
+                FillRect(hdc, &bar, hbr);
+                bar.top = max(rc.top, rc.bottom - bordersize);
+                bar.bottom = rc.bottom;
+                FillRect(hdc, &bar, hbr);
+                bar.top = rc.top;
+                bar.right = min(rc.right, rc.left + bordersize);
+                FillRect(hdc, &bar, hbr);
+                bar.right = rc.right;
+                bar.left = max(rc.left, rc.right - bordersize);
+                FillRect(hdc, &bar, hbr);
+                DeleteObject(hbr);
+            }
+            return S_OK;
+        }
         ptCorners[0].x = pRect->left;
         ptCorners[0].y = pRect->top;
         ptCorners[1].x = pRect->right-1;
@@ -769,6 +849,10 @@ HRESULT WINAPI DrawThemeBackgroundEx(HTHEME hTheme, HDC hdc, int iPartId,
             IntersectClipRect(hdc, opts->rcClip.left, opts->rcClip.top, opts->rcClip.right, opts->rcClip.bottom);
     }
     rt = *pRect;
+
+    /* Title bars and window edges get their glass from nonclient.c */
+    if (bgtype == BT_IMAGEFILE && !UXTHEME_IsWindowClass(hTheme) && UXTHEME_IsGlass(hTheme, iPartId, iStateId))
+        UXTHEME_DrawGlassInWindow(hTheme, hdc, iPartId, iStateId, pRect);
 
     if(bgtype == BT_IMAGEFILE)
         hr = UXTHEME_DrawImageBackground(hTheme, hdc, iPartId, iStateId, &rt, opts);

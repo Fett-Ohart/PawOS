@@ -25,6 +25,8 @@ STRINGTABLE
 BEGIN
     IDS_FIREWALL "Firewall"
     IDS_FIREWALL_TEXT "Keeps strangers on the network out. Your own programs go online as usual."
+    IDS_FIREWALL_SHARE "Keeps strangers out. Only your home network gets to the folder you share."
+    IDS_FIREWALL_SHARES "Keeps strangers out. Only your home network gets to the %1 folders you share."
     IDS_FIREWALL_LINK "Who may have visitors"
     IDS_SCANNER "Scanner"
     IDS_SCANNER_TEXT "Looks at every program before it starts."
@@ -59,6 +61,7 @@ BEGIN
     IDS_VISITORS "Who may have visitors"
     IDS_VISITORS_SUB "Only matters for things like hosting a game. Everyone else is kept outside."
     IDS_VISITORS_NONE "Nobody. Everyone is kept outside."
+    IDS_VISITORS_HOME "Only your home network, for the folders you share. Everyone else is kept outside."
     IDS_FORGET "Forget"
     IDS_LOCKER "What is locked up"
     IDS_LOCKER_SUB "These files can't do anything in here."
@@ -84,6 +87,8 @@ BEGIN
     IDS_MEMORY_LESS_SUB "Frees more than half of it, by leaving out part of the list. Newer nasties are then more likely to get past me. Best left off, unless this PC is short on memory."
     IDS_MEMORY_NOW "Right now: about %1 MB."
     IDS_MEMORY_LOADING "Getting the list ready. Until that's done, fewer dangerous programs are recognized."
+    IDS_NO_LIST "Almost ready"
+    IDS_NO_LIST_SUB "My virus list is still missing. I fetch it by myself as soon as there's internet."
     IDS_FAILED "That didn't work. Nothing was changed."
 END
 
@@ -129,10 +134,13 @@ BEGIN
     IDS_NOTES_NONE "Nothing. It hasn't noted anything."
     IDS_NOTE_SUB "Ran on %1 days, last on %2"
     IDS_NOTE_SUB1 "Ran on one day, %2"
-    IDS_ERASE "Erase all notes"
-    IDS_ERASE_TITLE "Erase all notes?"
-    IDS_ERASE_SUB "The dog forgets everything it has learned about this PC. If learning is on, it starts over from today."
-    IDS_ERASE_KEEP "Keep them"
+    IDS_ERASE "Scrub"
+    IDS_ERASE_TITLE "Scrub what the dog knows?"
+    IDS_ERASE_SUB "It forgets every program it noted, what you told it is fine, and its lines under Lately. This can't be undone. Older backups and paw prints may still have a copy."
+    IDS_ERASE_KEEP "Keep it"
+    IDS_TIP_SCRUB "Scrub what it learned?"
+    IDS_TIP_DONE "All scrubbed."
+    IDS_TIP_FAILED "That didn't work."
 END
 
 STRINGTABLE

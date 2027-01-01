@@ -1,0 +1,13 @@
+# Linux's camera layer (V4L2) and the queue of pictures between a driver and who looks at them
+drivers/media/v4l2-core/v4l2-dev.c
+drivers/media/v4l2-core/v4l2-device.c
+drivers/media/v4l2-core/v4l2-fh.c
+drivers/media/v4l2-core/v4l2-event.c
+drivers/media/v4l2-core/v4l2-common.c
+drivers/media/common/videobuf2/videobuf2-core.c
+drivers/media/common/videobuf2/videobuf2-v4l2.c
+drivers/media/common/videobuf2/videobuf2-memops.c
+drivers/media/common/videobuf2/videobuf2-vmalloc.c
+drivers/media/common/uvc.c
+drivers/media/v4l2-core/v4l2-ctrls-defs.c
+lib/memweight.c

@@ -1005,7 +1005,24 @@ static const struct
     { L"rainywindow",    L"Rainy Window.jpg" },
     { L"coppercoat",     L"Copper Coat.jpg" },
     { L"freshtracks",    L"Fresh Tracks.jpg" },
+    { L"seaglass",       L"Sea Glass.jpg" },
 };
+
+/* The place of a PawOS theme in the table above; its end for all others */
+INT
+PawThemeIndex(PCWSTR ThemeFile)
+{
+    PCWSTR pszTheme = PathFindFileNameW(ThemeFile);
+    INT i;
+
+    for (i = 0; i < (INT)_countof(s_ThemeWallpapers); i++)
+    {
+        size_t cch = wcslen(s_ThemeWallpapers[i].Theme);
+        if (_wcsnicmp(pszTheme, s_ThemeWallpapers[i].Theme, cch) == 0 && pszTheme[cch] == L'.')
+            break;
+    }
+    return i;
+}
 
 /* TRUE once a wallpaper was chosen by hand in this dialog */
 static BOOL s_WallpaperChosen = FALSE;
@@ -1053,7 +1070,6 @@ VOID
 SetThemeWallpaper(PCWSTR ThemeFile)
 {
     WCHAR szCurrent[MAX_PATH], szOriginal[MAX_PATH], szWallpaper[MAX_PATH], szBitmap[MAX_PATH];
-    PCWSTR pszTheme;
     HKEY hKey;
     UINT i, iTheme;
     BOOL bOurs = FALSE;
@@ -1061,13 +1077,7 @@ SetThemeWallpaper(PCWSTR ThemeFile)
     if (!ThemeFile || s_WallpaperChosen)
         return;
 
-    pszTheme = PathFindFileNameW(ThemeFile);
-    for (iTheme = 0; iTheme < _countof(s_ThemeWallpapers); iTheme++)
-    {
-        size_t cch = wcslen(s_ThemeWallpapers[iTheme].Theme);
-        if (_wcsnicmp(pszTheme, s_ThemeWallpapers[iTheme].Theme, cch) == 0 && pszTheme[cch] == L'.')
-            break;
-    }
+    iTheme = PawThemeIndex(ThemeFile);
     if (iTheme == _countof(s_ThemeWallpapers))
         return;
 
@@ -1115,7 +1125,7 @@ SetThemeWallpaper(PCWSTR ThemeFile)
     /* Fill the screen, whatever its shape */
     RegSetValueExW(hKey, L"TileWallpaper", 0, REG_SZ, (PBYTE)L"0", 2 * sizeof(WCHAR));
     RegSetValueExW(hKey, L"WallpaperStyle", 0, REG_SZ, (PBYTE)L"10", 3 * sizeof(WCHAR));
-    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE);
+    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 
 Quit:
     RegCloseKey(hKey);

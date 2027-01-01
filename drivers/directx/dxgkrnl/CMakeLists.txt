@@ -21,16 +21,20 @@ add_definitions(-DDXGKDDI_INTERFACE_VERSION=0x5023)
 list(APPEND SOURCE
     dxgkrnl.c
     adapter.c
+    acpi.c
     legacy.c
     pnp.c
     vidmm.c
     context.c
     dma.c
     present.c
+    sched.c
     sync.c
     vidpn.c
     d3dkmt.c
     display.c
+    services.c
+    memory.c
     debug.c)
 
 add_library(dxgkrnl MODULE
@@ -39,6 +43,8 @@ add_library(dxgkrnl MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/dxgkrnl.def)
 
 set_module_type(dxgkrnl kernelmodedriver)
+# Without it GCC compiles _SEH2_TRY, but catches nothing.
+target_link_libraries(dxgkrnl ${PSEH_LIB})
 add_importlibs(dxgkrnl ntoskrnl hal)
 add_pch(dxgkrnl dxgkrnl_private.h "${SOURCE}")
 add_cd_file(TARGET dxgkrnl DESTINATION reactos/system32/drivers FOR all)

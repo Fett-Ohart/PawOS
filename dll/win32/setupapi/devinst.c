@@ -5100,6 +5100,34 @@ SetupDiDeleteDeviceInfo(
 }
 
 
+/*
+ * The device stays in the device tree until the next start. Take its driver away
+ * from it now, so that it is set up as a new device then. Otherwise it would come
+ * back with the driver that was just uninstalled.
+ */
+static VOID
+ForgetDriverOfDevice(
+    _In_ struct DeviceInfoSet *deviceInfoSet,
+    _In_ struct DeviceInfo *deviceInfo)
+{
+    static const ULONG Properties[] =
+    {
+        CM_DRP_SERVICE, CM_DRP_UPPERFILTERS, CM_DRP_LOWERFILTERS, CM_DRP_DRIVER,
+        CM_DRP_MFG, CM_DRP_CLASS, CM_DRP_CLASSGUID
+    };
+    ULONG i;
+    CONFIGRET cr;
+
+    for (i = 0; i < ARRAYSIZE(Properties); i++)
+    {
+        cr = CM_Set_DevNode_Registry_Property_ExW(deviceInfo->dnDevInst, Properties[i], NULL, 0, 0,
+                                                  deviceInfoSet->hMachine);
+        if (cr != CR_SUCCESS && cr != CR_NO_SUCH_VALUE)
+            WARN("Property %lu of %s stays (%lu)\n", Properties[i], debugstr_w(deviceInfo->instanceId), cr);
+    }
+    deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+}
+
 /***********************************************************************
  *		SetupDiRemoveDevice (SETUPAPI.@)
  *
@@ -5163,7 +5191,7 @@ SetupDiRemoveDevice(
             /* Something holds on to it: the removal takes a reboot */
             WARN("Removal of %s vetoed (%lu): type %d, %s\n", debugstr_w(deviceInfo->instanceId),
                  cr, VetoType, debugstr_w(VetoName));
-            deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+            ForgetDriverOfDevice(deviceInfoSet, deviceInfo);
             return TRUE;
         }
 
@@ -5184,7 +5212,7 @@ SetupDiRemoveDevice(
     if (cr == CR_INVALID_DEVINST)
     {
         /* Still in the device tree */
-        deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+        ForgetDriverOfDevice(deviceInfoSet, deviceInfo);
         return TRUE;
     }
     if (cr != CR_SUCCESS)

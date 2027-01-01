@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "MediaTek MT7601U Wi-Fi sticks, PawOS driver graft"
+#define REACTOS_STR_INTERNAL_NAME     "lxmt7601u"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxmt7601u.sys"
+#include <reactos/version.rc>

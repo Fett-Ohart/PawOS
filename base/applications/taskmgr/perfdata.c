@@ -115,6 +115,26 @@ void PerfDataGetProcessorUsageOf(ULONG Index, PBYTE Total, PBYTE Kernel)
     LeaveCriticalSection(&PerfDataCriticalSection);
 }
 
+/* Processor time in percent and memory in use, for the list of programs */
+BOOL PerfDataGetProcessUse(ULONG pid, PULONG Cpu, PULONGLONG Bytes)
+{
+    BOOL Found = FALSE;
+    ULONG Idx;
+
+    EnterCriticalSection(&PerfDataCriticalSection);
+    for (Idx = 0; Idx < ProcessCount && !Found; Idx++)
+    {
+        if (PtrToUlong(pPerfData[Idx].ProcessId) == pid)
+        {
+            *Cpu = pPerfData[Idx].CPUUsage;
+            *Bytes = pPerfData[Idx].WorkingSetSizeBytes;
+            Found = TRUE;
+        }
+    }
+    LeaveCriticalSection(&PerfDataCriticalSection);
+    return Found;
+}
+
 void PerfDataUninitialize(void)
 {
     PLIST_ENTRY pCur;

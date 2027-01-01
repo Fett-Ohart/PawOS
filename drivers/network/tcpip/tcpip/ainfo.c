@@ -55,6 +55,44 @@ TDI_STATUS SetAddressFileInfo(TDIObjectID *ID,
 
          return TDI_SUCCESS;
 
+      case AO_OPTION_MCASTTTL:
+         if (BufferSize < sizeof(UINT))
+             return TDI_INVALID_PARAMETER;
+
+         LockObject(AddrFile);
+         AddrFile->MulticastTTL = (UCHAR)*((PUINT)Buffer);
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+
+      case AO_OPTION_MCASTIF:
+      {
+         /* One of our addresses, or 0.x.x.x with the number of the interface.
+          * Zero clears it */
+         IP_ADDRESS Address;
+         PIP_INTERFACE Interface = NULL;
+
+         if (BufferSize < sizeof(IPv4_RAW_ADDRESS))
+             return TDI_INVALID_PARAMETER;
+
+         AddrInitIPv4(&Address, *(IPv4_RAW_ADDRESS*)Buffer);
+         if (Address.Address.IPv4Address != 0)
+         {
+             if ((WN2H(Address.Address.IPv4Address & 0xFFFF) >> 8) == 0)
+                 Interface = GetInterfaceByIndex(DN2H(Address.Address.IPv4Address));
+             else
+                 Interface = AddrLocateInterface(&Address);
+             if (Interface == NULL)
+                 return TDI_INVALID_PARAMETER;
+         }
+
+         LockObject(AddrFile);
+         AddrFile->MulticastIfIndex = Interface ? Interface->Index : 0;
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+      }
+
       case AO_OPTION_IP_UCASTIF:
       {
          UINT IfIndex;

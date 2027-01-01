@@ -20,10 +20,6 @@
 
 #define IDB_WATERMARK 100
 #define IDB_HEADER    101
-#define IDB_CLASSIC   102
-#define IDB_LAUTUS    103
-#define IDB_LUNAR     104
-#define IDB_MIZU      105
 #define IDB_REACTOS   106
 #define IDB_LINE      107
 #define IDB_MIDNIGHTRUNE 108
@@ -101,6 +97,12 @@
 #define IDD_THEMEPAGE         1090
 #define IDC_THEMEPICKER       1091
 
+#define IDD_EXTRASPAGE        1095
+#define IDC_EXTRAS_GET        1096
+#define IDC_EXTRAS_ABOUT      1097
+#define IDC_EXTRAS_WIFI       1098
+#define IDC_EXTRAS_WIFITEXT   1099
+
 #define IDD_GPL      2100
 #define IDC_GPL_TEXT 2101
 
@@ -145,6 +147,10 @@
 
 #define IDS_THEMESELECTIONTITLE    3070
 #define IDS_THEMESELECTIONSUBTITLE 3071
+
+#define IDS_EXTRASTITLE       3080
+#define IDS_EXTRASSUBTITLE    3081
+#define IDS_EXTRAS_JOINED     3082
 
 #define IDS_ACKPROJECTS 3100
 

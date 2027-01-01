@@ -5,6 +5,8 @@ BEGIN
     IDS_APPTITLE "PawOS Picture and Fax Viewer"
     IDS_SETASDESKBG "Set as Desktop Background"
     IDS_NOPREVIEW "No preview available."
+    IDS_NOHEIC "PawOS can't open this picture. It may be damaged, or the piece for iPhone pictures (HEIC) is missing.\n\nOn the iPhone, open the picture, tap Share, then Options, and choose Most Compatible before you send it."
+    IDS_GETDECODER "PawOS needs one more piece to open this kind of picture.\n\nClick here to download it."
     IDS_PREVIEW "Preview"
     /* Tooltips */
     IDS_TOOLTIP_NEXT_PIC "Next Picture"
@@ -34,4 +36,7 @@ BEGIN
     IDS_PNG_FILE    "PNG Image"
     IDS_TIF_FILE    "TIF Image"
     IDS_WMF_FILE    "WMF Image"
+    IDS_WEBP_FILE   "WebP Image"
+    IDS_AVIF_FILE   "AVIF Image"
+    IDS_HEIC_FILE   "iPhone Picture (HEIC)"
 END

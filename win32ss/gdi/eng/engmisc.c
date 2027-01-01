@@ -296,4 +296,31 @@ EngGetTickCount(VOID)
     return KiTickCountToMs(TickCount);
 }
 
+/*
+ * PawOS: tells a driver that draws in normal memory and copies it to the screen (framebuf, cdd)
+ * what the engine has just changed by itself, without going through one of the driver's functions.
+ */
+VOID
+FASTCALL
+IntEngFlushChange(
+    _In_ SURFOBJ *pso,
+    _In_ const RECTL *prcl,
+    _In_opt_ const CLIPOBJ *pco)
+{
+    RECTL rcl = *prcl;
+
+    if (pso->iType != STYPE_BITMAP || !pso->hdev ||
+        !(CONTAINING_RECORD(pso, SURFACE, SurfObj)->flags & HOOK_SYNCHRONIZE) ||
+        !GDIDEVFUNCS(pso).SynchronizeSurface)
+    {
+        return;
+    }
+
+    RECTL_vMakeWellOrdered(&rcl);
+    if (pco && pco->iDComplexity != DC_TRIVIAL && !RECTL_bIntersectRect(&rcl, &rcl, &pco->rclBounds))
+        return;
+
+    GDIDEVFUNCS(pso).SynchronizeSurface(pso, &rcl, DSS_FLUSH_EVENT);
+}
+
 /* EOF */

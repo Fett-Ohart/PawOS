@@ -114,7 +114,7 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardSetDog,         /* Request.Value: 0 = off, 1 = on. Kept for the next start. */
     PawGuardSetLearn,       /* Request.Value: may the dog learn habits? Kept for the next start. */
     PawGuardGetNote,        /* Request.Value: index. Reply.Item: Path, Level = on how many days, Time = the last one */
-    PawGuardForgetNotes,    /* Request.Path (as in the note), or empty for all of them */
+    PawGuardForgetNotes,    /* Request.Path (as in the note), or empty for everything the dog was ever told */
     PawGuardNextBark,       /* Reply.Item: Level = PAWGUARD_BARK_, Path, Name = who started it. ERROR_NO_MORE_ITEMS */
     PawGuardAnswerBark,     /* Request.Id. Value: 0 = it's fine, 1 = stop it. Reply.Item if it was locked up. */
     PawGuardSetLessMemory,  /* Request.Value: 1 = leave part of the rules out. Kept for the next start. */
@@ -149,9 +149,11 @@ typedef struct _PAWGUARD_REPLY
         ULONG Dog;
         ULONG Learn;
         ULONG LearnDays;                /* until the dog uses what it learned */
+        ULONG Learned;                  /* how many things the dog knows, notes and "It's fine" */
         ULONG LessMemory;
         ULONG Memory;                   /* what the scanner engines use now, in MB */
         ULONG Loading;                  /* an engine is still reading its rules */
+        ULONG ListMissing;              /* a new PC: the first virus list hasn't arrived yet */
         PAWGUARD_COUNTS Counts;
     } Status;
     PAWGUARD_ITEM Item;

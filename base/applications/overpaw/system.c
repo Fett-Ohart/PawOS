@@ -170,6 +170,55 @@ BOOL own_folder(WCHAR *path, const WCHAR *file, int csidl)
     return FALSE;
 }
 
+/* ---- what the BIOS says about the mainboard and the memory (SMBIOS, a list the BIOS leaves for everybody) ---- */
+
+static void bios_text(const BYTE *p, const BYTE *end, int number, char *out, int size)
+{
+    out[0] = 0;
+    while (number > 1 && p < end && *p)
+    {
+        while (p < end && *p)
+            p++;
+        p++;
+        number--;
+    }
+    if (!number)
+        return;
+    while (p < end && *p && size > 1)
+        *out++ = *p++, size--;
+    *out = 0;
+}
+
+int memory_speed(char *board, int size)
+{
+    DWORD n = GetSystemFirmwareTable(0x52534D42 /* RSMB */, 0, NULL, 0);
+    BYTE *all = n > 8 ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n) : NULL, *p, *q, *end;
+    int slowest = 0, v;
+
+    board[0] = 0;
+    if (!all)
+        return 0;
+    n = min(n, GetSystemFirmwareTable(0x52534D42 /* RSMB */, 0, all, n));
+    end = all + n;
+    /* Each entry: kind, length, number, its fields, then texts, then two zeros. */
+    for (p = all + 8; p + 4 <= end && p[1] >= 4 && p + p[1] <= end; p = q + 2)
+    {
+        for (q = p + p[1]; q + 1 < end && (q[0] || q[1]); q++)
+            ;
+        if (p[0] == 2 && p[1] > 4 && !board[0])
+            bios_text(p + p[1], end, p[4], board, size);
+        /* Memory stick: size at 0x0C, 0 = an empty place; the speed it runs at, at 0x20. */
+        if (p[0] == 17 && p[1] >= 0x22 && (p[0x0C] || p[0x0D]))
+        {
+            v = p[0x20] | p[0x21] << 8;
+            if (v && v != 0xFFFF && (!slowest || v < slowest))
+                slowest = v;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, all);
+    return slowest;
+}
+
 /* ---- screenshots ---- */
 
 /* GDI+'s flat functions, as its C++ headers can't be used from C. */

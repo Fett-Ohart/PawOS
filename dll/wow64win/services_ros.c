@@ -362,6 +362,11 @@ NTSTATUS WINAPI wow64_NtUserSetThreadLayoutHandles(UINT *args)
     return STATUS_SUCCESS;
 }
 
+NTSTATUS WINAPI wow64_NtUserSoundSentry(UINT *args)
+{
+    return NtUserSoundSentry();
+}
+
 NTSTATUS WINAPI wow64_NtUserSetWindowsHookAW(UINT *args)
 {
     INT id = get_ulong(&args);

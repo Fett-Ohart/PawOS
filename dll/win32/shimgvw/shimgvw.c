@@ -26,6 +26,8 @@ EXTERN_C HRESULT LoadImageFromPath(LPCWSTR Path, GpImage** ppImage);
 #define SLIDESHOW_TIMER_INTERVAL    5000 /* 5 seconds */
 #define HIDECURSOR_TIMER_ID         0xBABE
 #define HIDECURSOR_TIMER_TIMEOUT    3000
+#define FETCHING_TIMER_ID           0xFE7C
+#define FETCHING_TIMER_INTERVAL     500
 
 HINSTANCE           g_hInstance         = NULL;
 HWND                g_hMainWnd          = NULL;
@@ -117,6 +119,7 @@ typedef struct tagPREVIEW_DATA
     INT m_xScrollOffset;
     INT m_yScrollOffset;
     UINT m_nMouseDownMsg;
+    HANDLE m_hFetching; /* The program that fetches a decoder */
     UINT m_nTimerInterval;
     BOOL m_bHideCursor;
     POINT m_ptOrigin;
@@ -591,6 +594,14 @@ Preview_LoadImage(PPREVIEW_DATA pData, SHIMGVW_FILENODE *pNode)
     Preview_UpdateUI(pData);
 }
 
+static VOID
+Preview_UpdateAfterFetching(PPREVIEW_DATA pData)
+{
+    Preview_pLoadImageFromNode(pData, g_pCurrentFile);
+    Preview_UpdateImage(pData);
+    Preview_UpdateUI(pData);
+}
+
 static SHIMGVW_FILENODE*
 pBuildFileList(LPCWSTR szFirstFile)
 {
@@ -752,6 +763,63 @@ static HBRUSH CreateCheckerBoardBrush(VOID)
     return CreateDIBPatternBrushPt(pattern, DIB_RGB_COLORS);
 }
 
+static BOOL
+ZoomWnd_IsCurrentFileType(PCWSTR pszExt)
+{
+    return g_pCurrentFile && !_wcsicmp(PathFindExtensionW(g_pCurrentFile->FileName), pszExt);
+}
+
+/* AVIF and iPhone pictures need a decoder that isn't part of PawOS (media/pawos/PICTURES.md).
+ * Says whether it's missing for the picture that should be shown, and can be fetched with pszProgram. */
+static BOOL
+ZoomWnd_MissesDecoder(PWSTR pszProgram)
+{
+    WCHAR szPath[MAX_PATH];
+    PCWSTR pszDecoder;
+
+    if (g_pImage)
+        return FALSE;
+
+    if (ZoomWnd_IsCurrentFileType(L".avif"))
+        pszDecoder = L"PawOS Extras\\dav1d.dll";
+    else if (ZoomWnd_IsCurrentFileType(L".heic") || ZoomWnd_IsCurrentFileType(L".heif"))
+        pszDecoder = L"PawOS Extras\\libde265-0.dll";
+    else
+        return FALSE;
+
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, SHGFP_TYPE_CURRENT, szPath)) ||
+        !PathAppendW(szPath, pszDecoder) || PathFileExistsW(szPath))
+    {
+        return FALSE;
+    }
+
+    if (!GetSystemDirectoryW(szPath, _countof(szPath)) || !PathAppendW(szPath, L"pawextra.exe") ||
+        !PathFileExistsW(szPath))
+    {
+        return FALSE;
+    }
+
+    if (pszProgram)
+        StringCchCopyW(pszProgram, MAX_PATH, szPath);
+    return TRUE;
+}
+
+static VOID
+ZoomWnd_FetchDecoder(HWND hwnd, PCWSTR pszProgram)
+{
+    SHELLEXECUTEINFOW sei = { sizeof(sei), SEE_MASK_NOCLOSEPROCESS, hwnd, NULL, pszProgram, L"/add pictures", NULL, SW_SHOWNORMAL };
+    PPREVIEW_DATA pData = Preview_GetData(hwnd);
+
+    if (!ShellExecuteExW(&sei) || !sei.hProcess)
+        return;
+
+    /* Show the picture as soon as the decoder is there */
+    if (pData->m_hFetching)
+        CloseHandle(pData->m_hFetching);
+    pData->m_hFetching = sei.hProcess;
+    SetTimer(hwnd, FETCHING_TIMER_ID, FETCHING_TIMER_INTERVAL, NULL);
+}
+
 static VOID
 ZoomWnd_OnDraw(
     PPREVIEW_DATA pData,
@@ -803,13 +871,25 @@ ZoomWnd_OnDraw(
 
     if (g_pImage == NULL)
     {
-        WCHAR szText[128];
-        LoadStringW(g_hInstance, IDS_NOPREVIEW, szText, _countof(szText));
+        WCHAR szText[512];
+        RECT rcText;
+        UINT nText = IDS_NOPREVIEW;
+
+        /* An iPhone picture isn't broken, so say what helps */
+        if (ZoomWnd_MissesDecoder(NULL))
+            nText = IDS_GETDECODER;
+        else if (ZoomWnd_IsCurrentFileType(L".heic") || ZoomWnd_IsCurrentFileType(L".heif"))
+            nText = IDS_NOHEIC;
+        LoadStringW(g_hInstance, nText, szText, _countof(szText));
 
         SelectObject(hdcMem, GetStockFont(DEFAULT_GUI_FONT));
         OffsetRect(&rcClient, -prcPaint->left, -prcPaint->top);
-        DrawTextW(hdcMem, szText, -1, &rcClient, DT_SINGLELINE | DT_CENTER | DT_VCENTER |
-                                                 DT_NOPREFIX);
+        InflateRect(&rcClient, -8, 0);
+        rcText = rcClient;
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        OffsetRect(&rcText, (rcClient.left + rcClient.right - rcText.right - rcText.left) / 2,
+                   max(0, (rcClient.bottom - rcClient.top - (rcText.bottom - rcText.top)) / 2));
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     }
     else
     {
@@ -1013,10 +1093,13 @@ ZoomWnd_OnButtonDown(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     PPREVIEW_DATA pData = Preview_GetData(hwnd);
     HWND hParent = GetParent(hwnd);
+    WCHAR szProgram[MAX_PATH];
     if ((uMsg == WM_LBUTTONDOWN) || (uMsg == WM_RBUTTONDOWN))
     {
         if (!Preview_IsMainWnd(hParent))
             Preview_EndSlideShow(hParent);
+        else if (uMsg == WM_LBUTTONDOWN && !pData->m_hFetching && ZoomWnd_MissesDecoder(szProgram))
+            ZoomWnd_FetchDecoder(hwnd, szProgram);
         return;
     }
 
@@ -1064,6 +1147,13 @@ ZoomWnd_OnSetCursor(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     if (pData->m_bHideCursor)
     {
         SetCursor(NULL); /* Hide cursor in fullscreen */
+        return TRUE;
+    }
+
+    if (LOWORD(lParam) == HTCLIENT && !pData->m_hFetching && Preview_IsMainWnd(pData->m_hwnd) &&
+        ZoomWnd_MissesDecoder(NULL))
+    {
+        SetCursor(LoadCursorW(NULL, (PCWSTR)IDC_HAND)); /* The text can be clicked */
         return TRUE;
     }
     return FALSE;
@@ -1198,6 +1288,7 @@ ZoomWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
             if (!ZoomWnd_OnSetCursor(hwnd, uMsg, wParam, lParam))
                 return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+            return TRUE;
         }
         case WM_LBUTTONUP:
         case WM_MBUTTONUP:
@@ -1241,6 +1332,18 @@ ZoomWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     pData->m_bHideCursor = TRUE;
                     GenerateSetCursor(hwnd, uMsg);
                 }
+            }
+            if (wParam == FETCHING_TIMER_ID)
+            {
+                if (WaitForSingleObject(pData->m_hFetching, 0) != WAIT_TIMEOUT)
+                {
+                    KillTimer(hwnd, FETCHING_TIMER_ID);
+                    CloseHandle(pData->m_hFetching);
+                    pData->m_hFetching = NULL;
+                    if (!g_pImage)
+                        Preview_UpdateAfterFetching(pData);
+                }
+                break;
             }
             if (Anime_OnTimer(&pData->m_Anime, wParam))
             {
@@ -1617,6 +1720,13 @@ Preview_OnDestroy(HWND hwnd)
     g_pCurrentFile = NULL;
 
     Preview_pFreeImage(pData);
+
+    if (pData->m_hFetching)
+    {
+        KillTimer(pData->m_hwndZoom, FETCHING_TIMER_ID);
+        CloseHandle(pData->m_hFetching);
+        pData->m_hFetching = NULL;
+    }
 
     SetWindowLongPtrW(pData->m_hwndZoom, GWLP_USERDATA, 0);
     DestroyWindow(pData->m_hwndZoom);

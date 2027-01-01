@@ -268,6 +268,13 @@ IntVideoPortCreateAdapterDeviceObject(
         goto Failure;
     }
 
+    if (DisplayNumber != 0 && !VideoPortUseNewKey)
+    {
+        Status = IntCreateSecondaryRegistryPath(DisplayNumber, &DeviceExtension->RegistryPath);
+        if (!NT_SUCCESS(Status))
+            goto Failure;
+    }
+
     if (PhysicalDeviceObject != NULL)
     {
         /* Get bus number from the upper level bus driver */
@@ -336,7 +343,8 @@ IntVideoPortCreateAdapterDeviceObject(
         goto Failure;
     }
 
-    IntSetupDeviceSettingsKey(DeviceExtension);
+    if (DisplayNumber == 0)
+        IntSetupDeviceSettingsKey(DeviceExtension);
 
     /* Remove the initializing flag */
     (*DeviceObject)->Flags &= ~DO_DEVICE_INITIALIZING;
@@ -1476,6 +1484,9 @@ VideoPortSynchronizeExecution(
 
 /*
  * @implemented
+ *
+ * May be called as often as needed, with the ChildListLock held. A child keeps
+ * its device object, even while it's gone; its Present flag tells.
  */
 NTSTATUS NTAPI
 IntVideoPortEnumerateChildren(
@@ -1490,7 +1501,8 @@ IntVideoPortEnumerateChildren(
     ULONG Uid, Unused;
     UINT i;
     PDEVICE_OBJECT ChildDeviceObject;
-    PVIDEO_PORT_CHILD_EXTENSION ChildExtension;
+    PVIDEO_PORT_CHILD_EXTENSION ChildExtension, KnownExtension;
+    PLIST_ENTRY Entry;
 
     INFO_(VIDEOPRT, "Starting child device probe\n");
     DeviceExtension = DeviceObject->DeviceExtension;
@@ -1500,10 +1512,11 @@ IntVideoPortEnumerateChildren(
         return STATUS_SUCCESS;
     }
 
-    if (!IsListEmpty(&DeviceExtension->ChildDeviceList))
+    for (Entry = DeviceExtension->ChildDeviceList.Flink;
+         Entry != &DeviceExtension->ChildDeviceList;
+         Entry = Entry->Flink)
     {
-        ERR_(VIDEOPRT, "FIXME: Support calling VideoPortEnumerateChildren again!\n");
-        return STATUS_SUCCESS;
+        CONTAINING_RECORD(Entry, VIDEO_PORT_CHILD_EXTENSION, ListEntry)->Present = FALSE;
     }
 
     /* Enumerate the children */
@@ -1536,8 +1549,19 @@ IntVideoPortEnumerateChildren(
         ChildEnumInfo.ChildDescriptorSize = sizeof(ChildExtension->ChildDescriptor);
         ChildEnumInfo.ACPIHwId = 0;
 
+        /* Is it a child that was there before? */
+        KnownExtension = NULL;
+        for (Entry = DeviceExtension->ChildDeviceList.Flink;
+             Entry != &DeviceExtension->ChildDeviceList;
+             Entry = Entry->Flink)
+        {
+            KnownExtension = CONTAINING_RECORD(Entry, VIDEO_PORT_CHILD_EXTENSION, ListEntry);
+            if (KnownExtension->ChildId == ChildExtension->ChildId)
+                break;
+            KnownExtension = NULL;
+        }
         if (DeviceExtension->DriverExtension->InitializationData.HwChildDeviceExtensionSize)
-            ChildEnumInfo.ChildHwDeviceExtension = VIDEO_PORT_GET_CHILD_EXTENSION(ChildExtension);
+            ChildEnumInfo.ChildHwDeviceExtension = VIDEO_PORT_GET_CHILD_EXTENSION(KnownExtension ? KnownExtension : ChildExtension);
         else
             ChildEnumInfo.ChildHwDeviceExtension = NULL;
 
@@ -1630,8 +1654,22 @@ IntVideoPortEnumerateChildren(
             ERR_(VIDEOPRT, "HwGetVideoChildDescriptor returned unsupported type: %d\n", ChildExtension->ChildType);
         }
 
+        if (KnownExtension)
+        {
+            /* It may be another monitor at the same socket */
+            KnownExtension->ChildType = ChildExtension->ChildType;
+            RtlCopyMemory(KnownExtension->ChildDescriptor,
+                          ChildExtension->ChildDescriptor,
+                          sizeof(KnownExtension->ChildDescriptor));
+            KnownExtension->EdidValid = ChildExtension->EdidValid;
+            KnownExtension->Present = TRUE;
+            IoDeleteDevice(ChildDeviceObject);
+            continue;
+        }
+
         /* Clear the init flag */
         ChildDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+        ChildExtension->Present = TRUE;
 
         InsertTailList(&DeviceExtension->ChildDeviceList,
                        &ChildExtension->ListEntry);
@@ -1640,12 +1678,19 @@ IntVideoPortEnumerateChildren(
     return STATUS_SUCCESS;
 }
 
+/*
+ * @implemented
+ *
+ * A miniport calls this when a monitor was plugged in or pulled out. Win32k then
+ * looks at the monitors of all displays again, also of the secondary ones.
+ */
 VP_STATUS
 NTAPI
 VideoPortEnumerateChildren(
     IN PVOID HwDeviceExtension,
     IN PVOID Reserved)
 {
+    VIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams;
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension;
 
     DeviceExtension = VIDEO_PORT_GET_DEVICE_EXTENSION(HwDeviceExtension);
@@ -1655,6 +1700,14 @@ VideoPortEnumerateChildren(
     {
         /* Trigger reenumeration by the PnP manager */
         IoInvalidateDeviceRelations(DeviceExtension->PhysicalDeviceObject, BusRelations);
+    }
+
+    /* While the device is being opened, win32k is about to look anyway */
+    if (DeviceExtension->DeviceOpened)
+    {
+        RtlZeroMemory(&CallbackParams, sizeof(CallbackParams));
+        CallbackParams.CalloutType = VideoEnumChildPdoNotifyCallout;
+        IntVideoPortWin32kCallout(&CallbackParams);
     }
 
     return NO_ERROR;

@@ -15,15 +15,21 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | Intel network 31.3 | runs, says rightly that there is no card for it | | |
 | NVIDIA graphics 621.47 | finishes | yes | not running, see below |
 | ASUS FX505DT network cable (Realtek) | finishes | yes | loads, says there is no real chip, quits cleanly |
-| ASUS FX505DT Wi-Fi (Realtek) | finishes | yes | refused: needs WDI, a part of Windows we don't have |
+| ASUS FX505DT Wi-Fi (Realtek) | finishes | yes | loads and registers, says there is no real chip, quits cleanly |
+| Red Hat's display-only driver viogpudo (virtio-win) | not used | yes | works: draws the desktop at the monitor's own size |
 | ASUS FX505DT touchpad, Bluetooth | finish | yes | not seen, there is no such device in the virtual machine |
 | ASUS FX505DT sound, radio switch | quit without a word | no | not understood yet |
 
 ## What can't work yet
 
-- **Graphics drivers for pictures and games.** They sit on Windows' graphics core (WDDM), which
-  PawOS doesn't have. The open source drivers in `drivers/graft` are the way there.
-- **Most maker's Wi-Fi drivers.** Newer ones need WDI or NetAdapterCx.
+- **Graphics drivers for pictures and games: not on a real card yet.** They sit on Windows' graphics
+  core (WDDM). Ours, `drivers/directx/dxgkrnl`, hands out work and memory on the card, restarts a card
+  that hangs, and passes on the laptop firmware's answers (ACPI). In virtual machines an open source 3D driver
+  (viogpu3d) draws the whole desktop through it and does jobs for programs. NVIDIA's 621.47 gets as far as
+  recognising a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one.
+  It is also made for cards with page tables of their own (WDDM 2), a part that is still missing.
+- **Wi-Fi on a real chip: not tried.** Drivers made for Windows 10 (WDI) are taken in, and our
+  pretend card joins open and WPA2 networks. No roaming, no sleep, no WPA3 yet.
 - **Network drivers made with NetAdapterCx**, such as Realtek's newest ones for 2.5 gigabit.
 
 ## Tools
@@ -38,6 +44,10 @@ misses ("Missing import"), so one try tells the whole story.
 
 - `ntoskrnl/ex/drvapi.c`: kernel functions that drivers for Windows 8 to 11 ask for.
 - `drivers/network/ndis/ndis/60*.c`: what network drivers talk to.
+- `drivers/network/ndis/ndis/60wdi*.c`: WDI, what Wi-Fi drivers for Windows 10 talk to. Pretend card for
+  trying it: `drivers/network/ndis/tests/wdicard`.
+- `drivers/directx/dxgkrnl`: what graphics drivers talk to.
+- `ntoskrnl/kse/versionlie.c`: drivers made for Windows 10 hear that this is Windows 10.
 - `drivers/base/wpprecorder`: a stand-in for a small logging driver many others need.
 - `dll/win32/setupapi`: reads INF files. `driverstore.c` keeps the packages; drivers for Windows 10
   run from there (directory 13).

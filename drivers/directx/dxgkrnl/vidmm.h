@@ -90,6 +90,7 @@ typedef struct _DXGKRNL_SEGMENT
      */
     ULONG               PagingBufferSegmentId;
     ULONG               PagingBufferSize;
+    ULONG               PagingBufferPrivateDataSize;
 
 } DXGKRNL_SEGMENT, *PDXGKRNL_SEGMENT;
 
@@ -223,6 +224,18 @@ typedef struct _DXGKVMM_ALLOCATION
 
     /* TRUE once BuildPagingBuffer(MAP_APERTURE_SEGMENT) succeeded. */
     BOOLEAN             ApertureMapped;
+
+    /* Segments the miniport can use it in (bit 0: segment 1) and likes best. */
+    UINT                SupportedSegments;
+    UCHAR               PreferredSegments[5];
+
+    volatile LONG       Jobs;       /* DMA buffers and calls that need it to exist */
+    volatile LONG       Pins;       /* reasons why it must stay where it is */
+    LONG                Generation; /* resets of the GPU its content has seen */
+    ULONGLONG           LastUse;    /* 100 ns; the longest unused goes first */
+
+    /* DXGKRNL_OPENING: its handles on each device, see sched.c. */
+    LIST_ENTRY          Openings;
 
     /*
      * 32-bit user-visible D3DKMT allocation handle.
@@ -380,3 +393,42 @@ PVOID
 DxgkVidMmGetHandleData(
     _In_ DXGK_HANDLE_TYPE Type,
     _In_ D3DKMT_HANDLE Handle);
+
+/* Used by the scheduler; its memory mutex is held. */
+NTSTATUS
+DxgkVidMmPageIn(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Allocation);
+
+NTSTATUS
+DxgkVidMmPageOut(
+    _In_ PDXGKVMM_ALLOCATION Allocation);
+
+/* Finds the allocation and counts one more job; drop it by decrementing Jobs. */
+PDXGKVMM_ALLOCATION
+DxgkVidMmReferenceAllocation(
+    _In_ D3DKMT_HANDLE Handle);
+
+/* Memory for a DMA buffer that the GPU reads through an aperture segment. */
+PDXGKVMM_ALLOCATION
+DxgkVidMmPlaceBufferInAperture(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ UINT             SegmentSet,
+    _In_ SIZE_T           Size);
+
+VOID
+DxgkVidMmFreeBufferInAperture(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Buffer);
+
+VOID
+DxgkVidMmGetPagingBufferInfo(
+    _In_  PDXGKRNL_ADAPTER Adapter,
+    _Out_ PUINT            SegmentId,
+    _Out_ PULONG           Size,
+    _Out_ PULONG           PrivateDataSize);
+
+/* Everything a device made or opened, before it goes. */
+VOID
+DxgkVidMmReleaseDevice(
+    _In_ PDXGKRNL_DEVICE Device);

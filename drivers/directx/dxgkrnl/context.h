@@ -43,3 +43,28 @@ DxgkProcessCleanup(
     _Inout_  PEPROCESS              Process,
     _In_     HANDLE                 ProcessId,
     _In_opt_ PPS_CREATE_NOTIFY_INFO CreateInfo);
+
+/* A context by its handle, held until DxgkReleaseContext. NULL if there's none. */
+PDXGKRNL_CONTEXT
+DxgkReferenceContext(
+    _In_ D3DKMT_HANDLE Handle);
+
+VOID
+DxgkReleaseContext(
+    _In_ PDXGKRNL_CONTEXT Context);
+
+/* A device and context of our own, for the desktop. They belong to no process. */
+NTSTATUS
+DxgkCreateKernelDevice(
+    _In_  PDXGKRNL_ADAPTER  Adapter,
+    _Out_ PDXGKRNL_DEVICE  *OutDevice);
+
+NTSTATUS
+DxgkCreateKernelContext(
+    _In_  PDXGKRNL_DEVICE   Device,
+    _In_  UINT              NodeOrdinal,
+    _Out_ PDXGKRNL_CONTEXT *OutContext);
+
+VOID
+DxgkDestroyKernelDevice(
+    _In_ PDXGKRNL_DEVICE Device);

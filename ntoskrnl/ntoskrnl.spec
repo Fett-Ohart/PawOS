@@ -1174,6 +1174,7 @@
 @ stdcall RtlCompareMemoryUlong(ptr long long)
 @ stdcall RtlCompareString(ptr ptr long)
 @ stdcall RtlCompareUnicodeString(ptr ptr long)
+@ stdcall RtlCompareUnicodeStrings(ptr ptr ptr ptr long)
 @ stdcall RtlCompressBuffer(long ptr long ptr long long ptr ptr)
 @ stdcall RtlCompressChunks(ptr long ptr long ptr long ptr)
 @ stdcall RtlConvertLongToLargeInteger(long)
@@ -1874,6 +1875,7 @@
 @ cdecl -version=0x600+ wcsncpy_s(ptr long ptr long) drv_wcsncpy_s
 @ cdecl -version=0x600+ wcsncat_s(ptr long ptr long) drv_wcsncat_s
 @ varargs -version=0x600+ sprintf_s(ptr long) drv_sprintf_s
+@ varargs -version=0x600+ sscanf_s(str str)
 @ varargs -version=0x600+ swprintf_s(ptr long) drv_swprintf_s
 @ varargs -version=0x600+ _snprintf_s(ptr long) drv_snprintf_s
 @ varargs -version=0x600+ _snwprintf_s(ptr long) drv_snwprintf_s

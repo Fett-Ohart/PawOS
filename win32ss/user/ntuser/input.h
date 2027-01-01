@@ -107,6 +107,16 @@ extern DWORD gdwLanguageToggleKey;
 extern DWORD gdwLayoutToggleKey;
 extern BOOL gbEnableHexNumpad;
 
+/* Accessibility */
+VOID AccessKeyboardInput(_In_ const KEYBDINPUT *pInput, _In_ WORD wScan);
+VOID AccessMouseButtonEvent(_In_ BOOL bDown, _In_ BOOL bUp);
+VOID AccessProcessTimers(VOID);
+BOOL AccessSoundSentry(VOID);
+DWORD AccessKeepStickyState(_In_ DWORD dwFlags);
+DWORD AccessKeepMouseState(_In_ DWORD dwFlags);
+VOID AccessSettingsChanged(_In_ UINT uFeature);
+VOID AccessUserChanged(VOID);
+
 /* Mouse */
 WORD FASTCALL UserGetMouseButtonsState(VOID);
 VOID NTAPI UserProcessMouseInput(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA pMouseInputData);
@@ -143,6 +153,7 @@ extern UINT gSystemCPCharSet;
 #define KBD_UPDATE_TYPEMATIC 0x2
 extern LONG gKeyboardFlags;
 extern PKEVENT gKeyboardUpdatesEvent;
+VOID NTAPI UserMonitorsChanged(VOID);
 extern PTHREADINFO ptiRawInput;
 extern BYTE gafAsyncKeyState[256 * 2 / 8]; // 2 bits per key
 extern PINPUT_DEVICE_INFO gpInputDeviceInfo;

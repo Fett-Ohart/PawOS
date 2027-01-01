@@ -16,6 +16,8 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <strsafe.h>
+#include <objidl.h>
+#include <gdiplus.h>
 
 #include "resource.h"
 
@@ -28,6 +30,7 @@ typedef struct _PROJECT
     PWSTR For;
     PWSTR Web;
     PWSTR License;
+    PWSTR Picture;  /* A file in the "pictures" folder, shown instead of a license */
     PWSTR Shared;   /* A file in the "licenses" folder, shown below Text */
     PWSTR Text;     /* What stands below the empty line */
 } PROJECT, *PPROJECT;
@@ -35,6 +38,7 @@ typedef struct _PROJECT
 static HINSTANCE g_hInstance;
 static WCHAR g_Folder[MAX_PATH];
 static HFONT g_hBold;
+static GpImage *g_Picture;
 
 /* Where the controls keep their distance to the right and lower edges */
 static const struct { INT Id; BOOL MoveX, MoveY, GrowX, GrowY; } g_Anchors[] =
@@ -148,6 +152,8 @@ ReadProject(PCWSTR FileName)
                 Project->Web = Value;
             else if (!lstrcmpiW(Line, L"License"))
                 Project->License = Value;
+            else if (!lstrcmpiW(Line, L"Picture"))
+                Project->Picture = Value;
             else if (!lstrcmpiW(Line, L"Text"))
                 Project->Shared = Value;
         }
@@ -245,6 +251,7 @@ ShowProject(HWND hDlg)
     if (Project->Web)
         StringCchPrintfW(Line, _countof(Line), L"<a href=\"%s\">%s</a>", Project->Web, Project->Web);
     SetDlgItemTextW(hDlg, IDC_WEB, Line);
+    ShowWindow(GetDlgItem(hDlg, IDC_WEB), Project->Web ? SW_SHOW : SW_HIDE);
 
     /* Only plain file names, nothing that leads out of the folder */
     if (Project->Shared && !wcspbrk(Project->Shared, L"\\/:"))
@@ -268,6 +275,51 @@ ShowProject(HWND hDlg)
     }
     if (Shared)
         HeapFree(GetProcessHeap(), 0, Shared);
+
+    if (g_Picture)
+    {
+        GdipDisposeImage(g_Picture);
+        g_Picture = NULL;
+    }
+    if (Project->Picture && !wcspbrk(Project->Picture, L"\\/:"))
+    {
+        StringCchPrintfW(Path, _countof(Path), L"%s\\pictures\\%s", g_Folder, Project->Picture);
+        if (GdipLoadImageFromFile(Path, &g_Picture) != Ok)
+            g_Picture = NULL;
+    }
+    ShowWindow(GetDlgItem(hDlg, IDC_LICENSE), g_Picture ? SW_HIDE : SW_SHOW);
+    InvalidateRect(hDlg, NULL, TRUE);
+}
+
+/* The picture stands where the license is for the others, never larger than it was made */
+static VOID
+DrawPicture(HWND hDlg, HDC hdc)
+{
+    GpGraphics *Graphics;
+    UINT Width = 0, Height = 0;
+    INT cx, cy;
+    RECT rc;
+
+    if (!g_Picture)
+        return;
+
+    GetWindowRect(GetDlgItem(hDlg, IDC_LICENSE), &rc);
+    MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+    GdipGetImageWidth(g_Picture, &Width);
+    GdipGetImageHeight(g_Picture, &Height);
+    if (!Width || !Height || GdipCreateFromHDC(hdc, &Graphics) != Ok)
+        return;
+
+    cy = min((INT)Height, rc.bottom - rc.top);
+    cx = MulDiv(Width, cy, Height);
+    if (cx > rc.right - rc.left)
+    {
+        cx = rc.right - rc.left;
+        cy = MulDiv(Height, cx, Width);
+    }
+    GdipSetInterpolationMode(Graphics, InterpolationModeHighQualityBicubic);
+    GdipDrawImageRectI(Graphics, g_Picture, (rc.left + rc.right - cx) / 2, (rc.top + rc.bottom - cy) / 2, cx, cy);
+    GdipDeleteGraphics(Graphics);
 }
 
 static VOID
@@ -346,6 +398,15 @@ CreditsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SetFocus(GetDlgItem(hDlg, IDC_PROJECTS));
             return FALSE;
 
+        case WM_PAINT:
+        {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hDlg, &ps);
+            DrawPicture(hDlg, hdc);
+            EndPaint(hDlg, &ps);
+            return TRUE;
+        }
+
         case WM_SIZE:
             if (wParam != SIZE_MINIMIZED)
                 Resize(hDlg, LOWORD(lParam), HIWORD(lParam));
@@ -392,9 +453,13 @@ int WINAPI
 wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow)
 {
     INITCOMMONCONTROLSEX iccx = { sizeof(iccx), ICC_STANDARD_CLASSES | ICC_LINK_CLASS };
+    struct GdiplusStartupInput Input = { 1, NULL, FALSE, FALSE };
+    ULONG_PTR Token = 0;
 
     g_hInstance = hInstance;
     InitCommonControlsEx(&iccx);
+    if (GdiplusStartup(&Token, &Input, NULL) != Ok)
+        Token = 0;
 
     GetWindowsDirectoryW(g_Folder, _countof(g_Folder));
     PathAppendW(g_Folder, L"credits");
@@ -402,5 +467,9 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCm
     DialogBoxParamW(hInstance, MAKEINTRESOURCEW(IDD_CREDITS), NULL, CreditsDlgProc, 0);
     if (g_hBold)
         DeleteObject(g_hBold);
+    if (g_Picture)
+        GdipDisposeImage(g_Picture);
+    if (Token)
+        GdiplusShutdown(Token);
     return 0;
 }

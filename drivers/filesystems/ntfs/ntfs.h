@@ -5,22 +5,6 @@
 #include <pseh/pseh2.h>
 #include <section_attribs.h>
 
-#if (NTDDI_VERSION < NTDDI_WIN8)
-#define FileRenameInformationEx ((FILE_INFORMATION_CLASS)65)
-#endif
-
-#if (NTDDI_VERSION < NTDDI_VISTA)
-/* Vista+ names this driver implements whatever the build's target version is. */
-#define FileHardLinkInformation ((FILE_INFORMATION_CLASS)46)
-
-NTKERNELAPI
-VOID
-NTAPI
-FsRtlNotifyCleanupAll(
-    _In_ PNOTIFY_SYNC NotifySync,
-    _In_ PLIST_ENTRY NotifyList);
-#endif
-
 #define CACHEPAGESIZE(pDeviceExt) \
 	((pDeviceExt)->NtfsInfo.UCHARsPerCluster > PAGE_SIZE ? \
 	 (pDeviceExt)->NtfsInfo.UCHARsPerCluster : PAGE_SIZE)
@@ -77,23 +61,6 @@ typedef struct _BOOT_SECTOR
 } BOOT_SECTOR, *PBOOT_SECTOR;
 #include <poppack.h>
 
-/* Largest NTFS cluster (Windows 10 1709 and later format up to 2 MiB). */
-#define NTFS_MAX_CLUSTER_SIZE (2 * 1024 * 1024)
-
-/* The BPB's SectorsPerCluster: the count itself up to 0x80, above that
- * 256 - log2(count) (clusters over 64 KiB, 0xF4 = 4096 sectors). 0 for a
- * value no NTFS writes. */
-FORCEINLINE
-ULONG
-NtfsDecodeSectorsPerCluster(UCHAR Value)
-{
-    if (Value <= 0x80)
-        return Value;
-    if (Value >= 0xF4)
-        return 1UL << (256 - Value);
-    return 0;
-}
-
 //typedef struct _BootSector BootSector;
 
 typedef struct _NTFS_INFO
@@ -134,16 +101,7 @@ typedef struct
 {
     NTFSIDENTIFIER Identifier;
 
-    /* Removal drains ordinary requests first, then paging requests after
-     * making the removed state visible. Paging must remain available while
-     * the first phase flushes Cc. Cleanup and close use DirResource instead. */
-    ERESOURCE IoResource;
-    ERESOURCE PagingResource;
     ERESOURCE DirResource;
-    /* Slot allocation/growth never acquires DirResource. The context lock
-     * protects the shared $MFT mapping, after physical cluster allocation. */
-    ERESOURCE MftAllocationResource;
-    ERESOURCE MftContextResource;
 //    ERESOURCE FatResource;
 
     /* Serializes every read-modify-write of a directory's file record and
@@ -158,14 +116,9 @@ typedef struct
     ULONG BitmapSize;
     RTL_BITMAP ClusterBitmap;
     ULONGLONG FreeClusterCount;
-    BOOLEAN DeferVolumeBitmapWrites; /* only during extend, with BitmapResource exclusive */
 
     KSPIN_LOCK FcbListLock;
     LIST_ENTRY FcbListHead;
-    LIST_ENTRY FileLockList;
-    PLIST_ENTRY FcbHashBuckets;
-    PNOTIFY_SYNC NotifySync;
-    LIST_ENTRY NotifyList;
 
     PVPB Vpb;
     PDEVICE_OBJECT StorageDevice;
@@ -177,37 +130,6 @@ typedef struct
 
     NTFS_INFO NtfsInfo;
 
-    /* $Extend\$ObjId, whose $O indexes the object IDs; 0 on a volume without one */
-    ULONGLONG ObjectIdIndexMftIndex;
-
-    /* $Secure, 0 on a volume before NTFS 3.0, and where its next descriptor goes.
-     * IndexResource guards the two. */
-    ULONGLONG SecureMftIndex;
-    ULONG NextSecurityId;
-    ULONGLONG SdsEnd;
-
-    /* The change journal, $Extend\$UsnJrnl; 0 while there is none. UsnResource guards
-     * these and the journal's records. Taken after FCB resources, before IndexResource. */
-    ERESOURCE UsnResource;
-    ULONGLONG UsnJournalMftIndex;
-    ULONGLONG UsnJournalId;
-    ULONGLONG UsnMaximumSize;
-    ULONGLONG UsnAllocationDelta;
-    USN UsnLowestValidUsn;
-    USN UsnFirstUsn;
-    USN UsnNextUsn;
-
-    /* $Extend\$Quota, 0 while there is none, and the owner ID the next new owner gets.
-     * IndexResource guards the latter. */
-    ULONGLONG QuotaMftIndex;
-    ULONG NextQuotaOwnerId;
-    /* Ordinary mutations take shared ownership while tracking is disabled,
-     * exclusive ownership while enabled. Taken before directory/FCB resources;
-     * paging I/O cannot change a stream's logical length and bypasses it. */
-    ERESOURCE QuotaResource;
-    BOOLEAN QuotaTracking;
-    BOOLEAN QuotaRebuildRequired;
-
     NPAGED_LOOKASIDE_LIST FileRecLookasideList;
 
     /* $UpCase, one upcased code point per UCS-2 value. NTFS defines its
@@ -218,44 +140,18 @@ typedef struct
     ULONG MftDataOffset;
     ULONG Flags;
     ULONG OpenHandleCount;
-    /* External file objects, including those retained by MM after cleanup.
-     * DirResource serializes attachment and close. Internal streams do not
-     * count, and deleting a pathname does not hide a live file object. */
-    /* Restart inspection is read-only; emission is disabled by default. */
-    BOOLEAN LogFileDirty;
-    BOOLEAN LogFileVersionUnsupported;
-    USHORT LogFileMajorVersion;
-    USHORT LogFileMinorVersion;
-    ULONGLONG LogFileLsn;
-    PVOID LfsWriter;
-
-    ULONG FileObjectCount;
 
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION, NTFS_VCB, *PNTFS_VCB;
 
-#define VCB_VOLUME_LOCKED        0x0001
+#define VCB_VOLUME_LOCKED       0x0001
 /* Volume dismounted: everything but raw volume access is refused */
-#define VCB_VOLUME_DISMOUNTED    0x0002
-#define VCB_QUERY_REMOVE_PENDING 0x0004
-#define VCB_DEVICE_REMOVED       0x0008
-#define VCB_VOLUME_READ_ONLY     0x0010
-#define VCB_VOLUME_CORRUPT       0x0020
-
-/* A final file-object cleanup can run attached to the system process when
- * closing a kernel handle. Retain every process that submitted locks through
- * this open, so cleanup releases this open's locks in all process contexts. */
-typedef struct _NTFS_LOCK_OWNER
-{
-    struct _NTFS_LOCK_OWNER *Next;
-    struct _EPROCESS *Process;
-} NTFS_LOCK_OWNER, *PNTFS_LOCK_OWNER;
+#define VCB_VOLUME_DISMOUNTED   0x0002
 
 typedef struct
 {
     NTFSIDENTIFIER Identifier;
     LIST_ENTRY     NextCCB;
     PFILE_OBJECT   PtrFileObject;
-    PNTFS_LOCK_OWNER LockOwners;
     LARGE_INTEGER  CurrentByteOffset;
     /* for DirectoryControl */
     ULONG Entry;
@@ -264,33 +160,12 @@ typedef struct
     ULONG LastCluster;
     ULONG LastOffset;
     ULONG Flags;
-    /* IRP_MJ_QUERY_EA: one-based index of the EA the next query returns, 0 before the first */
-    ULONG EaIndex;
-    /* IRP_MJ_QUERY_QUOTA: the owner ID an enumeration goes on from */
-    ULONG QuotaOwnerId;
 } NTFS_CCB, *PNTFS_CCB;
 
 /* NTFS has no "." or ".." in its indices, so directory enumeration makes them
  * up. These record which of the two a scan has already handed out. */
 #define CCB_RETURNED_DOT        0x0001
 #define CCB_RETURNED_DOTDOT     0x0002
-/* Opened with FILE_DELETE_ON_CLOSE: the file is marked for deletion when this
- * handle is cleaned up */
-#define CCB_DELETE_ON_CLOSE     0x0004
-/* The open is counted in its FCB's and the volume's open handle counts, which the
- * cleanup of the handle takes back */
-#define CCB_COUNTED             0x0008
-
-/* This file object owns one FCB reference, independently of handle counts. */
-#define CCB_FCB_REFERENCE       0x0010
-#define CCB_EXTERNAL_FILE_OBJECT 0x0020
-
-/* MS-FSA UserSet*Time state belongs to the open, not the FCB. */
-#define CCB_USER_SET_WRITE_TIME  0x0040
-#define CCB_USER_SET_CHANGE_TIME 0x0080
-#define CCB_USER_SET_ACCESS_TIME 0x0100
-#define CCB_UPDATE_CHANGE_TIME   0x0200
-#define CCB_MANAGE_VOLUME       0x0400
 
 typedef struct
 {
@@ -305,7 +180,6 @@ typedef struct
     NPAGED_LOOKASIDE_LIST FcbLookasideList;
     NPAGED_LOOKASIDE_LIST AttrCtxtLookasideList;
     BOOLEAN EnableWriteSupport;
-    BOOLEAN ShutdownStarted;
 } NTFS_GLOBAL_DATA, *PNTFS_GLOBAL_DATA;
 
 
@@ -344,14 +218,9 @@ typedef enum
 #define NTFS_FILE_BOOT                7
 #define NTFS_FILE_BADCLUS            8
 #define NTFS_FILE_QUOTA                9
-#define NTFS_FILE_SECURE            9   /* NTFS 3.0 and later */
 #define NTFS_FILE_UPCASE            10
 #define NTFS_FILE_EXTEND            11
 #define NTFS_FILE_FIRST_USER_FILE   16
-
-/* Bounds on allocation headroom for growing data and directory indexes. */
-#define NTFS_GROW_AHEAD_MIN (64 * 1024)
-#define NTFS_GROW_AHEAD_MAX (4 * 1024 * 1024)
 
 #define NTFS_MFT_MASK 0x0000FFFFFFFFFFFFULL
 
@@ -392,9 +261,6 @@ typedef enum
 /* NTFS_ATTR_RECORD Flags */
 #define NTFS_ATTR_COMPRESSION_MASK 0x00FF
 #define NTFS_ATTR_SPARSE           0x8000
-#define NTFS_ATTR_COMPRESSED_LZNT1 0x0001
-/* A sparse stream is allocated in units of 1 << NTFS_SPARSE_UNIT_SHIFT clusters, like Windows' */
-#define NTFS_SPARSE_UNIT_SHIFT     4
 
 /* Indexed Flag in Resident attributes - still somewhat speculative */
 #define RA_INDEXED    0x01
@@ -498,15 +364,13 @@ typedef struct
     ULONGLONG LastAccessTime;
     ULONG FileAttribute;
     ULONG AlignmentOrReserved[3];
-    /* NTFS 3.0 and later: a record written by earlier versions ends here */
+#if 0
     ULONG QuotaId;
     ULONG SecurityId;
     ULONGLONG QuotaCharge;
-    LONGLONG Usn;
+    USN Usn;
+#endif
 } STANDARD_INFORMATION, *PSTANDARD_INFORMATION;
-
-/* The $STANDARD_INFORMATION of NTFS 1.x and 2.x */
-#define NTFS_STANDARD_INFORMATION_V1_SIZE FIELD_OFFSET(STANDARD_INFORMATION, QuotaId)
 
 
 typedef struct
@@ -617,23 +481,9 @@ typedef struct _B_TREE_FILENAME_NODE
     PB_TREE_KEY FirstKey;
 } B_TREE_FILENAME_NODE, *PB_TREE_FILENAME_NODE;
 
-/* Only the root node is read when a tree is built from an index. A key whose
- * entry has NTFS_INDEX_ENTRY_NODE set but no LesserChild has its child still
- * on disk, at the VCN its entry records; NtfsLoadChildNode() reads it from
- * IndexAllocationContext on the first descent. */
-#define NTFS_MAX_INDEX_NAME_LENGTH 8
-
-/* A tree describes one index of a file record: $I30 of a directory, or a view
- * index such as $O of $Extend\$ObjId. Keys are ordered by CollationRule. */
 typedef struct
 {
     PB_TREE_FILENAME_NODE RootNode;
-    PDEVICE_EXTENSION Vcb;
-    struct _NTFS_ATTR_CONTEXT *IndexAllocationContext;
-    ULONG IndexedAttributeType;
-    ULONG CollationRule;
-    ULONG IndexNameLength;
-    WCHAR IndexName[NTFS_MAX_INDEX_NAME_LENGTH];
 } B_TREE, *PB_TREE;
 
 typedef struct
@@ -728,9 +578,6 @@ typedef struct _NTFS_ATTR_CONTEXT
     ULONGLONG           FileMFTIndex;
     ULONGLONG           FileOwnerMFTIndex; /* If attribute list attribute, reference the original file */
     PNTFS_ATTR_RECORD    pRecord;
-    /* Transfer to and from the disk directly, not through the volume
-     * stream: a paging file's I/O, which must not need cache pages */
-    BOOLEAN             DirectIo;
 } NTFS_ATTR_CONTEXT, *PNTFS_ATTR_CONTEXT;
 
 #define FCB_CACHE_INITIALIZED   0x0001
@@ -738,41 +585,15 @@ typedef struct _NTFS_ATTR_CONTEXT
 #define FCB_IS_VOLUME           0x0004
 #define FCB_DELETE_PENDING      0x0008
 #define FCB_DELETED             0x0010
-#define FCB_IS_PAGING_FILE      0x0020
 #define MAX_PATH                260
-
-/* Longest name a $FILE_NAME can hold, in characters */
-#define NTFS_MAX_NAME_LENGTH    255
-
-/* Size of a buffer that holds any $FILE_NAME: fixed part and longest name */
-#define NTFS_FOUND_NAME_SIZE \
-    (FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + NTFS_MAX_NAME_LENGTH * sizeof(WCHAR))
-
-/* Longest path a UNICODE_STRING can hold, in characters, with its terminator */
-#define NTFS_MAX_PATH_LENGTH    (MAXUSHORT / sizeof(WCHAR))
-
-/* Byte locks belong to a data stream, independently of which hard-link path
- * produced its FCB. FcbListLock guards this list and its reference counts. */
-typedef struct _NTFS_FILE_LOCK
-{
-    LIST_ENTRY ListEntry;
-    LIST_ENTRY FcbList;
-    LONG References;
-    BOOLEAN Removed;
-    BOOLEAN MultipleFcbs; /* sticky until this shared stream state is released */
-    BOOLEAN DeletePending; /* last name removed; retain data until the final close */
-    ULONGLONG FileReference;
-    WCHAR Stream[MAX_PATH];
-    PNTFS_VCB Vcb;
-    ERESOURCE Resource;
-    FILE_LOCK Lock;
-} NTFS_FILE_LOCK, *PNTFS_FILE_LOCK;
 
 typedef struct _FCB
 {
-    /* Cc and FsRtl access this header through FileObject->FsContext. */
+    /* Must come first: FsRtl, Cc and Mm read FsContext as this header */
     FSRTL_COMMON_FCB_HEADER RFCB;
+
     NTFSIDENTIFIER Identifier;
+
     SECTION_OBJECT_POINTERS SectionObjectPointers;
 
     PFILE_OBJECT FileObject;
@@ -780,15 +601,15 @@ typedef struct _FCB
 
     WCHAR Stream[MAX_PATH];
     WCHAR *ObjectName;		/* point on filename (250 chars max) in PathName */
-    PWCHAR PathName;		/* path+filename, NUL-terminated, from pool (TAG_NTFS) */
-    UNICODE_STRING NotifyName; /* stable string descriptor; DirResource guards its buffer */
+    WCHAR PathName[MAX_PATH];	/* path+filename 260 max */
 
     ERESOURCE PagingIoResource;
     ERESOURCE MainResource;
 
+    /* Byte range locks taken through LockFileEx() */
+    FILE_LOCK FileLock;
+
     LIST_ENTRY FcbListEntry;
-    LIST_ENTRY FcbHashEntry;
-    ULONG PathNameHash;
     struct _FCB* ParentFcb;
 
     ULONG DirIndex;
@@ -797,27 +618,13 @@ typedef struct _FCB
     ULONG Flags;
     ULONG OpenHandleCount;
     SHARE_ACCESS ShareAccess;
-    PNTFS_FILE_LOCK FileLock;
-    LIST_ENTRY FileLockListEntry;
 
     ULONGLONG MFTIndex;
-    ULONGLONG ParentMFTIndex;  /* The directory holding the name the FCB was opened by */
-    USHORT SequenceNumber;  /* Of the file record; with MFTIndex, the file reference */
     USHORT LinkCount;
-
-    /* Path FCBs cannot retain a private data view across changes to the
-     * hard-link set. The table lock protects generation increments. */
-    ULONG CacheGeneration;
-    ULONG DataCacheGeneration;
-
-    /* USN_REASON_* the change journal recorded since the last close; Vcb->UsnResource */
-    ULONG UsnReasons;
 
     FILENAME_ATTRIBUTE Entry;
 
 } NTFS_FCB, *PNTFS_FCB;
-
-C_ASSERT(FIELD_OFFSET(NTFS_FCB, RFCB) == 0);
 
 typedef struct _FIND_ATTR_CONTXT
 {
@@ -852,16 +659,6 @@ NtfsMarkIrpContextForQueue(PNTFS_IRP_CONTEXT IrpContext)
     return STATUS_PENDING;
 }
 
-/* NTFS's case folding: the volume's $UpCase once it's loaded */
-FORCEINLINE
-WCHAR
-NtfsUpcaseChar(
-    _In_ PDEVICE_EXTENSION Vcb,
-    _In_ WCHAR Char)
-{
-    return (Vcb != NULL && Vcb->UpCaseTable != NULL) ? Vcb->UpCaseTable[Char] : RtlUpcaseUnicodeChar(Char);
-}
-
 /* attrib.c */
 
 //VOID
@@ -870,6 +667,7 @@ NtfsUpcaseChar(
 NTSTATUS
 AddBitmap(PNTFS_VCB Vcb,
           PFILE_RECORD_HEADER FileRecord,
+          PNTFS_ATTR_RECORD AttributeAddress,
           PCWSTR Name,
           USHORT NameLength);
 
@@ -888,6 +686,7 @@ AddRun(PNTFS_VCB Vcb,
 NTSTATUS
 AddIndexAllocation(PNTFS_VCB Vcb,
                    PFILE_RECORD_HEADER FileRecord,
+                   PNTFS_ATTR_RECORD AttributeAddress,
                    PCWSTR Name,
                    USHORT NameLength);
 
@@ -900,111 +699,20 @@ AddIndexRoot(PNTFS_VCB Vcb,
              PCWSTR Name,
              USHORT NameLength);
 
-BOOLEAN
-NtfsNameHasStreamPart(PCUNICODE_STRING Name);
-
-NTSTATUS
-AddResidentAttribute(PNTFS_VCB Vcb,
-                     PFILE_RECORD_HEADER FileRecord,
-                     ULONG Type,
-                     PCWSTR Name,
-                     USHORT NameLength,
-                     const VOID *Data,
-                     ULONG DataLength);
-
-VOID
-NtfsRemoveAttribute(PFILE_RECORD_HEADER FileRecord,
-                    ULONG AttrOffset);
-
-PNTFS_ATTR_RECORD
-NtfsBuildFileNameAttribute(PFILENAME_ATTRIBUTE Value,
-                           ULONG ValueLength);
-
-NTSTATUS
-NtfsInsertAttributeRecord(PNTFS_VCB Vcb,
-                          PFILE_RECORD_HEADER FileRecord,
-                          PNTFS_ATTR_RECORD Attribute,
-                          PUSHORT Instance);
-
-BOOLEAN
-NtfsRecordHasAttributeList(PFILE_RECORD_HEADER Record);
-
-NTSTATUS
-NtfsReadAttributeList(PNTFS_VCB Vcb,
-                      PFILE_RECORD_HEADER BaseRecord,
-                      PNTFS_ATTRIBUTE_LIST_ITEM *List,
-                      PULONG Length);
-
-NTSTATUS
-NtfsGetExtensionRecords(PNTFS_ATTRIBUTE_LIST_ITEM List,
-                        ULONG Length,
-                        ULONGLONG BaseIndex,
-                        PULONGLONG *Indices,
-                        PULONG Count);
-
-NTSTATUS
-NtfsRebuildAttributeList(PNTFS_VCB Vcb,
-                         PFILE_RECORD_HEADER BaseRecord,
-                         PULONGLONG NewIndices,
-                         ULONG NewCount);
-
-NTSTATUS
-NtfsKeepFileNameInBase(PNTFS_VCB Vcb,
-                       PFILE_RECORD_HEADER BaseRecord);
-
-NTSTATUS
-NtfsAddAttributeToFile(PNTFS_VCB Vcb,
-                       PFILE_RECORD_HEADER BaseRecord,
-                       PNTFS_ATTR_RECORD Attribute);
-
-NTSTATUS
-NtfsAddResidentAttributeToFile(PNTFS_VCB Vcb,
-                               PFILE_RECORD_HEADER BaseRecord,
-                               ULONG Type,
-                               PCWSTR Name,
-                               USHORT NameLength,
-                               const VOID *Data,
-                               ULONG DataLength);
-
-NTSTATUS
-NtfsReadAttributeHolder(PNTFS_VCB Vcb,
-                        PNTFS_ATTR_CONTEXT AttrContext,
-                        PFILE_RECORD_HEADER BaseRecord,
-                        PFILE_RECORD_HEADER *Holder);
-
-NTSTATUS
-NtfsCommitAttributeContext(PDEVICE_EXTENSION Vcb,
-                           PNTFS_ATTR_CONTEXT Context,
-                           PFILE_RECORD_HEADER Record);
-
-NTSTATUS
-NtfsResolveAttributeHolder(PNTFS_VCB Vcb,
-                           PNTFS_ATTR_CONTEXT Context,
-                           PFILE_RECORD_HEADER Record,
-                           PFILE_RECORD_HEADER *Holder,
-                           PULONG Offset);
-
-VOID
-NtfsReleaseAttributeHolder(PNTFS_VCB Vcb,
-                           PFILE_RECORD_HEADER BaseRecord,
-                           PFILE_RECORD_HEADER Holder);
-
 NTSTATUS
 AddFileName(PFILE_RECORD_HEADER FileRecord,
             PNTFS_ATTR_RECORD AttributeAddress,
-            ULONGLONG ParentReference,
-            PCUNICODE_STRING Name,
+            PDEVICE_EXTENSION DeviceExt,
+            PFILE_OBJECT FileObject,
             BOOLEAN CaseSensitive,
-            ULONG FileAttributes);
+            PULONGLONG ParentMftIndex);
 
 NTSTATUS
 AddStandardInformation(PFILE_RECORD_HEADER FileRecord,
-                       PNTFS_ATTR_RECORD AttributeAddress,
-                       ULONG FileAttributes);
+                       PNTFS_ATTR_RECORD AttributeAddress);
 
 NTSTATUS
 ConvertDataRunsToLargeMCB(PUCHAR DataRun,
-                          PUCHAR DataRunEnd,
                           PLARGE_MCB DataRunsMCB,
                           PULONGLONG pNextVBN);
 
@@ -1018,8 +726,7 @@ ConvertLargeMCBToDataRuns(PLARGE_MCB DataRunsMCB,
 PUCHAR
 DecodeRun(PUCHAR DataRun,
           LONGLONG *DataRunOffset,
-          ULONGLONG *DataRunLength,
-          PBOOLEAN IsSparse);
+          ULONGLONG *DataRunLength);
 
 ULONG GetFileNameAttributeLength(PFILENAME_ATTRIBUTE FileNameAttribute);
 
@@ -1040,11 +747,6 @@ GetFileNameFromRecord(PDEVICE_EXTENSION Vcb,
                       PFILE_RECORD_HEADER FileRecord,
                       UCHAR NameType);
 
-PFILENAME_ATTRIBUTE
-NtfsGetDosNameFromRecord(PDEVICE_EXTENSION Vcb,
-                         PFILE_RECORD_HEADER FileRecord,
-                         PFILENAME_ATTRIBUTE LongName);
-
 UCHAR
 GetPackedByteCount(LONGLONG NumberToPack,
                    BOOLEAN IsSigned);
@@ -1053,10 +755,6 @@ NTSTATUS
 GetLastClusterInDataRun(PDEVICE_EXTENSION Vcb,
                         PNTFS_ATTR_RECORD Attribute,
                         PULONGLONG LastCluster);
-
-BOOLEAN
-NtfsHasNtfs3StandardInformation(PDEVICE_EXTENSION Vcb,
-                                PFILE_RECORD_HEADER FileRecord);
 
 PFILENAME_ATTRIBUTE
 GetBestFileNameFromRecord(PDEVICE_EXTENSION Vcb,
@@ -1085,83 +783,6 @@ VOID
 FindCloseAttribute(PFIND_ATTR_CONTXT Context);
 
 NTSTATUS
-NtfsStoreMappingPairs(PNTFS_VCB Vcb,
-                      PNTFS_ATTR_CONTEXT AttrContext,
-                      ULONG AttrOffset,
-                      PFILE_RECORD_HEADER FileRecord,
-                      ULONGLONG VcnCount);
-
-NTSTATUS
-NtfsSetAttributeUnits(PNTFS_VCB Vcb,
-                      PNTFS_ATTR_CONTEXT AttrContext,
-                      ULONG AttrOffset,
-                      PFILE_RECORD_HEADER FileRecord,
-                      USHORT Flag);
-
-NTSTATUS
-NtfsClearAttributeUnits(PNTFS_VCB Vcb,
-                        PNTFS_ATTR_CONTEXT AttrContext,
-                        ULONG AttrOffset,
-                        PFILE_RECORD_HEADER FileRecord,
-                        USHORT Flag);
-
-NTSTATUS
-NtfsMakeAttributeSparse(PNTFS_VCB Vcb,
-                        PNTFS_ATTR_CONTEXT AttrContext,
-                        ULONG AttrOffset,
-                        PFILE_RECORD_HEADER FileRecord);
-
-NTSTATUS
-NtfsAllocateSparseRange(PNTFS_VCB Vcb,
-                        PNTFS_ATTR_CONTEXT AttrContext,
-                        ULONG AttrOffset,
-                        PFILE_RECORD_HEADER FileRecord,
-                        ULONGLONG StartVcn,
-                        ULONGLONG VcnCount);
-
-NTSTATUS
-NtfsDeallocateSparseRange(PNTFS_VCB Vcb,
-                          PNTFS_ATTR_CONTEXT AttrContext,
-                          ULONG AttrOffset,
-                          PFILE_RECORD_HEADER FileRecord,
-                          ULONGLONG StartVcn,
-                          ULONGLONG VcnCount);
-
-/* Clusters in a unit of allocation of a sparse or compressed attribute */
-FORCEINLINE
-ULONG
-NtfsSparseUnitClusters(PNTFS_ATTR_CONTEXT AttrContext)
-{
-    return 1UL << AttrContext->pRecord->NonResident.CompressionUnit;
-}
-
-/* Whether a non-resident attribute is sparse */
-FORCEINLINE
-BOOLEAN
-NtfsAttributeIsSparse(PNTFS_ATTR_CONTEXT AttrContext)
-{
-    return AttrContext->pRecord->IsNonResident &&
-           (AttrContext->pRecord->Flags & NTFS_ATTR_SPARSE) != 0;
-}
-
-/* Whether a non-resident attribute is compressed */
-FORCEINLINE
-BOOLEAN
-NtfsAttributeIsCompressed(PNTFS_ATTR_CONTEXT AttrContext)
-{
-    return AttrContext->pRecord->IsNonResident &&
-           (AttrContext->pRecord->Flags & NTFS_ATTR_COMPRESSION_MASK) != 0;
-}
-
-/* Whether a non-resident attribute is allocated in units, with holes: sparse or compressed */
-FORCEINLINE
-BOOLEAN
-NtfsAttributeHasUnits(PNTFS_ATTR_CONTEXT AttrContext)
-{
-    return NtfsAttributeIsSparse(AttrContext) || NtfsAttributeIsCompressed(AttrContext);
-}
-
-NTSTATUS
 FreeClusters(PNTFS_VCB Vcb,
              PNTFS_ATTR_CONTEXT AttrContext,
              ULONG AttrOffset,
@@ -1169,82 +790,6 @@ FreeClusters(PNTFS_VCB Vcb,
              ULONG ClustersToFree);
 
 /* blockdev.c */
-
-NTSTATUS
-NtfsReadDiskCached(PDEVICE_EXTENSION Vcb,
-                   LONGLONG StartingOffset,
-                   ULONG Length,
-                   PUCHAR Buffer);
-
-NTSTATUS
-NtfsWriteDiskCached(PDEVICE_EXTENSION Vcb,
-                    LONGLONG StartingOffset,
-                    ULONG Length,
-                    const PUCHAR Buffer);
-
-/* notify.c */
-NTSTATUS
-NtfsNotifyChangeDirectory(PNTFS_IRP_CONTEXT IrpContext);
-
-VOID
-NtfsReportPathChange(PNTFS_VCB Vcb, PCWSTR Path, ULONG Filter, ULONG Action);
-
-VOID
-NtfsReportChange(PNTFS_FCB Fcb, ULONG Filter, ULONG Action);
-
-VOID
-NtfsReportDataChange(PNTFS_FCB Fcb, ULONG Filter);
-
-VOID
-NtfsNotifyDirectoryDeleted(PNTFS_FCB Fcb);
-
-/* lock.c / shared stream-lock lifetime in fcb.c */
-NTSTATUS
-NtfsLockControl(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NTAPI
-NtfsCompleteLockIrp(PVOID Context, PIRP Irp);
-
-VOID
-NtfsRemoveFileLocks(PNTFS_VCB Vcb);
-
-NTSTATUS
-NtfsInitializeFcbLock(PNTFS_FCB Fcb);
-
-VOID
-NtfsReferenceFileLock(PNTFS_FILE_LOCK FileLock);
-
-VOID
-NtfsReleaseFileLock(PNTFS_FILE_LOCK FileLock);
-
-BOOLEAN
-NtfsCheckFileLock(PNTFS_FCB Fcb, PIRP Irp, PLARGE_INTEGER Offset, ULONG Length, BOOLEAN Write);
-
-/* pnp.c */
-NTSTATUS
-NtfsPnp(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsEjectMedia(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsForwardIrpSynchronous(PDEVICE_OBJECT DeviceObject, PIRP Irp);
-
-/* shutdown.c */
-NTSTATUS
-NtfsShutdown(PNTFS_IRP_CONTEXT IrpContext);
-
-/* flush.c */
-NTSTATUS
-NtfsFlushVolume(PDEVICE_EXTENSION Vcb);
-
-NTSTATUS
-NtfsFlushVolumeStream(PDEVICE_EXTENSION Vcb);
-
-NTSTATUS
-NtfsFlushFileCache(PFILE_OBJECT FileObject, BOOLEAN Purge);
-
 
 VOID
 NtfsInitIoRunList(OUT PNTFS_IO_RUN_LIST RunList);
@@ -1317,13 +862,7 @@ NtfsDeviceIoControl(IN PDEVICE_OBJECT DeviceObject,
 LONG
 CompareTreeKeys(PB_TREE_KEY Key1,
                 PB_TREE_KEY Key2,
-                ULONG CollationRule,
                 BOOLEAN CaseSensitive);
-
-LONG
-CollateFileNames(PUNICODE_STRING Name1,
-                 PUNICODE_STRING Name2,
-                 BOOLEAN CaseSensitive);
 
 NTSTATUS
 CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
@@ -1346,15 +885,6 @@ DemoteBTreeRoot(PB_TREE Tree);
 PB_TREE_KEY
 CreateBTreeKeyFromFilename(ULONGLONG FileReference,
                            PFILENAME_ATTRIBUTE FileNameAttribute);
-
-PB_TREE_KEY
-CreateBTreeKeyFromEntry(PINDEX_ENTRY_ATTRIBUTE Entry);
-
-PINDEX_ENTRY_ATTRIBUTE
-NtfsAllocateViewIndexEntry(PVOID Key,
-                           USHORT KeyLength,
-                           PVOID Data,
-                           USHORT DataLength);
 
 VOID
 DestroyBTree(PB_TREE Tree);
@@ -1406,42 +936,9 @@ NtfsInsertKey(PB_TREE Tree,
               PB_TREE_FILENAME_NODE *NewRightHandSibling);
 
 NTSTATUS
-NtfsInsertIndexKey(PB_TREE Tree,
-                   PINDEX_ENTRY_ATTRIBUTE Entry,
-                   PB_TREE_FILENAME_NODE Node,
-                   BOOLEAN CaseSensitive,
-                   ULONG MaxIndexRootSize,
-                   ULONG IndexRecordSize,
-                   PB_TREE_KEY *MedianKey,
-                   PB_TREE_FILENAME_NODE *NewRightHandSibling);
-
-NTSTATUS
-NtfsRemoveKey(PB_TREE Tree,
-              PB_TREE_FILENAME_NODE Node,
+NtfsRemoveKey(PB_TREE_FILENAME_NODE Node,
               PB_TREE_KEY SearchKey,
               BOOLEAN CaseSensitive);
-
-typedef BOOLEAN (*PNTFS_INDEX_VISITOR)(PINDEX_ENTRY_ATTRIBUTE Entry, PVOID Context);
-
-NTSTATUS
-NtfsFindLastKey(PB_TREE Tree,
-                PB_TREE_KEY *LastKey);
-
-NTSTATUS
-NtfsVisitKeys(PB_TREE Tree,
-              PB_TREE_FILENAME_NODE Node,
-              PB_TREE_KEY Low,
-              PB_TREE_KEY High,
-              PNTFS_INDEX_VISITOR Visitor,
-              PVOID Context,
-              PBOOLEAN Stopped);
-
-NTSTATUS
-NtfsFindKey(PB_TREE Tree,
-            PB_TREE_FILENAME_NODE Node,
-            PB_TREE_KEY SearchKey,
-            BOOLEAN CaseSensitive,
-            PB_TREE_KEY *FoundKey);
 
 NTSTATUS
 SplitBTreeNode(PB_TREE Tree,
@@ -1458,7 +955,6 @@ UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
 
 NTSTATUS
 UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
-                PB_TREE Tree,
                 PFILE_RECORD_HEADER FileRecord,
                 PB_TREE_FILENAME_NODE Node,
                 ULONG IndexBufferSize,
@@ -1486,27 +982,20 @@ NtfsClose(PNTFS_IRP_CONTEXT IrpContext);
 NTSTATUS
 NtfsCreate(PNTFS_IRP_CONTEXT IrpContext);
 
+NTSTATUS
+NtfsCreateDirectory(PDEVICE_EXTENSION DeviceExt,
+                    PFILE_OBJECT FileObject,
+                    BOOLEAN CaseSensitive,
+                    BOOLEAN CanWait);
+
 PFILE_RECORD_HEADER
 NtfsCreateEmptyFileRecord(PDEVICE_EXTENSION DeviceExt);
 
 NTSTATUS
 NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
-                     ULONGLONG ParentReference,
-                     PCUNICODE_STRING Name,
-                     ULONG FileAttributes,
-                     BOOLEAN IsDirectory,
-                     ULONG SecurityId,
+                     PFILE_OBJECT FileObject,
                      BOOLEAN CaseSensitive,
-                     BOOLEAN CanWait,
-                     PULONGLONG NewFileReference);
-
-/* The file reference of the file an FCB is open on: its MFT index and sequence number */
-FORCEINLINE
-ULONGLONG
-NtfsFileReference(PNTFS_FCB Fcb)
-{
-    return Fcb->MFTIndex | ((ULONGLONG)Fcb->SequenceNumber << 48);
-}
+                     BOOLEAN CanWait);
 
 /* devctl.c */
 
@@ -1558,52 +1047,6 @@ FAST_IO_WRITE NtfsFastIoWrite;
 
 /* fcb.c */
 
-#define NTFS_FCB_HASH_BUCKETS 256
-
-NTSTATUS
-NtfsInitializeFcbHash(PNTFS_VCB Vcb);
-
-VOID
-NtfsUninitializeFcbHash(PNTFS_VCB Vcb);
-
-NTSTATUS
-NtfsSetFCBPath(
-    _Inout_ PNTFS_FCB Fcb,
-    _In_ PCWSTR Path);
-
-VOID
-NtfsReplaceFCBPath(
-    _Inout_ PNTFS_FCB Fcb,
-    _In_ PWCHAR Path);
-
-PWCHAR
-NtfsBuildChildPath(
-    _In_ PCWSTR DirectoryPath,
-    _In_ PCWSTR Name);
-
-VOID
-NtfsSetLinkCount(
-    _In_ PNTFS_VCB Vcb,
-    _In_ ULONGLONG MftIndex,
-    _In_ USHORT LinkCount);
-
-BOOLEAN
-NtfsDeferFileDeletion(PNTFS_VCB Vcb, ULONGLONG FileReference);
-
-NTSTATUS
-NtfsSetValidDataLength(PDEVICE_EXTENSION DeviceExt,
-                       PNTFS_FCB Fcb,
-                       PFILE_OBJECT FileObject,
-                       LONGLONG Length,
-                       PFILE_RECORD_HEADER Record);
-
-NTSTATUS
-NtfsMakeStreamFCB(
-    _In_ PNTFS_VCB Vcb,
-    _In_ PNTFS_FCB BaseFcb,
-    _In_ PCUNICODE_STRING StreamName,
-    _Out_ PNTFS_FCB *StreamFcb);
-
 PNTFS_FCB
 NtfsCreateFCB(PCWSTR FileName,
               PCWSTR Stream,
@@ -1614,6 +1057,11 @@ NtfsDestroyFCB(PNTFS_FCB Fcb);
 
 BOOLEAN
 NtfsFCBIsDirectory(PNTFS_FCB Fcb);
+
+BOOLEAN
+NTAPI
+NtfsIsRegularFileObject(
+    _In_ PFILE_OBJECT FileObject);
 
 BOOLEAN
 NtfsFCBIsReparsePoint(PNTFS_FCB Fcb);
@@ -1668,8 +1116,7 @@ NtfsGetFCBForFile(PNTFS_VCB Vcb,
                   PNTFS_FCB *pParentFCB,
                   PNTFS_FCB *pFCB,
                   PCWSTR pFileName,
-                  BOOLEAN CaseSensitive,
-                  PULONG ReparseOffset);
+                  BOOLEAN CaseSensitive);
 
 NTSTATUS
 NtfsReadFCBAttribute(PNTFS_VCB Vcb,
@@ -1705,9 +1152,6 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
 NTSTATUS
 NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext);
 
-NTSTATUS
-NtfsLfsCheckCleanShutdown(PDEVICE_EXTENSION Vcb);
-
 /* fsctl.c */
 
 NTSTATUS
@@ -1717,6 +1161,13 @@ NtfsFileSystemControl(PNTFS_IRP_CONTEXT IrpContext);
 
 NTSTATUS
 NtfsFlushBuffers(PNTFS_IRP_CONTEXT IrpContext);
+
+/* lockctrl.c */
+
+NTSTATUS
+NTAPI
+NtfsLockControl(
+    _In_ PNTFS_IRP_CONTEXT IrpContext);
 
 
 /* mft.c */
@@ -1732,47 +1183,6 @@ NtfsRemoveFilenameFromDirectory(PDEVICE_EXTENSION DeviceExt,
                                 ULONGLONG DirectoryMftIndex,
                                 PFILENAME_ATTRIBUTE FilenameAttribute,
                                 BOOLEAN CaseSensitive);
-
-NTSTATUS
-NtfsInsertIndexEntry(PDEVICE_EXTENSION DeviceExt,
-                     ULONGLONG MftIndex,
-                     PCWSTR IndexName,
-                     ULONG IndexNameLength,
-                     PINDEX_ENTRY_ATTRIBUTE Entry,
-                     BOOLEAN CaseSensitive);
-
-NTSTATUS
-NtfsRemoveIndexEntry(PDEVICE_EXTENSION DeviceExt,
-                     ULONGLONG MftIndex,
-                     PCWSTR IndexName,
-                     ULONG IndexNameLength,
-                     PINDEX_ENTRY_ATTRIBUTE Entry,
-                     BOOLEAN CaseSensitive);
-
-NTSTATUS
-NtfsFindIndexEntry(PDEVICE_EXTENSION DeviceExt,
-                   ULONGLONG MftIndex,
-                   PCWSTR IndexName,
-                   ULONG IndexNameLength,
-                   PINDEX_ENTRY_ATTRIBUTE SearchEntry,
-                   PINDEX_ENTRY_ATTRIBUTE *FoundEntry);
-
-NTSTATUS
-NtfsFindLastIndexEntry(PDEVICE_EXTENSION DeviceExt,
-                       ULONGLONG MftIndex,
-                       PCWSTR IndexName,
-                       ULONG IndexNameLength,
-                       PINDEX_ENTRY_ATTRIBUTE *FoundEntry);
-
-NTSTATUS
-NtfsVisitIndexEntries(PDEVICE_EXTENSION DeviceExt,
-                      ULONGLONG MftIndex,
-                      PCWSTR IndexName,
-                      ULONG IndexNameLength,
-                      PINDEX_ENTRY_ATTRIBUTE LowEntry,
-                      PINDEX_ENTRY_ATTRIBUTE HighEntry,
-                      PNTFS_INDEX_VISITOR Visitor,
-                      PVOID Context);
 
 NTSTATUS
 FreeMftEntry(PDEVICE_EXTENSION DeviceExt,
@@ -1821,15 +1231,6 @@ WriteAttribute(PDEVICE_EXTENSION Vcb,
                ULONG Length,
                PULONG LengthWritten,
                PFILE_RECORD_HEADER FileRecord);
-
-/* Not file data: written through the log. */
-BOOLEAN
-NtfsAttributeIsMetadata(PNTFS_ATTR_CONTEXT Context);
-
-NTSTATUS
-NtfsWriteFileRecordMirror(PDEVICE_EXTENSION Vcb,
-                          ULONGLONG MftIndex,
-                          PFILE_RECORD_HEADER Image);
 
 NTSTATUS
 WriteAttributeFromIrp(PDEVICE_EXTENSION Vcb,
@@ -1890,105 +1291,11 @@ NtfsTrimAllocation(
     _In_ PNTFS_FCB Fcb);
 
 NTSTATUS
-NtfsSetAllocationSize(PFILE_OBJECT FileObject,
-                      PNTFS_FCB Fcb,
-                      PNTFS_ATTR_CONTEXT AttrContext,
-                      ULONG AttrOffset,
-                      PFILE_RECORD_HEADER FileRecord,
-                      ULONGLONG AllocationSize);
-
-NTSTATUS
-NtfsZeroAttributeRange(PDEVICE_EXTENSION Vcb,
-                       PNTFS_ATTR_CONTEXT AttrContext,
-                       PFILE_RECORD_HEADER FileRecord,
-                       ULONGLONG Start,
-                       ULONGLONG End);
-
-NTSTATUS
-NtfsGetFileNames(PDEVICE_EXTENSION DeviceExt,
-                 PFILE_RECORD_HEADER BaseRecord,
-                 PFILENAME_ATTRIBUTE **Names,
-                 PULONG Count);
-
-VOID
-NtfsFreeFileNames(PFILENAME_ATTRIBUTE *Names,
-                  ULONG Count);
-
-NTSTATUS
-NtfsDeleteFileLink(PDEVICE_EXTENSION DeviceExt,
-                   ULONGLONG MftIndex,
-                   ULONGLONG ParentIndex,
-                   PCUNICODE_STRING Name,
-                   BOOLEAN CaseSensitive,
-                   PUSHORT LinksLeft);
-
-NTSTATUS
-NtfsFindFileNameRecord(PDEVICE_EXTENSION Vcb,
-                       PFILE_RECORD_HEADER BaseRecord,
-                       ULONGLONG ParentIndex,
-                       PCUNICODE_STRING Name,
-                       PFILE_RECORD_HEADER *Holder,
-                       PULONG Offset);
-
-NTSTATUS
-NtfsRemoveFileNameAttribute(PDEVICE_EXTENSION DeviceExt,
-                            PFILE_RECORD_HEADER BaseRecord,
-                            ULONGLONG ParentIndex,
-                            PCUNICODE_STRING Name);
-
-NTSTATUS
-NtfsUnlinkFileName(PDEVICE_EXTENSION DeviceExt,
-                   ULONGLONG MftIndex,
-                   ULONGLONG ParentIndex,
-                   PCUNICODE_STRING Name,
-                   BOOLEAN CaseSensitive);
-
-NTSTATUS
-NtfsDeleteExtensionRecords(PDEVICE_EXTENSION DeviceExt,
-                           PFILE_RECORD_HEADER BaseRecord);
-
-NTSTATUS
-NtfsDeleteAttributeFromFile(PDEVICE_EXTENSION DeviceExt,
-                            PFILE_RECORD_HEADER BaseRecord,
-                            ULONG Type,
-                            PCWSTR Name,
-                            ULONG NameLength);
-
-NTSTATUS
-NtfsSetAttributeValue(PDEVICE_EXTENSION DeviceExt,
-                      PFILE_RECORD_HEADER BaseRecord,
-                      ULONG Type,
-                      PCWSTR Name,
-                      USHORT NameLength,
-                      const VOID *Value,
-                      ULONG ValueLength);
-
-NTSTATUS
-NtfsDeleteStream(PDEVICE_EXTENSION DeviceExt,
-                 ULONGLONG MftIndex,
-                 PCWSTR StreamName);
-
-NTSTATUS
-ConvertResidentAttributeToNonResident(PDEVICE_EXTENSION Vcb,
-                                      PNTFS_ATTR_CONTEXT AttrContext,
-                                      ULONG AttrOffset,
-                                      PFILE_RECORD_HEADER FileRecord,
-                                      PLARGE_INTEGER DataSize);
-
-NTSTATUS
-NtfsWriteStreamAt(PDEVICE_EXTENSION Vcb,
-                  ULONGLONG MftIndex,
-                  PCWSTR StreamName,
-                  ULONG StreamNameLength,
-                  ULONGLONG Offset,
-                  PVOID Buffer,
-                  ULONG Length);
-
-NTSTATUS
-NtfsMakeRoomInFileRecord(PDEVICE_EXTENSION DeviceExt,
-                         PFILE_RECORD_HEADER FileRecord,
-                         ULONG BytesNeeded,
-                         ULONG KeepInstance);
+NtfsResizeAllocation(
+    _In_ PNTFS_FCB Fcb,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ BOOLEAN CaseSensitive,
+    _In_ ULONGLONG AllocationSize);
 
 NTSTATUS
 SetResidentAttributeDataLength(PDEVICE_EXTENSION Vcb,
@@ -2018,14 +1325,6 @@ ReadFileRecord(PDEVICE_EXTENSION Vcb,
                ULONGLONG index,
                PFILE_RECORD_HEADER file);
 
-/* As ReadFileRecord; with AllowUnused, a never-initialized (all-zero) slot
- * also reads successfully, as zeroes. */
-NTSTATUS
-NtfsReadFileRecordEx(PDEVICE_EXTENSION Vcb,
-                     ULONGLONG Index,
-                     PFILE_RECORD_HEADER Record,
-                     BOOLEAN AllowUnused);
-
 /* NTFS duplicates a file's sizes, timestamps and attributes into the $FILE_NAME
  * of its entry in the parent directory's index, so a directory can be
  * enumerated without reading every file record. These flags say which of them
@@ -2033,7 +1332,6 @@ NtfsReadFileRecordEx(PDEVICE_EXTENSION Vcb,
 #define NTFS_FILENAME_UPDATE_SIZES  0x1
 #define NTFS_FILENAME_UPDATE_TIMES  0x2
 #define NTFS_FILENAME_UPDATE_ATTRS  0x4
-#define NTFS_FILENAME_UPDATE_REPLACE 0x8
 
 typedef struct _NTFS_FILENAME_UPDATE
 {
@@ -2051,10 +1349,6 @@ typedef struct _NTFS_FILENAME_UPDATE
 
     /* NTFS_FILENAME_UPDATE_ATTRS */
     ULONG FileAttributes;
-
-    /* NTFS_FILENAME_UPDATE_REPLACE: same collated key, new owner and value */
-    ULONGLONG FileReference;
-    PFILENAME_ATTRIBUTE FileName;
 } NTFS_FILENAME_UPDATE, *PNTFS_FILENAME_UPDATE;
 
 NTSTATUS
@@ -2078,9 +1372,6 @@ NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
                                 ULONG Flags,
                                 BOOLEAN CaseSensitive);
 
-VOID
-NtfsMarkVolumeCorrupt(PDEVICE_EXTENSION Vcb);
-
 NTSTATUS
 UpdateFileNameRecord(PDEVICE_EXTENSION Vcb,
                      ULONGLONG ParentMFTIndex,
@@ -2093,13 +1384,6 @@ NTSTATUS
 UpdateFileRecord(PDEVICE_EXTENSION Vcb,
                  ULONGLONG MftIndex,
                  PFILE_RECORD_HEADER FileRecord);
-
-BOOLEAN
-NtfsAttributeNamesEqual(
-    _In_ PDEVICE_EXTENSION Vcb,
-    _In_ PCWSTR Name1,
-    _In_ PCWSTR Name2,
-    _In_ ULONG Length);
 
 NTSTATUS
 FindAttribute(PDEVICE_EXTENSION Vcb,
@@ -2163,8 +1447,7 @@ NtfsFindFileAt(PDEVICE_EXTENSION Vcb,
                PFILE_RECORD_HEADER *FileRecord,
                PULONGLONG MFTIndex,
                ULONGLONG CurrentMFTIndex,
-               BOOLEAN CaseSensitive,
-               PFILENAME_ATTRIBUTE OutFoundName);
+               BOOLEAN CaseSensitive);
 
 NTSTATUS
 NtfsIsDirectoryEmpty(
@@ -2179,8 +1462,7 @@ NtfsFindMftRecord(PDEVICE_EXTENSION Vcb,
                   PULONG FirstEntry,
                   BOOLEAN DirSearch,
                   BOOLEAN CaseSensitive,
-                  ULONGLONG *OutMFTIndex,
-                  PFILENAME_ATTRIBUTE OutFoundName);
+                  ULONGLONG *OutMFTIndex);
 
 /* misc.c */
 
@@ -2200,10 +1482,6 @@ NtfsLockUserBuffer(IN PIRP Irp,
                    IN ULONG Length,
                    IN LOCK_OPERATION Operation);
 
-BOOLEAN
-NtfsIsValidFileName(
-    _In_ PCUNICODE_STRING Name);
-
 #if 0
 BOOLEAN
 wstrcmpjoki(PWSTR s1, PWSTR s2);
@@ -2219,290 +1497,6 @@ NtfsFileFlagsToAttributes(ULONG NtfsAttributes,
                           PULONG FileAttributes);
 
 
-/* objid.c */
-
-VOID
-NtfsFindObjectIdIndex(PDEVICE_EXTENSION DeviceExt);
-
-NTSTATUS
-NtfsReleaseObjectId(PDEVICE_EXTENSION DeviceExt,
-                    PFILE_RECORD_HEADER FileRecord);
-
-NTSTATUS
-NtfsQueryObjectId(PDEVICE_EXTENSION DeviceExt,
-                  PFILE_RECORD_HEADER FileRecord,
-                  PFILE_OBJECTID_BUFFER Buffer);
-
-NTSTATUS
-NtfsSetObjectId(PDEVICE_EXTENSION DeviceExt,
-                PNTFS_FCB Fcb,
-                PFILE_RECORD_HEADER FileRecord,
-                PFILE_OBJECTID_BUFFER Buffer);
-
-NTSTATUS
-NtfsSetObjectIdExtended(PDEVICE_EXTENSION DeviceExt,
-                        PNTFS_FCB Fcb,
-                        PFILE_RECORD_HEADER FileRecord,
-                        PUCHAR ExtendedInfo);
-
-NTSTATUS
-NtfsCreateOrGetObjectId(PDEVICE_EXTENSION DeviceExt,
-                        PNTFS_FCB Fcb,
-                        PFILE_RECORD_HEADER FileRecord,
-                        PFILE_OBJECTID_BUFFER Buffer);
-
-NTSTATUS
-NtfsDeleteObjectId(PDEVICE_EXTENSION DeviceExt,
-                   PFILE_RECORD_HEADER FileRecord);
-
-NTSTATUS
-NtfsFindFileByObjectId(PDEVICE_EXTENSION DeviceExt,
-                       PUCHAR ObjectId,
-                       PULONGLONG MftIndex);
-
-
-/* ea.c */
-
-ULONG
-NtfsGetEaSize(PDEVICE_EXTENSION Vcb,
-              PFILE_RECORD_HEADER FileRecord);
-
-NTSTATUS
-NtfsCheckEaList(PFILE_FULL_EA_INFORMATION Eas,
-                ULONG Length,
-                PULONG ErrorOffset);
-
-NTSTATUS
-NtfsSetEas(PDEVICE_EXTENSION Vcb,
-           PNTFS_FCB Fcb,
-           PFILE_FULL_EA_INFORMATION Changes,
-           ULONG ChangesLength,
-           PULONG ErrorOffset);
-
-NTSTATUS
-NtfsQueryEa(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsSetEa(PNTFS_IRP_CONTEXT IrpContext);
-
-
-/* usnjrnl.c */
-
-VOID
-NtfsLoadUsnJournal(PDEVICE_EXTENSION Vcb);
-
-NTSTATUS
-NtfsCheckpointUsnJournal(PDEVICE_EXTENSION Vcb);
-
-VOID
-NtfsPostUsnChange(PDEVICE_EXTENSION Vcb,
-                  PNTFS_FCB Fcb,
-                  ULONG Reason);
-
-/* A change to a stream's data: the named-stream reason for a named stream */
-FORCEINLINE
-ULONG
-NtfsUsnDataReason(PNTFS_FCB Fcb,
-                  ULONG Reason)
-{
-    return (Fcb->Stream[0] != UNICODE_NULL) ? Reason << 4 : Reason;
-}
-
-VOID
-NtfsPostUsnClose(PDEVICE_EXTENSION Vcb,
-                 PNTFS_FCB Fcb,
-                 ULONG Reason);
-
-NTSTATUS
-NtfsQueryUsnJournal(PDEVICE_EXTENSION Vcb,
-                    PUSN_JOURNAL_DATA Data);
-
-NTSTATUS
-NtfsCreateUsnJournal(PDEVICE_EXTENSION Vcb,
-                     PCREATE_USN_JOURNAL_DATA Create);
-
-NTSTATUS
-NtfsDeleteUsnJournal(PDEVICE_EXTENSION Vcb,
-                     PDELETE_USN_JOURNAL_DATA Delete);
-
-NTSTATUS
-NtfsReadUsnJournal(PDEVICE_EXTENSION Vcb,
-                   PREAD_USN_JOURNAL_DATA Request,
-                   PUCHAR Output,
-                   ULONG OutputLength,
-                   PULONG Returned);
-
-NTSTATUS
-NtfsReadFileUsnData(PDEVICE_EXTENSION Vcb,
-                    PNTFS_FCB Fcb,
-                    PUCHAR Output,
-                    ULONG OutputLength,
-                    PULONG Returned);
-
-NTSTATUS
-NtfsEnumUsnData(PDEVICE_EXTENSION Vcb,
-                PMFT_ENUM_DATA Enum,
-                PUCHAR Output,
-                ULONG OutputLength,
-                PULONG Returned);
-
-
-/* compressed.c */
-
-NTSTATUS
-NtfsReadCompressed(PDEVICE_EXTENSION Vcb,
-                   PNTFS_ATTR_CONTEXT Context,
-                   ULONGLONG Offset,
-                   PUCHAR Buffer,
-                   ULONG Length);
-
-NTSTATUS
-NtfsWriteCompressed(PDEVICE_EXTENSION Vcb,
-                    PNTFS_ATTR_CONTEXT Context,
-                    ULONG AttrOffset,
-                    PFILE_RECORD_HEADER Holder,
-                    ULONGLONG Offset,
-                    const UCHAR *Buffer,
-                    ULONG Length);
-
-NTSTATUS
-NtfsZeroStreamRange(PDEVICE_EXTENSION Vcb,
-                    PNTFS_ATTR_CONTEXT Context,
-                    ULONG AttrOffset,
-                    PFILE_RECORD_HEADER Holder,
-                    ULONGLONG Start,
-                    ULONGLONG End);
-
-NTSTATUS
-NtfsGetCompression(PDEVICE_EXTENSION Vcb,
-                   PNTFS_FCB Fcb,
-                   PUSHORT Format);
-
-NTSTATUS
-NtfsSetCompression(PDEVICE_EXTENSION Vcb,
-                   PNTFS_FCB Fcb,
-                   USHORT Format);
-
-
-/* sparse.c */
-
-NTSTATUS
-NtfsSetSparse(PDEVICE_EXTENSION Vcb,
-              PNTFS_FCB Fcb,
-              BOOLEAN SetSparse);
-
-NTSTATUS
-NtfsSetZeroData(PDEVICE_EXTENSION Vcb,
-                PNTFS_FCB Fcb,
-                PFILE_ZERO_DATA_INFORMATION Zero);
-
-NTSTATUS
-NtfsQueryAllocatedRanges(PDEVICE_EXTENSION Vcb,
-                         PNTFS_FCB Fcb,
-                         PFILE_ALLOCATED_RANGE_BUFFER Query,
-                         PFILE_ALLOCATED_RANGE_BUFFER Ranges,
-                         ULONG RangesLength,
-                         PULONG Returned);
-
-
-/* quotas.c */
-
-VOID
-NtfsLoadQuota(PDEVICE_EXTENSION Vcb);
-
-NTSTATUS
-NtfsQueryQuota(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsSetQuota(PNTFS_IRP_CONTEXT IrpContext);
-
-BOOLEAN
-NtfsQuotaOperation(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsUpdateFileQuota(PDEVICE_EXTENSION Vcb, ULONGLONG MftIndex);
-
-VOID
-NtfsReleaseFileQuota(PDEVICE_EXTENSION Vcb, PFILE_RECORD_HEADER Record);
-
-NTSTATUS
-NtfsDeleteUserFileLink(PDEVICE_EXTENSION Vcb,
-                       ULONGLONG MftIndex,
-                       ULONGLONG ParentIndex,
-                       PCUNICODE_STRING Name,
-                       BOOLEAN CaseSensitive,
-                       PUSHORT LinksLeft);
-
-NTSTATUS
-NtfsRebuildQuota(PDEVICE_EXTENSION Vcb);
-
-VOID
-NtfsInvalidateQuota(PDEVICE_EXTENSION Vcb);
-
-NTSTATUS
-NtfsCheckQuotaGrowth(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsQueryFsControl(PDEVICE_EXTENSION Vcb,
-                   PFILE_FS_CONTROL_INFORMATION Info,
-                   PULONG BufferLength);
-
-NTSTATUS
-NtfsSetFsControl(PDEVICE_EXTENSION Vcb,
-                 PFILE_FS_CONTROL_INFORMATION Info,
-                 ULONG BufferLength);
-
-
-/* secure.c */
-
-VOID
-NtfsInitializeSecurity(PDEVICE_EXTENSION DeviceExt);
-
-NTSTATUS
-NtfsReadFileSecurity(PDEVICE_EXTENSION DeviceExt,
-                     ULONGLONG MftIndex,
-                     PSECURITY_DESCRIPTOR *Sd);
-
-NTSTATUS
-NtfsAssignSecurity(PDEVICE_EXTENSION DeviceExt,
-                   ULONGLONG ParentMftIndex,
-                   PACCESS_STATE AccessState,
-                   BOOLEAN IsDirectory,
-                   PULONG SecurityId);
-
-NTSTATUS
-NtfsQuerySecurity(PNTFS_IRP_CONTEXT IrpContext);
-
-NTSTATUS
-NtfsSetSecurity(PNTFS_IRP_CONTEXT IrpContext);
-
-
-/* reparse.c */
-
-ULONG
-NtfsGetReparseTag(PDEVICE_EXTENSION DeviceExt,
-                  PFILE_RECORD_HEADER FileRecord);
-
-NTSTATUS
-NtfsWriteReparsePoint(PDEVICE_EXTENSION DeviceExt,
-                      PNTFS_FCB Fcb,
-                      PREPARSE_DATA_BUFFER Buffer,
-                      ULONG Length);
-
-NTSTATUS
-NtfsQueryReparsePoint(PDEVICE_EXTENSION DeviceExt,
-                      PNTFS_FCB Fcb,
-                      PVOID Output,
-                      ULONG OutputLength,
-                      PULONG Copied);
-
-NTSTATUS
-NtfsRemoveReparsePoint(PDEVICE_EXTENSION DeviceExt,
-                       PNTFS_FCB Fcb,
-                       PREPARSE_DATA_BUFFER Request,
-                       ULONG Length);
-
-
 /* rw.c */
 
 NTSTATUS
@@ -2513,16 +1507,6 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext);
 
 
 /* volinfo.c */
-
-NTSTATUS
-NtfsAllocateClusterRange(PDEVICE_EXTENSION DeviceExt,
-                         ULONG FirstCluster,
-                         ULONG ClusterCount);
-
-NTSTATUS
-NtfsFreeClusterRange(PDEVICE_EXTENSION DeviceExt,
-                     ULONG FirstCluster,
-                     ULONG ClusterCount);
 
 NTSTATUS
 NtfsAllocateClusters(PDEVICE_EXTENSION DeviceExt,
@@ -2541,9 +1525,6 @@ NtfsLoadVolumeBitmap(
 VOID
 NtfsFreeVolumeBitmap(
     _In_ PDEVICE_EXTENSION DeviceExt);
-
-NTSTATUS
-NtfsExtendVolumeBitmap(PDEVICE_EXTENSION Vcb, ULONG NewClusterCount, PBOOLEAN MetadataTouched);
 
 NTSTATUS
 NtfsWriteVolumeBitmap(

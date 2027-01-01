@@ -51,6 +51,7 @@
 
 #include "dxgkrnl_private.h"
 #include "vidmm.h"
+#include "sched.h"
 #include "debug.h"
 
 #define NDEBUG
@@ -231,6 +232,7 @@ DxgkpVidMmCreateSystemAllocation(
     Alloc->PhysicalAddress = MmGetPhysicalAddress(Alloc->SystemMemory);
     Alloc->CpuAddress = Alloc->SystemMemory;
     ExInitializeFastMutex(&Alloc->UserModeLock);
+    InitializeListHead(&Alloc->Openings);
 
     if (AllocInfo->PrivateDriverDataSize != 0)
     {
@@ -595,6 +597,159 @@ DxgkpVidMmDestroyResourceWrapper(
 /* SEGMENT INITIALISATION *****************************************************/
 
 /*
+ * DxgkpQuerySegments
+ *
+ * The segment query comes in three spellings: QUERYSEGMENT4 (Windows 10),
+ * QUERYSEGMENT3 (Windows 8) and QUERYSEGMENT. Asks for the newest one the
+ * miniport's version should know, then the older ones. Each is asked twice,
+ * first for the count, then for the array.
+ *
+ * Returns the array in the oldest form, which carries all we use; the caller
+ * frees it.
+ */
+static NTSTATUS
+DxgkpQuerySegments(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_ PDXGK_QUERYSEGMENTOUT Result,
+    _Outptr_ PDXGK_SEGMENTDESCRIPTOR *Descriptors)
+{
+    static const struct
+    {
+        DXGK_QUERYADAPTERINFOTYPE Type;
+        ULONG MinimumVersion;
+        ULONG DescriptorSize;
+    } Kinds[] =
+    {
+        { DXGKQAITYPE_QUERYSEGMENT4, DXGKDDI_INTERFACE_VERSION_WDDM2_0, sizeof(DXGK_SEGMENTDESCRIPTOR4) },
+        { DXGKQAITYPE_QUERYSEGMENT3, DXGKDDI_INTERFACE_VERSION_WIN8,    sizeof(DXGK_SEGMENTDESCRIPTOR3) },
+        { DXGKQAITYPE_QUERYSEGMENT,  0,                                 sizeof(DXGK_SEGMENTDESCRIPTOR) },
+    };
+    DXGKARG_QUERYADAPTERINFO Query;
+    DXGK_QUERYSEGMENTIN In;
+    DXGK_QUERYSEGMENTIN4 In4;
+    DXGK_QUERYSEGMENTOUT4 Out;      /* the older two are its beginning */
+    PDXGK_SEGMENTDESCRIPTOR List;
+    PUCHAR Raw;
+    ULONG Kind, i, Count;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+
+    C_ASSERT(FIELD_OFFSET(DXGK_QUERYSEGMENTOUT4, PagingBufferPrivateDataSize) ==
+             FIELD_OFFSET(DXGK_QUERYSEGMENTOUT, PagingBufferPrivateDataSize));
+    C_ASSERT(FIELD_OFFSET(DXGK_QUERYSEGMENTOUT4, PagingBufferPrivateDataSize) ==
+             FIELD_OFFSET(DXGK_QUERYSEGMENTOUT3, PagingBufferPrivateDataSize));
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    *Descriptors = NULL;
+
+    for (Kind = 0; Kind < RTL_NUMBER_OF(Kinds); ++Kind)
+    {
+        if (Adapter->MiniportContext->InitData.s.Version < Kinds[Kind].MinimumVersion)
+            continue;
+
+        RtlZeroMemory(&Query, sizeof(Query));
+        RtlZeroMemory(&In, sizeof(In));
+        RtlZeroMemory(&In4, sizeof(In4));
+        RtlZeroMemory(&Out, sizeof(Out));
+        Query.Type = Kinds[Kind].Type;
+        Query.pOutputData = &Out;
+        if (Query.Type == DXGKQAITYPE_QUERYSEGMENT4)
+        {
+            Query.pInputData = &In4;
+            Query.InputDataSize = sizeof(In4);
+            Query.OutputDataSize = sizeof(DXGK_QUERYSEGMENTOUT4);
+            Out.SegmentDescriptorStride = Kinds[Kind].DescriptorSize;
+        }
+        else
+        {
+            Query.pInputData = &In;     /* no AGP aperture */
+            Query.InputDataSize = sizeof(In);
+            Query.OutputDataSize = sizeof(DXGK_QUERYSEGMENTOUT);
+        }
+
+        Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
+                     Adapter->MiniportDeviceContext, &Query);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT("DxgkpQuerySegments: type %d says 0x%08lx\n", Query.Type, Status);
+            continue;
+        }
+
+        Count = Out.NbSegment;
+        if (Count == 0 || Count > VIDMM_MAX_SEGMENTS)
+        {
+            DPRINT1("DxgkpQuerySegments: type %d, unusable segment count %lu\n",
+                    Query.Type, Count);
+            return STATUS_GRAPHICS_DRIVER_MISMATCH;
+        }
+
+        Raw = ExAllocatePoolWithTag(NonPagedPool,
+                                    Count * Kinds[Kind].DescriptorSize,
+                                    TAG_VIDMM_SEGMENT);
+        List = ExAllocatePoolWithTag(NonPagedPool,
+                                     Count * sizeof(*List),
+                                     TAG_VIDMM_SEGMENT);
+        if (Raw == NULL || List == NULL)
+        {
+            if (Raw != NULL) ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+            if (List != NULL) ExFreePoolWithTag(List, TAG_VIDMM_SEGMENT);
+            return STATUS_NO_MEMORY;
+        }
+        RtlZeroMemory(Raw, Count * Kinds[Kind].DescriptorSize);
+        RtlZeroMemory(List, Count * sizeof(*List));
+        Out.pSegmentDescriptor = Raw;
+
+        Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
+                     Adapter->MiniportDeviceContext, &Query);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+            ExFreePoolWithTag(List, TAG_VIDMM_SEGMENT);
+            return Status;
+        }
+
+        for (i = 0; i < Count; ++i)
+        {
+            if (Query.Type == DXGKQAITYPE_QUERYSEGMENT4)
+            {
+                const DXGK_SEGMENTDESCRIPTOR4 *From = (const DXGK_SEGMENTDESCRIPTOR4 *)Raw + i;
+
+                List[i].BaseAddress = From->BaseAddress;
+                List[i].CpuTranslatedAddress = From->CpuTranslatedAddress;
+                List[i].Size = From->Size;
+                List[i].CommitLimit = From->CommitLimit;
+                List[i].Flags = From->Flags;
+            }
+            else if (Query.Type == DXGKQAITYPE_QUERYSEGMENT3)
+            {
+                const DXGK_SEGMENTDESCRIPTOR3 *From = (const DXGK_SEGMENTDESCRIPTOR3 *)Raw + i;
+
+                List[i].BaseAddress = From->BaseAddress;
+                List[i].CpuTranslatedAddress = From->CpuTranslatedAddress;
+                List[i].Size = From->Size;
+                List[i].NbOfBanks = From->NbOfBanks;
+                List[i].pBankRangeTable = From->pBankRangeTable;
+                List[i].CommitLimit = From->CommitLimit;
+                List[i].Flags = From->Flags;
+            }
+            else
+            {
+                List[i] = ((const DXGK_SEGMENTDESCRIPTOR *)Raw)[i];
+            }
+        }
+        ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+
+        Result->NbSegment = Count;
+        Result->PagingBufferSegmentId = Out.PagingBufferSegmentId;
+        Result->PagingBufferSize = Out.PagingBufferSize;
+        Result->PagingBufferPrivateDataSize = Out.PagingBufferPrivateDataSize;
+        *Descriptors = List;
+        return STATUS_SUCCESS;
+    }
+
+    return Status;
+}
+
+/*
  * DxgkVidMmInitializeAdapter
  *
  * Queries the miniport for segment descriptors and builds the in-memory
@@ -616,7 +771,6 @@ DxgkVidMmInitializeAdapter(
     _In_ PDXGKRNL_ADAPTER Adapter)
 {
     NTSTATUS                        Status;
-    DXGKARG_QUERYADAPTERINFO        QueryInfo;
     DXGK_QUERYSEGMENTOUT            SegOut;
     PDXGK_SEGMENTDESCRIPTOR         DescArray;
     PDXGKRNL_SEGMENT                Segments;
@@ -652,109 +806,15 @@ DxgkVidMmInitializeAdapter(
         return STATUS_SUCCESS;
     }
 
-    /* -----------------------------------------------------------------------
-     * Step 1: Query segment count (NbSegment discovery pass).
-     *
-     * DXGKQAITYPE_QUERYSEGMENT takes no input data; pInputData is NULL.
-     * pSegmentDescriptor == NULL tells the miniport to write only NbSegment.
-     * ----------------------------------------------------------------------- */
-    RtlZeroMemory(&SegOut, sizeof(SegOut));
-    SegOut.pSegmentDescriptor = NULL;
-    SegOut.NbSegment          = 0;
-
-    RtlZeroMemory(&QueryInfo, sizeof(QueryInfo));
-    /*
-     * WDDM 2.0+ drivers (version >= 0x4000) implement QUERYSEGMENT3,
-     * not the original QUERYSEGMENT.  Try QUERYSEGMENT3 first for
-     * modern drivers, then fall back to QUERYSEGMENT for legacy ones.
-     */
-    QueryInfo.Type           = (Adapter->MiniportContext->InitData.s.Version >= 0x4000)
-                                ? DXGKQAITYPE_QUERYSEGMENT3
-                                : DXGKQAITYPE_QUERYSEGMENT;
-    QueryInfo.pInputData     = NULL;
-    QueryInfo.InputDataSize  = 0;
-    QueryInfo.pOutputData    = &SegOut;
-    QueryInfo.OutputDataSize = sizeof(SegOut);
-
-    DPRINT("DxgkVidMmInitializeAdapter: querying segments type=%d version=0x%X\n",
-           QueryInfo.Type, Adapter->MiniportContext->InitData.s.Version);
-
-    Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                 Adapter->MiniportDeviceContext,
-                 &QueryInfo);
-
+    /* Steps 1 to 3: ask the miniport for its segments. */
+    Status = DxgkpQuerySegments(Adapter, &SegOut, &DescArray);
     if (!NT_SUCCESS(Status))
     {
-        /* If QUERYSEGMENT3 failed, try QUERYSEGMENT as fallback */
-        if (QueryInfo.Type == DXGKQAITYPE_QUERYSEGMENT3)
-        {
-            DPRINT("DxgkVidMmInitializeAdapter: QUERYSEGMENT3 failed 0x%08lX, "
-                   "trying QUERYSEGMENT\n", Status);
-            QueryInfo.Type = DXGKQAITYPE_QUERYSEGMENT;
-            Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                         Adapter->MiniportDeviceContext,
-                         &QueryInfo);
-        }
-
-        if (!NT_SUCCESS(Status))
-        {
-            if (Status == STATUS_NOT_SUPPORTED)
-            {
-                DPRINT("DxgkVidMmInitializeAdapter: QUERYSEGMENT not supported\n");
-                return STATUS_NOT_SUPPORTED;
-            }
-            DPRINT1("DxgkVidMmInitializeAdapter: QUERYSEGMENT failed: 0x%08lx\n",
-                    Status);
-            return Status;
-        }
-    }
-
-    SegmentCount = SegOut.NbSegment;
-
-    if (SegmentCount == 0 || SegmentCount > VIDMM_MAX_SEGMENTS)
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: miniport returned invalid "
-                "segment count %lu (max %d)\n", SegmentCount, VIDMM_MAX_SEGMENTS);
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    DPRINT("DxgkVidMmInitializeAdapter: miniport reports %lu segments\n",
-           SegmentCount);
-
-    /* -----------------------------------------------------------------------
-     * Step 2: Allocate the miniport descriptor array for the fill pass.
-     * ----------------------------------------------------------------------- */
-    DescArray = (PDXGK_SEGMENTDESCRIPTOR)ExAllocatePoolWithTag(
-                    NonPagedPool,
-                    SegmentCount * sizeof(DXGK_SEGMENTDESCRIPTOR),
-                    TAG_VIDMM_SEGMENT);
-
-    if (DescArray == NULL)
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: cannot allocate descriptor "
-                "array for %lu segments\n", SegmentCount);
-        return STATUS_NO_MEMORY;
-    }
-
-    RtlZeroMemory(DescArray, SegmentCount * sizeof(DXGK_SEGMENTDESCRIPTOR));
-
-    /* -----------------------------------------------------------------------
-     * Step 3: Fill pass — miniport writes segment descriptors.
-     * ----------------------------------------------------------------------- */
-    SegOut.NbSegment          = SegmentCount;
-    SegOut.pSegmentDescriptor = DescArray;
-
-    Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                 Adapter->MiniportDeviceContext,
-                 &QueryInfo);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: QUERYSEGMENT fill-pass "
-                "failed: 0x%08lx\n", Status);
-        ExFreePoolWithTag(DescArray, TAG_VIDMM_SEGMENT);
+        DPRINT1("DxgkVidMmInitializeAdapter: no segments from the miniport: "
+                "0x%08lx\n", Status);
         return Status;
     }
+    SegmentCount = SegOut.NbSegment;
 
     /* -----------------------------------------------------------------------
      * Step 4: Allocate the runtime DXGKRNL_SEGMENT array.
@@ -804,6 +864,7 @@ DxgkVidMmInitializeAdapter(
             Seg->PagingBufferSize      = (SegOut.PagingBufferSize != 0)
                                          ? SegOut.PagingBufferSize
                                          : VIDMM_PAGING_BUFFER_SIZE_DEFAULT;
+            Seg->PagingBufferPrivateDataSize = SegOut.PagingBufferPrivateDataSize;
         }
 
         DPRINT("DxgkVidMmInitializeAdapter: seg[%lu] id=%lu "
@@ -1007,7 +1068,7 @@ DxgkVidMmCreateAllocation(
             DXGKARG_DESTROYALLOCATION DestroyArgs;
             RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
             DestroyArgs.NumAllocations             = 1;
-            DestroyArgs.phAllocation               = &AllocInfo->hAllocation;
+            DestroyArgs.pAllocationList               = &AllocInfo->hAllocation;
             DestroyArgs.hResource                  = CreateArgs.hResource;
             DestroyArgs.Flags.DestroyResource      = CreateFlags.Resource;
 
@@ -1034,7 +1095,16 @@ DxgkVidMmCreateAllocation(
     Alloc->Adapter            = Adapter;
     Alloc->Device             = Device;
     Alloc->Resource           = NULL;
+    Alloc->SupportedSegments  = AllocInfo->SupportedReadSegmentSet | AllocInfo->SupportedWriteSegmentSet;
+    Alloc->PreferredSegments[0] = AllocInfo->PreferredSegment.SegmentId0;
+    Alloc->PreferredSegments[1] = AllocInfo->PreferredSegment.SegmentId1;
+    Alloc->PreferredSegments[2] = AllocInfo->PreferredSegment.SegmentId2;
+    Alloc->PreferredSegments[3] = AllocInfo->PreferredSegment.SegmentId3;
+    Alloc->PreferredSegments[4] = AllocInfo->PreferredSegment.SegmentId4;
+    if (Adapter->Sched != NULL)
+        Alloc->Generation = Adapter->Sched->Generation;
     ExInitializeFastMutex(&Alloc->UserModeLock);
+    InitializeListHead(&Alloc->Openings);
 
     if (AllocInfo->PrivateDriverDataSize != 0)
     {
@@ -1073,7 +1143,8 @@ DxgkVidMmCreateAllocation(
      * ----------------------------------------------------------------------- */
     Placed = FALSE;
 
-    if (Adapter->Segments != NULL)
+    /* With a scheduler it goes to its segment below, once it has a handle. */
+    if (Adapter->Segments != NULL && Adapter->Sched == NULL)
     {
         PDXGKRNL_SEGMENT Segments = ADAPTER_SEGMENTS(Adapter);
         ULONG PreferredIds[5];
@@ -1147,7 +1218,7 @@ DxgkVidMmCreateAllocation(
      * or if the resident segment is an aperture that needs RAM pages to
      * attach behind it.
      * ----------------------------------------------------------------------- */
-    if (!Placed ||
+    if ((!Placed && (Adapter->Sched == NULL || Alloc->MiniportHandle == NULL)) ||
         (Alloc->Resident &&
          Alloc->SegmentId <= Adapter->SegmentCount &&
          VidMmSegmentIsAperture(&ADAPTER_SEGMENTS(Adapter)[Alloc->SegmentId - 1]) &&
@@ -1181,7 +1252,7 @@ DxgkVidMmCreateAllocation(
                 DXGKARG_DESTROYALLOCATION DestroyArgs;
                 RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
                 DestroyArgs.NumAllocations        = 1;
-                DestroyArgs.phAllocation          = &AllocInfo->hAllocation;
+                DestroyArgs.pAllocationList          = &AllocInfo->hAllocation;
                 DestroyArgs.hResource             = CreateArgs.hResource;
                 DestroyArgs.Flags.DestroyResource = CreateFlags.Resource;
 
@@ -1220,6 +1291,18 @@ DxgkVidMmCreateAllocation(
 
     *OutHandle = (HANDLE)(ULONG_PTR)Alloc->Handle;
 
+    if (Adapter->Sched != NULL)
+    {
+        /* No room now is no reason to fail: the first job that needs it makes some. */
+        DxgkSchedLockMemory(Adapter);
+        Status = DxgkVidMmPageIn(Adapter, Alloc);
+        DxgkSchedUnlockMemory(Adapter);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("DxgkVidMmCreateAllocation: not in a segment yet: 0x%08lx\n", Status);
+        }
+    }
+
     DPRINT("DxgkVidMmCreateAllocation: handle=%p size=%Iu resident=%d\n",
            *OutHandle, Alloc->Size, Alloc->Resident);
 
@@ -1238,7 +1321,7 @@ FailTrackedAllocation:
         DXGKARG_DESTROYALLOCATION DestroyArgs;
         RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
         DestroyArgs.NumAllocations        = 1;
-        DestroyArgs.phAllocation          = &AllocInfo->hAllocation;
+        DestroyArgs.pAllocationList          = &AllocInfo->hAllocation;
         DestroyArgs.hResource             = CreateArgs.hResource;
         DestroyArgs.Flags.DestroyResource = CreateFlags.Resource;
 
@@ -1304,6 +1387,7 @@ DxgkVidMmCreatePreMappedAllocation(
     Alloc->ApertureMdl     = NULL;
     Alloc->ApertureMapped  = FALSE;
     ExInitializeFastMutex(&Alloc->UserModeLock);
+    InitializeListHead(&Alloc->Openings);
 
     InitializeListHead(&Alloc->SegmentEntry);
     InitializeListHead(&Alloc->DeviceEntry);
@@ -1352,18 +1436,45 @@ DxgkVidMmDestroyAllocation(
     if (Adapter == NULL)
         Adapter = Alloc->Adapter;
 
+    if (Adapter != NULL && Adapter->Sched != NULL)
+    {
+        /* Nobody finds it any more, then whoever still uses it finishes. */
+        ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
+        if (IsListEmpty(&Alloc->GlobalAllocationEntry))
+        {
+            /* Somebody else is destroying it already. */
+            ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+            return STATUS_INVALID_HANDLE;
+        }
+        RemoveEntryList(&Alloc->GlobalAllocationEntry);
+        InitializeListHead(&Alloc->GlobalAllocationEntry);
+        ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+
+        DxgkSchedWaitAllocation(Alloc);
+        DxgkSchedCloseAllocation(Alloc, NULL);
+        DxgkSchedLockMemory(Adapter);
+    }
+
     if (Alloc->ApertureMapped || Alloc->ApertureMdl != NULL)
         DxgkpVidMmReleaseApertureMapping(Alloc);
 
     if (Alloc->UserModeAddress != NULL)
+    {
+        Alloc->UserModeLockCount = 1;
         DxgkVidMmUnmapAllocationUser(Alloc);
+    }
 
     /* Unmap any CPU mapping before evicting. */
     if (Alloc->CpuAddress != NULL)
         DxgkVidMmUnmapAllocationCpu(Alloc);
 
-    /* Evict from segment if resident. */
-    if (Alloc->Resident)
+    /* Its content goes with it, so there's nothing to save. */
+    if (Adapter != NULL && Adapter->Sched != NULL)
+    {
+        DxgkpVidMmReleaseSegmentPlacement(Alloc);
+        DxgkSchedUnlockMemory(Adapter);
+    }
+    else if (Alloc->Resident)
     {
         Status = DxgkVidMmEvict(Alloc);
 
@@ -1402,7 +1513,7 @@ DxgkVidMmDestroyAllocation(
 
         RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
         DestroyArgs.NumAllocations  = 1;
-        DestroyArgs.phAllocation    = &Alloc->MiniportHandle;
+        DestroyArgs.pAllocationList    = &Alloc->MiniportHandle;
 
         Status = Adapter->MiniportContext->InitData.s.DxgkDdiDestroyAllocation(
                      Adapter->MiniportDeviceContext,
@@ -1540,7 +1651,6 @@ DxgkCreateAllocation(
 
     RtlZeroMemory(&CreateFlags, sizeof(CreateFlags));
     CreateFlags.Resource = pCreateAllocation->Flags.CreateResource ? 1 : 0;
-    CreateFlags.Shared   = pCreateAllocation->Flags.CreateShared ? 1 : 0;
 
     pCreateAllocation->hGlobalShare = 0;
     pCreateAllocation->hResource    = 0;
@@ -2330,6 +2440,473 @@ DxgkVidMmMakeResident(
 }
 
 
+/* MOVING ALLOCATIONS WITH THE SCHEDULER **************************************/
+
+/*
+ * With a scheduler (sched.c) an allocation goes where a job needs it, and back
+ * to system memory when somebody else needs the room. Moving means a paging
+ * operation of the miniport: Transfer for content, Fill for new allocations in
+ * video memory, MapApertureSegment for system memory the GPU reads directly.
+ * The caller holds the scheduler's memory mutex.
+ */
+
+static NTSTATUS
+DxgkpVidMmTransfer(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ BOOLEAN             ToSegment)
+{
+    SIZE_T Size = ROUND_TO_PAGES(Allocation->Size);
+    DXGKARG_BUILDPAGINGBUFFER Args;
+    DXGK_BUILDPAGINGBUFFER_PLACE Segment, Memory;
+    NTSTATUS Status;
+    PMDL Mdl;
+
+    if (Size > MAXULONG)
+        return STATUS_NOT_SUPPORTED;
+
+    Mdl = IoAllocateMdl(Allocation->SystemMemory, (ULONG)Size, FALSE, FALSE, NULL);
+    if (Mdl == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    MmBuildMdlForNonPagedPool(Mdl);
+
+    RtlZeroMemory(&Segment, sizeof(Segment));
+    Segment.SegmentId = Allocation->SegmentId;
+    Segment.SegmentAddress = Allocation->PhysicalAddress;
+    RtlZeroMemory(&Memory, sizeof(Memory));
+    Memory.pMdl = Mdl;
+
+    RtlZeroMemory(&Args, sizeof(Args));
+    Args.Operation = DXGK_OPERATION_TRANSFER;
+    Args.Transfer.hAllocation = Allocation->MiniportHandle;
+    Args.Transfer.TransferSize = Size;
+    Args.Transfer.Source = ToSegment ? Memory : Segment;
+    Args.Transfer.Destination = ToSegment ? Segment : Memory;
+    Args.Transfer.Flags.TransferStart = 1;
+    Args.Transfer.Flags.TransferEnd = 1;
+    Status = DxgkSchedPaging(Allocation->Adapter, &Args);
+
+    IoFreeMdl(Mdl);
+    return Status;
+}
+
+/* Out of its segment. What it holds stays in system memory. */
+NTSTATUS
+DxgkVidMmPageOut(
+    _In_ PDXGKVMM_ALLOCATION Allocation)
+{
+    PDXGKRNL_ADAPTER Adapter = Allocation->Adapter;
+    PDXGKRNL_SEGMENT Segment;
+    NTSTATUS Status;
+
+    if (!Allocation->Resident)
+        return STATUS_SUCCESS;
+
+    Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
+    if (VidMmSegmentIsAperture(Segment))
+    {
+        DxgkpVidMmReleaseApertureMapping(Allocation);
+    }
+    else
+    {
+        BOOLEAN Fresh = (Allocation->SystemMemory == NULL);
+
+        if (Fresh)
+        {
+            Allocation->SystemMemory = ExAllocatePoolWithTag(NonPagedPool,
+                                                             ROUND_TO_PAGES(Allocation->Size),
+                                                             TAG_VIDMM_ALLOC);
+            if (Allocation->SystemMemory == NULL)
+                return STATUS_NO_MEMORY;
+        }
+
+        if (Allocation->Generation != Adapter->Sched->Generation)
+        {
+            /* A reset wiped video memory: there's nothing left to save. */
+            RtlZeroMemory(Allocation->SystemMemory, ROUND_TO_PAGES(Allocation->Size));
+        }
+        else
+        {
+            Status = DxgkpVidMmTransfer(Allocation, FALSE);
+            if (!NT_SUCCESS(Status))
+            {
+                if (Fresh)
+                {
+                    ExFreePoolWithTag(Allocation->SystemMemory, TAG_VIDMM_ALLOC);
+                    Allocation->SystemMemory = NULL;
+                }
+                return Status;
+            }
+        }
+    }
+
+    DxgkpVidMmReleaseSegmentPlacement(Allocation);
+    if (Allocation->SystemMemory != NULL)
+        Allocation->PhysicalAddress = MmGetPhysicalAddress(Allocation->SystemMemory);
+    return STATUS_SUCCESS;
+}
+
+/* What nobody needs in this segment right now, the longest unused first. */
+static PDXGKVMM_ALLOCATION
+DxgkpVidMmFindIdle(
+    _In_ PDXGKRNL_SEGMENT Segment)
+{
+    PDXGKVMM_ALLOCATION Victim = NULL;
+    PLIST_ENTRY Entry;
+
+    ExAcquireFastMutex(&Segment->Lock);
+    for (Entry = Segment->AllocationList.Flink;
+         Entry != &Segment->AllocationList;
+         Entry = Entry->Flink)
+    {
+        PDXGKVMM_ALLOCATION Candidate = CONTAINING_RECORD(Entry, DXGKVMM_ALLOCATION, SegmentEntry);
+
+        if (Candidate->Pins != 0)
+            continue;
+        /* The CPU has it open right in video memory. */
+        if (!VidMmSegmentIsAperture(Segment) &&
+            (Candidate->UserModeAddress != NULL || Candidate->CpuAddress != NULL))
+        {
+            continue;
+        }
+        if (Victim == NULL ||
+            Candidate->AllocationPriority < Victim->AllocationPriority ||
+            (Candidate->AllocationPriority == Victim->AllocationPriority &&
+             Candidate->LastUse < Victim->LastUse))
+        {
+            Victim = Candidate;
+        }
+    }
+    ExReleaseFastMutex(&Segment->Lock);
+    return Victim;
+}
+
+/* Finds a place, best segment first. MakeRoom: throw others out for it. */
+static NTSTATUS
+DxgkpVidMmFindPlace(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ BOOLEAN             MakeRoom)
+{
+    UINT Supported = Allocation->SupportedSegments;
+    UCHAR Order[RTL_NUMBER_OF(Allocation->PreferredSegments) + VIDMM_MAX_SEGMENTS];
+    PDXGKVMM_ALLOCATION Victim;
+    PDXGKRNL_SEGMENT Segment;
+    ULONG Count = 0, i;
+    UINT Tried = 0, Bit;
+
+    if (Supported == 0)
+        Supported = ~0u;
+
+    for (i = 0; i < RTL_NUMBER_OF(Allocation->PreferredSegments); ++i)
+        Order[Count++] = Allocation->PreferredSegments[i];
+    for (i = 1; i <= Adapter->SegmentCount; ++i)
+        Order[Count++] = (UCHAR)i;
+
+    for (i = 0; i < Count; ++i)
+    {
+        if (Order[i] == 0 || Order[i] > Adapter->SegmentCount)
+            continue;
+        Bit = 1u << (Order[i] - 1);
+        if (!(Supported & Bit) || (Tried & Bit))
+            continue;
+        Tried |= Bit;
+
+        Segment = &ADAPTER_SEGMENTS(Adapter)[Order[i] - 1];
+        for (;;)
+        {
+            if (NT_SUCCESS(DxgkVidMmTryPlaceInSegment(Segment, Allocation)))
+                return STATUS_SUCCESS;
+            if (!MakeRoom || Allocation->Size > Segment->Size)
+                break;
+            Victim = DxgkpVidMmFindIdle(Segment);
+            if (Victim == NULL || !NT_SUCCESS(DxgkVidMmPageOut(Victim)))
+                break;
+        }
+    }
+    return STATUS_GRAPHICS_NO_VIDEO_MEMORY;
+}
+
+/* Into a segment the GPU can use it in, content and all. */
+NTSTATUS
+DxgkVidMmPageIn(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Allocation)
+{
+    DXGKARG_BUILDPAGINGBUFFER Args;
+    PDXGKRNL_SEGMENT Segment;
+    BOOLEAN Aperture;
+    NTSTATUS Status;
+
+    Allocation->LastUse = KeQueryInterruptTime();
+
+    if (Allocation->MiniportHandle == NULL)
+        return STATUS_NOT_SUPPORTED;
+
+    if (Allocation->Resident && Allocation->Generation != Adapter->Sched->Generation)
+    {
+        /* The GPU was reset: map it again, or take what's left in system memory. */
+        DxgkpVidMmReleaseApertureMapping(Allocation);
+        Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
+        if (!VidMmSegmentIsAperture(Segment) &&
+            Allocation->UserModeAddress == NULL && Allocation->CpuAddress == NULL)
+        {
+            DxgkpVidMmReleaseSegmentPlacement(Allocation);
+        }
+        Allocation->Generation = Adapter->Sched->Generation;
+    }
+
+    if (!Allocation->Resident)
+    {
+        Status = DxgkpVidMmFindPlace(Adapter, Allocation, FALSE);
+        if (!NT_SUCCESS(Status))
+            Status = DxgkpVidMmFindPlace(Adapter, Allocation, TRUE);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
+        Aperture = VidMmSegmentIsAperture(Segment);
+        if (Aperture)
+        {
+            if (Allocation->SystemMemory == NULL)
+            {
+                Allocation->SystemMemory = ExAllocatePoolWithTag(NonPagedPool,
+                                                                 ROUND_TO_PAGES(Allocation->Size),
+                                                                 TAG_VIDMM_ALLOC);
+                if (Allocation->SystemMemory == NULL)
+                {
+                    DxgkpVidMmReleaseSegmentPlacement(Allocation);
+                    return STATUS_NO_MEMORY;
+                }
+                RtlZeroMemory(Allocation->SystemMemory, ROUND_TO_PAGES(Allocation->Size));
+            }
+        }
+        else
+        {
+            if (Allocation->SystemMemory != NULL)
+            {
+                Status = DxgkpVidMmTransfer(Allocation, TRUE);
+            }
+            else
+            {
+                RtlZeroMemory(&Args, sizeof(Args));
+                Args.Operation = DXGK_OPERATION_FILL;
+                Args.Fill.hAllocation = Allocation->MiniportHandle;
+                Args.Fill.FillSize = ROUND_TO_PAGES(Allocation->Size);
+                Args.Fill.Destination.SegmentId = Allocation->SegmentId;
+                Args.Fill.Destination.SegmentAddress = Allocation->PhysicalAddress;
+                Status = DxgkSchedPaging(Adapter, &Args);
+            }
+            if (!NT_SUCCESS(Status))
+            {
+                DxgkpVidMmReleaseSegmentPlacement(Allocation);
+                return Status;
+            }
+            /* One copy is enough, unless a program still has the other one open. */
+            if (Allocation->SystemMemory != NULL && Allocation->CpuAddress == Allocation->SystemMemory)
+            {
+                Allocation->CpuAddress = NULL;
+            }
+            else if (Allocation->SystemMemory != NULL && Allocation->UserModeAddress == NULL)
+            {
+                ExFreePoolWithTag(Allocation->SystemMemory, TAG_VIDMM_ALLOC);
+                Allocation->SystemMemory = NULL;
+            }
+        }
+        Allocation->Generation = Adapter->Sched->Generation;
+    }
+
+    return DxgkVidMmEnsureAllocationApertureMapped(Allocation);
+}
+
+PDXGKVMM_ALLOCATION
+DxgkVidMmReferenceAllocation(
+    _In_ D3DKMT_HANDLE Handle)
+{
+    PDXGKVMM_ALLOCATION Allocation;
+
+    if (Handle == 0)
+        return NULL;
+
+    DxgkpVidMmEnsureGlobalsInitialized();
+
+    ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
+    Allocation = DxgkpVidMmLookupAllocationLocked(Handle);
+    if (Allocation != NULL)
+        InterlockedIncrement(&Allocation->Jobs);
+    ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+    return Allocation;
+}
+
+/* The miniport never made this one, so it has no handle there. */
+PDXGKVMM_ALLOCATION
+DxgkVidMmPlaceBufferInAperture(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ UINT             SegmentSet,
+    _In_ SIZE_T           Size)
+{
+    PDXGKVMM_ALLOCATION Buffer;
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < Adapter->SegmentCount; ++i)
+    {
+        /* DMA buffers may only be put into aperture segments. */
+        if (!VidMmSegmentIsAperture(&ADAPTER_SEGMENTS(Adapter)[i]))
+            SegmentSet &= ~(1u << i);
+    }
+    if (SegmentSet == 0)
+        return NULL;
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Buffer), TAG_VIDMM_ALLOC);
+    if (Buffer == NULL)
+        return NULL;
+    RtlZeroMemory(Buffer, sizeof(*Buffer));
+
+    Buffer->Magic = DXGKVMM_ALLOCATION_MAGIC;
+    Buffer->Adapter = Adapter;
+    Buffer->Size = ROUND_TO_PAGES(Size);
+    Buffer->Alignment = PAGE_SIZE;
+    Buffer->SupportedSegments = SegmentSet;
+    Buffer->Pins = 1;
+    ExInitializeFastMutex(&Buffer->UserModeLock);
+    InitializeListHead(&Buffer->Openings);
+    InitializeListHead(&Buffer->SegmentEntry);
+    InitializeListHead(&Buffer->DeviceEntry);
+    InitializeListHead(&Buffer->GlobalAllocationEntry);
+    Buffer->SystemMemory = ExAllocatePoolWithTag(NonPagedPool, Buffer->Size, TAG_VIDMM_ALLOC);
+    if (Buffer->SystemMemory == NULL)
+    {
+        ExFreePoolWithTag(Buffer, TAG_VIDMM_ALLOC);
+        return NULL;
+    }
+    RtlZeroMemory(Buffer->SystemMemory, Buffer->Size);
+
+    DxgkSchedLockMemory(Adapter);
+    Status = DxgkpVidMmFindPlace(Adapter, Buffer, TRUE);
+    if (NT_SUCCESS(Status))
+        Status = DxgkVidMmEnsureAllocationApertureMapped(Buffer);
+    DxgkSchedUnlockMemory(Adapter);
+    if (!NT_SUCCESS(Status))
+    {
+        DxgkVidMmFreeBufferInAperture(Adapter, Buffer);
+        return NULL;
+    }
+    return Buffer;
+}
+
+VOID
+DxgkVidMmFreeBufferInAperture(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Buffer)
+{
+    DxgkSchedLockMemory(Adapter);
+    DxgkpVidMmReleaseApertureMapping(Buffer);
+    DxgkpVidMmReleaseSegmentPlacement(Buffer);
+    DxgkSchedUnlockMemory(Adapter);
+    ExFreePoolWithTag(Buffer->SystemMemory, TAG_VIDMM_ALLOC);
+    Buffer->Magic = 0;
+    ExFreePoolWithTag(Buffer, TAG_VIDMM_ALLOC);
+}
+
+VOID
+DxgkVidMmGetPagingBufferInfo(
+    _In_  PDXGKRNL_ADAPTER Adapter,
+    _Out_ PUINT            SegmentId,
+    _Out_ PULONG           Size,
+    _Out_ PULONG           PrivateDataSize)
+{
+    PDXGKRNL_SEGMENT First = ADAPTER_SEGMENTS(Adapter);
+
+    *SegmentId = First->PagingBufferSegmentId;
+    *Size = First->PagingBufferSize;
+    *PrivateDataSize = First->PagingBufferPrivateDataSize;
+}
+
+VOID
+DxgkVidMmReleaseDevice(
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    PDXGKVMM_ALLOCATION Allocation;
+    PDXGKVMM_RESOURCE Resource;
+    PDXGKRNL_OPENING Opening;
+    PLIST_ENTRY Entry, Open;
+    D3DKMT_HANDLE Handle;
+
+    if (Device->Adapter->Sched == NULL)
+        return;
+
+    DxgkpVidMmEnsureGlobalsInitialized();
+
+    /* Its own allocations go. */
+    for (;;)
+    {
+        Handle = 0;
+        ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
+        for (Entry = DxgkVidMmAllocationListHead.Flink;
+             Entry != &DxgkVidMmAllocationListHead && Handle == 0;
+             Entry = Entry->Flink)
+        {
+            Allocation = CONTAINING_RECORD(Entry, DXGKVMM_ALLOCATION, GlobalAllocationEntry);
+            if (Allocation->Device == Device)
+                Handle = Allocation->Handle;
+        }
+        ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+        if (Handle == 0)
+            break;
+        DxgkVidMmDestroyAllocation(Device->Adapter, (HANDLE)(ULONG_PTR)Handle);
+    }
+    for (;;)
+    {
+        Resource = NULL;
+        ExAcquireFastMutex(&DxgkVidMmResourceListLock);
+        for (Entry = DxgkVidMmResourceListHead.Flink;
+             Entry != &DxgkVidMmResourceListHead && Resource == NULL;
+             Entry = Entry->Flink)
+        {
+            Resource = CONTAINING_RECORD(Entry, DXGKVMM_RESOURCE, GlobalResourceEntry);
+            if (Resource->Device != Device)
+                Resource = NULL;
+        }
+        ExReleaseFastMutex(&DxgkVidMmResourceListLock);
+        if (Resource == NULL || !NT_SUCCESS(DxgkpVidMmDestroyResourceWrapper(Device->Adapter, Resource)))
+            break;
+    }
+
+    /* Those of others are only closed. */
+    for (;;)
+    {
+        Allocation = NULL;
+        KeWaitForSingleObject(&Device->Adapter->Sched->OpenMutex, Executive, KernelMode, FALSE, NULL);
+        ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
+        for (Entry = DxgkVidMmAllocationListHead.Flink;
+             Entry != &DxgkVidMmAllocationListHead && Allocation == NULL;
+             Entry = Entry->Flink)
+        {
+            PDXGKVMM_ALLOCATION Candidate = CONTAINING_RECORD(Entry, DXGKVMM_ALLOCATION, GlobalAllocationEntry);
+
+            if (Candidate->Adapter != Device->Adapter)
+                continue;
+            for (Open = Candidate->Openings.Flink; Open != &Candidate->Openings; Open = Open->Flink)
+            {
+                Opening = CONTAINING_RECORD(Open, DXGKRNL_OPENING, Entry);
+                if (Opening->Device == Device)
+                {
+                    Allocation = Candidate;
+                    InterlockedIncrement(&Allocation->Jobs);
+                    break;
+                }
+            }
+        }
+        ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+        KeReleaseMutex(&Device->Adapter->Sched->OpenMutex, FALSE);
+        if (Allocation == NULL)
+            break;
+        DxgkSchedCloseAllocation(Allocation, Device);
+        InterlockedDecrement(&Allocation->Jobs);
+    }
+}
+
+
 /* CPU MAPPING ****************************************************************/
 
 /*
@@ -2403,15 +2980,17 @@ DxgkpVidMmReleaseApertureMapping(
         BuildArgs.Operation = DXGK_OPERATION_UNMAP_APERTURE_SEGMENT;
         BuildArgs.UnmapApertureSegment.hAllocation = Allocation->MiniportHandle;
         BuildArgs.UnmapApertureSegment.SegmentId = Allocation->SegmentId;
+        if (Allocation->Device != NULL)
+            BuildArgs.UnmapApertureSegment.hDevice = Allocation->Device->hMiniportDevice;
         BuildArgs.UnmapApertureSegment.OffsetInPages =
             (SIZE_T)(Allocation->SegmentOffset / PAGE_SIZE);
         BuildArgs.UnmapApertureSegment.NumberOfPages =
             ADDRESS_AND_SIZE_TO_SPAN_PAGES(Allocation->SystemMemory,
                                            Allocation->Size);
 
-        Adapter->MiniportContext->InitData.s.DxgkDdiBuildPagingBuffer(
-            Adapter->MiniportDeviceContext,
-            &BuildArgs);
+        /* After a reset the GPU has forgotten the mapping by itself. */
+        if (Adapter->Sched == NULL || Allocation->Generation == Adapter->Sched->Generation)
+            DxgkSchedPaging(Adapter, &BuildArgs);
     }
 
     if (Allocation->ApertureMdl != NULL)
@@ -2491,14 +3070,16 @@ DxgkVidMmEnsureAllocationApertureMapped(
     BuildArgs.MapApertureSegment.NumberOfPages = NumberOfPages;
     BuildArgs.MapApertureSegment.pMdl = Mdl;
     BuildArgs.MapApertureSegment.MdlOffset = 0;
+    /* CacheCoherent only where the segment says it can keep up with the CPU. */
+    BuildArgs.MapApertureSegment.Flags.CacheCoherent = Segment->Flags.CacheCoherent;
+    if (Allocation->Device != NULL)
+        BuildArgs.MapApertureSegment.hDevice = Allocation->Device->hMiniportDevice;
 
     DXGKRNL_VERBOSE("EnsureApertureMapped: calling BuildPagingBuffer MAP_APERTURE "
                     "hAlloc=%p SegId=%u Pages=%Iu\n",
                     Allocation->MiniportHandle, Allocation->SegmentId, NumberOfPages);
 
-    Status = Adapter->MiniportContext->InitData.s.DxgkDdiBuildPagingBuffer(
-        Adapter->MiniportDeviceContext,
-        &BuildArgs);
+    Status = DxgkSchedPaging(Adapter, &BuildArgs);
 
     DXGKRNL_VERBOSE("EnsureApertureMapped: BuildPagingBuffer returned 0x%08lX\n", Status);
 
@@ -2510,6 +3091,8 @@ DxgkVidMmEnsureAllocationApertureMapped(
 
     Allocation->ApertureMdl = Mdl;
     Allocation->ApertureMapped = TRUE;
+    if (Adapter->Sched != NULL)
+        Allocation->Generation = Adapter->Sched->Generation;
     return STATUS_SUCCESS;
 }
 

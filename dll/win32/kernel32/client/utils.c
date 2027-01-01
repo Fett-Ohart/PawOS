@@ -59,6 +59,50 @@ BasepAnsiStringToUnicodeSize(IN PANSI_STRING String)
     return RtlAnsiStringToUnicodeSize(String);
 }
 
+/*
+ * When several people are logged on, everybody but the first one works on a
+ * window station of their own, WinSta1 and up. Winlogon makes a directory of
+ * the same name for it, so that a program which is open at one person's desktop
+ * doesn't think it is already running when somebody else starts it.
+ */
+static
+HANDLE
+BasepOpenSeatDirectory(
+    _In_ ACCESS_MASK DesiredAccess)
+{
+    static const WCHAR Root[] = L"\\BaseNamedObjects\\";
+    static const WCHAR Station[] = L"WinSta";
+    PUNICODE_STRING Desktop = &NtCurrentPeb()->ProcessParameters->DesktopInfo;
+    WCHAR Buffer[RTL_NUMBER_OF(Root) + 16];
+    UNICODE_STRING Prefix, Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE Handle;
+    ULONG i, Length, Digits = RTL_NUMBER_OF(Station) - 1;
+
+    if (NtCurrentPeb()->SessionId != 0 || !Desktop->Buffer)
+        return NULL;
+
+    RtlInitUnicodeString(&Prefix, Station);
+    if (!RtlPrefixUnicodeString(&Prefix, Desktop, TRUE))
+        return NULL;
+
+    /* The number, then a backslash */
+    Length = Desktop->Length / sizeof(WCHAR);
+    for (i = Digits; i < Length && Desktop->Buffer[i] >= L'0' && Desktop->Buffer[i] <= L'9'; i++);
+    if (i == Digits || i > 15 || i == Length || Desktop->Buffer[i] != L'\\' || Desktop->Buffer[Digits] == L'0')
+        return NULL;
+
+    RtlCopyMemory(Buffer, Root, sizeof(Root) - sizeof(WCHAR));
+    RtlCopyMemory(Buffer + RTL_NUMBER_OF(Root) - 1, Desktop->Buffer, i * sizeof(WCHAR));
+    Buffer[RTL_NUMBER_OF(Root) - 1 + i] = UNICODE_NULL;
+
+    RtlInitUnicodeString(&Name, Buffer);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtOpenDirectoryObject(&Handle, DesiredAccess, &ObjectAttributes)))
+        return NULL;
+    return Handle;
+}
+
 NTSTATUS
 WINAPI
 BaseGetNamedObjectDirectory(
@@ -108,6 +152,16 @@ BaseGetNamedObjectDirectory(
 
     RtlAcquirePebLock();
     if (BaseNamedObjectDirectory) goto Quickie;
+
+    BnoHandle = BasepOpenSeatDirectory(DIRECTORY_QUERY |
+                                       DIRECTORY_TRAVERSE |
+                                       DIRECTORY_CREATE_OBJECT |
+                                       DIRECTORY_CREATE_SUBDIRECTORY);
+    if (BnoHandle)
+    {
+        BaseNamedObjectDirectory = BnoHandle;
+        goto Quickie;
+    }
 
     Temp.Length =
         WOW64_READ_WORD_FIELD(BaseStaticServerData,

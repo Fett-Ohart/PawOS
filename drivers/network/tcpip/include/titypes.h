@@ -125,6 +125,8 @@ typedef struct _ADDRESS_FILE {
     UINT HeaderIncl;                      /* Include header in RawIP packets */
     UINT UnicastIfIndex;                  /* Interface index to send from (IP_UNICAST_IF),
                                              host byte order, 0 means unset */
+    UINT MulticastIfIndex;                /* The same for packets to a group (IP_MULTICAST_IF) */
+    UCHAR MulticastTTL;                   /* Time to live of packets to a group */
     DATAGRAM_COMPLETION_ROUTINE Complete; /* Completion routine for delete request */
     PVOID Context;                        /* Delete request context */
     DATAGRAM_SEND_ROUTINE Send;           /* Routine to send a datagram */

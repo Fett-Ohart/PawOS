@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Intel graphics, up to 2024 (Linux i915 driver, grafted)"
+#define REACTOS_STR_INTERNAL_NAME     "lxi915"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxi915.sys"
+#include <reactos/version.rc>

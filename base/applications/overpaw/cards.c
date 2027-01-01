@@ -39,16 +39,7 @@ static int real_read(void *ctx, const char *name, char *buf, int size)
     return DeviceIoControl(((CARD *)ctx)->device, IOCTL_PAWCARD_READ, (void *)name, lstrlenA(name) + 1, buf, size, &n, NULL) ? (int)n : -1;
 }
 
-/*
- * This version only looks at a real card. Changing one waits for the helper
- * service: a crash of this window must not leave a fan standing still.
- */
-static int real_write(void *ctx, const char *name, const char *text)
-{
-    return 0;
-}
-
-/* ---- where the engine remembers things: Overpaw's ini file ---- */
+/* ---- where a pretend card's engine remembers things: Overpaw's ini file ---- */
 
 static int marked(void *ctx) { return ini_int(((CARD *)ctx)->section, L"OwnSettingsAreOn", 0); }
 static int mark(void *ctx, int on)
@@ -101,12 +92,15 @@ static void add(CARD *c)
 {
     if (!c->maker)
         c->vendor = card_vendor(&c->files);
-    c->store.marked = marked;
-    c->store.mark = mark;
-    c->store.load = load;
-    c->store.save = save;
-    c->store.ctx = c;
-    engine_start(&c->engine, &c->files, &c->store, seconds);
+    if (c->pretend)
+    {
+        c->store.marked = marked;
+        c->store.mark = mark;
+        c->store.load = load;
+        c->store.save = save;
+        c->store.ctx = c;
+        engine_start(&c->engine, &c->files, &c->store, seconds);
+    }
     CardCount++;
 }
 
@@ -121,22 +115,18 @@ void cards_start(BOOL pretend)
     {
         CARD *c = &Cards[CardCount];
         WCHAR path[32];
-        char who[96];
         wsprintfW(path, PAWCARD_DEVICE, i);
         ZeroMemory(c, sizeof(*c));
         c->device = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (c->device == INVALID_HANDLE_VALUE)
             continue;
         c->files.read = real_read;
-        c->files.write = real_write;
         c->files.ctx = c;
         card_text(&c->files, "name", c->name, sizeof(c->name));
         c->name[strcspn(c->name, "\r\n")] = 0;
         if (!c->name[0])
             lstrcpyA(c->name, "Graphics card");
-        card_text(&c->files, "unique_id", who, 17);
-        who[strcspn(who, "\r\n]")] = 0;
-        wsprintfW(c->section, L"Card%d %S", i, who);
+        card_section(c->section, &c->files, i);
         add(c);
     }
     for (i = 0; i < FoundCount && CardCount < MAX_CARDS && !pretend; i++)
@@ -152,9 +142,8 @@ void cards_start(BOOL pretend)
         c->bus = Found[i].bus;
         lstrcpynA(c->name, Found[i].name, sizeof(c->name));
         c->files.read = no_read;
-        c->files.write = real_write;
         c->files.ctx = c;
-        wsprintfW(c->section, L"Maker%04x %d", c->vendor, c->bus);
+        wsprintfW(c->section, MAKER_SECTION, c->vendor, c->bus);
         add(c);
         maker_start(c->vendor);
     }
@@ -222,17 +211,15 @@ BOOL card_tunable(const CARD *c, const char **why)
     const LIMITS *l;
     if (!c)
         *why = "There is no card here that Overpaw can talk to yet.";
-    else if (c->maker)
-        *why = c->vendor == VENDOR_NVIDIA ? "NVIDIA's own driver runs this card. This version shows everything it tells; changing its settings comes together with the helper that puts everything back if Overpaw itself crashes."
-                                          : "AMD's own driver runs this card. This version shows everything it tells; changing its settings comes together with the helper that puts everything back if Overpaw itself crashes.";
-    else if (!c->pretend)
-        *why = "This version only looks at a real card. Changing one comes together with the helper that puts everything back if Overpaw itself crashes.";
+    else if (!c->pretend && !c->helped)
+        *why = link_why();
     else
     {
         l = &c->engine.limits;
         if (l->core.ok || l->mem.ok || l->power.ok || l->fan || l->level || l->volt || c->engine.trouble)
             return TRUE;
-        *why = c->vendor == VENDOR_NVIDIA ? "The open NVIDIA driver doesn't let programs change this card's speeds, voltage or power limit. If it learns to, the controls show up here by themselves."
+        *why = c->maker ? "This card's driver doesn't let programs change its speeds, fan or power limit. That's common with laptops."
+             : c->vendor == VENDOR_NVIDIA ? "The open NVIDIA driver doesn't let programs change this card's speeds, voltage or power limit. If it learns to, the controls show up here by themselves."
                                           : "The driver doesn't let programs change this card.";
     }
     return FALSE;
@@ -248,7 +235,7 @@ void test_start(int length, const SETTINGS *trying)
     if (trying)
     {
         /* The engine takes everything back by itself if this window hangs. */
-        if (!engine_try(&c->engine, trying, length + 30))
+        if (!tune_try(c, trying, length + 30))
         {
             say("%s", c->engine.error);
             return;
@@ -271,7 +258,7 @@ void test_stop(const char *result, BOOL good)
         return;
     c->p.load = 0.06;
     if (Test.trying && !good)
-        engine_undo(&c->engine);
+        tune_undo(c);
 }
 
 void cards_tick(void)
@@ -282,7 +269,7 @@ void cards_tick(void)
     int i;
 
     for (i = 0; i < CardCount; i++)
-        engine_tick(&Cards[i].engine);
+        tune_tick(&Cards[i]);
     for (i = 0; i < M_COUNT; i++)
         v[i] = NONE;
     if (c)
@@ -354,9 +341,12 @@ void cards_finish(void)
         test_stop("", FALSE);
     for (i = 0; i < CardCount; i++)
     {
-        engine_finish(&Cards[i].engine);
+        /* What a real card runs belongs to the helper, and stays on when this window closes. */
+        if (Cards[i].pretend)
+            engine_finish(&Cards[i].engine);
         if (Cards[i].device != INVALID_HANDLE_VALUE)
             CloseHandle(Cards[i].device);
     }
+    link_close();
     maker_stop();
 }

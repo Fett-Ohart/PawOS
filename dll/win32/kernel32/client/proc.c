@@ -2493,6 +2493,94 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 #endif
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
+/* Process/thread attribute lists ********************************************/
+
+struct _proc_thread_attr
+{
+    DWORD_PTR Attribute;
+    SIZE_T Size;
+    PVOID Value;
+};
+
+/*
+ * Internal layout of an LPPROC_THREAD_ATTRIBUTE_LIST. The public type is
+ * opaque; this matches the layout used by the conformance tests (and Wine).
+ */
+struct _PROC_THREAD_ATTRIBUTE_LIST
+{
+    DWORD Mask;   /* bitmask of attributes already present in the list */
+    DWORD Size;   /* maximum number of attributes the list can hold */
+    DWORD Count;  /* number of attributes currently in the list */
+    DWORD Padding;
+    DWORD_PTR Unknown;
+    struct _proc_thread_attr Attributes[1];
+};
+
+/* The value of one attribute that came with STARTUPINFOEX, or NULL */
+static
+PVOID
+BasepFindAttribute(IN DWORD dwCreationFlags,
+                   IN LPSTARTUPINFOW lpStartupInfo,
+                   IN DWORD_PTR Attribute,
+                   OUT PSIZE_T Size)
+{
+    struct _PROC_THREAD_ATTRIBUTE_LIST *List;
+    DWORD i;
+
+    *Size = 0;
+    if (!(dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) || !lpStartupInfo ||
+        (lpStartupInfo->cb < sizeof(STARTUPINFOEXW)))
+        return NULL;
+
+    List = (struct _PROC_THREAD_ATTRIBUTE_LIST *)((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList;
+    for (i = 0; List && (i < List->Count); i++)
+    {
+        if (List->Attributes[i].Attribute == Attribute)
+        {
+            *Size = List->Attributes[i].Size;
+            return List->Attributes[i].Value;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * A new process, which has no thread yet, got a copy of every inheritable
+ * handle, under the same number. Close those that aren't in the list. A pipe
+ * would otherwise stay open as long as any process that was started meanwhile.
+ */
+static
+VOID
+BasepKeepListedHandles(IN HANDLE ProcessHandle,
+                       IN PHANDLE List,
+                       IN ULONG ListCount)
+{
+    ULONG_PTR Value;
+    ULONG Left, i;
+    HANDLE Copy;
+
+    if (!NT_SUCCESS(NtQueryInformationProcess(ProcessHandle, ProcessHandleCount, &Left, sizeof(Left), NULL)))
+        return;
+
+    for (Value = 4; Left && (Value < 0x1000000); Value += 4)
+    {
+        for (i = 0; i < ListCount; i++)
+            if (((ULONG_PTR)List[i] & ~(ULONG_PTR)3) == Value) break;
+
+        if (i == ListCount)
+        {
+            if (NT_SUCCESS(NtDuplicateObject(ProcessHandle, (HANDLE)Value, NULL, NULL, 0, 0, DUPLICATE_CLOSE_SOURCE)))
+                Left--;
+        }
+        else if (NT_SUCCESS(NtDuplicateObject(ProcessHandle, (HANDLE)Value, NtCurrentProcess(), &Copy, 0, 0,
+                                              DUPLICATE_SAME_ACCESS)))
+        {
+            NtClose(Copy);
+            Left--;
+        }
+    }
+}
+
 /*
  * Many driver packages carry a copy of Windows' pnputil.exe and start it to
  * install themselves. It only works together with Windows' own driver store
@@ -2592,6 +2680,9 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     INITIAL_TEB InitialTeb;
     PIMAGE_NT_HEADERS NtHeaders;
     STARTUPINFOW StartupInfo;
+    PHANDLE ParentHandle, HandleList, JobList;
+    ULONG JobCount;
+    SIZE_T Size;
     UNICODE_STRING DebuggerString;
     BOOL Result;
     //
@@ -4198,11 +4289,15 @@ StartScan:
     TibValue32 = Teb->NtTib.ArbitraryUserPointer;
 #endif
 
+    /* Somebody else can be named as the parent: what a new process gets from
+     * its parent (the token, handles, the job) then comes from there */
+    ParentHandle = BasepFindAttribute(dwCreationFlags, lpStartupInfo, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &Size);
+
     /* Tell the kernel to create the process */
     Status = NtCreateProcessEx(&ProcessHandle,
                                PROCESS_ALL_ACCESS,
                                ObjectAttributes,
-                               NtCurrentProcess(),
+                               ParentHandle ? *ParentHandle : NtCurrentProcess(),
                                Flags,
                                SectionHandle,
                                DebugHandle,
@@ -4233,6 +4328,11 @@ StartScan:
         Result = FALSE;
         goto Quickie;
     }
+
+    /* Take back the inherited handles that the caller didn't list */
+    HandleList = BasepFindAttribute(dwCreationFlags, lpStartupInfo, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &Size);
+    if (HandleList && bInheritHandles)
+        BasepKeepListedHandles(ProcessHandle, HandleList, (ULONG)(Size / sizeof(HANDLE)));
 
     /* Check if there is a priority class to set */
     if (PriorityClass.PriorityClass)
@@ -4746,6 +4846,21 @@ StartScan:
         }
     }
 
+    /* The caller can name jobs the process belongs to from its first moment */
+    JobList = BasepFindAttribute(dwCreationFlags, lpStartupInfo, PROC_THREAD_ATTRIBUTE_JOB_LIST, &Size);
+    for (JobCount = (ULONG)(Size / sizeof(HANDLE)); JobList && JobCount; JobCount--, JobList++)
+    {
+        Status = NtAssignProcessToJobObject(*JobList, ProcessHandle);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Failed to assign process to a listed job: %lx\n", Status);
+            NtTerminateProcess(ProcessHandle, STATUS_ACCESS_DENIED);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
+
     /* Finally, resume the thread to actually get the process started */
     if (!(dwCreationFlags & CREATE_SUSPENDED))
     {
@@ -5011,29 +5126,6 @@ CreateProcessAsUserW(HANDLE hToken,
                                   lpProcessInformation,
                                   NULL);
 }
-
-/* Process/thread attribute lists ********************************************/
-
-struct _proc_thread_attr
-{
-    DWORD_PTR Attribute;
-    SIZE_T Size;
-    PVOID Value;
-};
-
-/*
- * Internal layout of an LPPROC_THREAD_ATTRIBUTE_LIST. The public type is
- * opaque; this matches the layout used by the conformance tests (and Wine).
- */
-struct _PROC_THREAD_ATTRIBUTE_LIST
-{
-    DWORD Mask;   /* bitmask of attributes already present in the list */
-    DWORD Size;   /* maximum number of attributes the list can hold */
-    DWORD Count;  /* number of attributes currently in the list */
-    DWORD Padding;
-    DWORD_PTR Unknown;
-    struct _proc_thread_attr Attributes[1];
-};
 
 /*
  * @implemented

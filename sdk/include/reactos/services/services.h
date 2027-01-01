@@ -25,13 +25,19 @@
  */
 #define SCM_START_EVENT L"SvcctrlStartEvent_A3752DX"
 
+/*
+ * The control packet goes from services.exe to the service through a pipe.
+ * Both sides can have different pointer sizes (32-bit services on a 64-bit
+ * system), so it must not contain any pointer-sized members.
+ * The start arguments are a table of ULONGLONG offsets, followed by the strings.
+ */
 typedef struct _SCM_CONTROL_PACKET
 {
     DWORD dwSize;
     DWORD dwControl;
     DWORD dwArgumentsCount;
     DWORD dwServiceTag;
-    SERVICE_STATUS_HANDLE hServiceStatus;
+    ULONGLONG hServiceStatus;
     DWORD dwServiceNameOffset;
     DWORD dwArgumentsOffset;
 } SCM_CONTROL_PACKET, *PSCM_CONTROL_PACKET;

@@ -99,4 +99,5 @@ DWORD PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEven
 /* fresh.c: new virus lists once a day */
 VOID PgInitFresh(HANDLE hStop);
 VOID PgFetchNow(VOID);
+BOOL PgListMissing(VOID);
 #define PG_CONTROL_FETCH    128     /* sc control PawGuard 128 */

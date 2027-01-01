@@ -13,6 +13,7 @@
 /* INCLUDES *****************************************************************/
 
 #include "winlogon.h"
+#include <stdlib.h>
 
 #define WIN32_LEAN_AND_MEAN
 #include <aclapi.h>
@@ -61,6 +62,7 @@ StartTaskManager(
     IN OUT PWLSESSION Session)
 {
     LPVOID lpEnvironment;
+    WCHAR Desktop[64];
     BOOL ret;
 
     if (!Session->Gina.Functions.WlxStartApplication)
@@ -74,9 +76,10 @@ StartTaskManager(
         return FALSE;
     }
 
+    StringCchPrintfW(Desktop, _countof(Desktop), L"%s\\Default", Session->InteractiveWindowStationName);
     ret = Session->Gina.Functions.WlxStartApplication(
         Session->Gina.Context,
-        L"Default",
+        Desktop,
         lpEnvironment,
         L"taskmgr.exe");
 
@@ -89,6 +92,7 @@ StartUserShell(
     IN OUT PWLSESSION Session)
 {
     LPVOID lpEnvironment = NULL;
+    WCHAR Desktop[64];
     BOOLEAN Old;
     BOOL ret;
 
@@ -104,9 +108,10 @@ StartUserShell(
     /* FIXME: reverting to lower privileges after creating user shell? */
     RtlAdjustPrivilege(SE_ASSIGNPRIMARYTOKEN_PRIVILEGE, TRUE, FALSE, &Old);
 
+    StringCchPrintfW(Desktop, _countof(Desktop), L"%s\\Default", Session->InteractiveWindowStationName);
     ret = Session->Gina.Functions.WlxActivateUserShell(
                 Session->Gina.Context,
-                L"Default",
+                Desktop,
                 NULL, /* FIXME */
                 lpEnvironment);
 
@@ -228,6 +233,10 @@ SetDefaultLanguage(
         TRACE("NtSetDefaultLocale() failed with status 0x%08lx\n", Status);
         goto cleanup;
     }
+
+    /* Use the language for menus and dialogs that the user chose in the last session, if any */
+    if (UserProfile)
+        NtSetDefaultUILanguage(0);
 
     ret = TRUE;
 
@@ -809,13 +818,15 @@ cleanup:
         SetWindowStationUser(Session->InteractiveWindowStation,
                              &LuidNone, NULL, 0);
 
-        /* Switch back to default SYSTEM user */
-        CloseHandle(Session->UserToken);
+        /* Switch back to default SYSTEM user. The GINA closes its token,
+         * a second time could hit a handle of somebody else by now. */
+        Session->Gina.Functions.WlxLogoff(Session->Gina.Context);
         Session->UserToken = NULL;
         Session->LogonId = LuidNone;
     }
     else // if (ret)
     {
+        PublishUser(Session);
         SwitchDesktop(Session->ApplicationDesktop);
         Session->LogonState = STATE_LOGGED_ON;
     }
@@ -1101,11 +1112,102 @@ DestroyLogoffSecurityAttributes(
 }
 
 
+/* PawOS: the sign-in screen gets the colors of the PC's own look back.
+ * userinit sets a user's colors, and they stay when the user signs out. */
+static const WCHAR ColorNames[][32] = {
+    L"Scrollbar",             /* 00 = COLOR_SCROLLBAR */
+    L"Background",            /* 01 = COLOR_DESKTOP */
+    L"ActiveTitle",           /* 02 = COLOR_ACTIVECAPTION  */
+    L"InactiveTitle",         /* 03 = COLOR_INACTIVECAPTION */
+    L"Menu",                  /* 04 = COLOR_MENU */
+    L"Window",                /* 05 = COLOR_WINDOW */
+    L"WindowFrame",           /* 06 = COLOR_WINDOWFRAME */
+    L"MenuText",              /* 07 = COLOR_MENUTEXT */
+    L"WindowText",            /* 08 = COLOR_WINDOWTEXT */
+    L"TitleText",             /* 09 = COLOR_CAPTIONTEXT */
+    L"ActiveBorder",          /* 10 = COLOR_ACTIVEBORDER */
+    L"InactiveBorder",        /* 11 = COLOR_INACTIVEBORDER */
+    L"AppWorkSpace",          /* 12 = COLOR_APPWORKSPACE */
+    L"Hilight",               /* 13 = COLOR_HIGHLIGHT */
+    L"HilightText",           /* 14 = COLOR_HIGHLIGHTTEXT */
+    L"ButtonFace",            /* 15 = COLOR_BTNFACE */
+    L"ButtonShadow",          /* 16 = COLOR_BTNSHADOW */
+    L"GrayText",              /* 17 = COLOR_GRAYTEXT */
+    L"ButtonText",            /* 18 = COLOR_BTNTEXT */
+    L"InactiveTitleText",     /* 19 = COLOR_INACTIVECAPTIONTEXT */
+    L"ButtonHilight",         /* 20 = COLOR_BTNHIGHLIGHT */
+    L"ButtonDkShadow",        /* 21 = COLOR_3DDKSHADOW */
+    L"ButtonLight",           /* 22 = COLOR_3DLIGHT */
+    L"InfoText",              /* 23 = COLOR_INFOTEXT */
+    L"InfoWindow",            /* 24 = COLOR_INFOBK */
+    L"ButtonAlternateFace",   /* 25 = COLOR_ALTERNATEBTNFACE */
+    L"HotTrackingColor",      /* 26 = COLOR_HOTLIGHT */
+    L"GradientActiveTitle",   /* 27 = COLOR_GRADIENTACTIVECAPTION */
+    L"GradientInactiveTitle", /* 28 = COLOR_GRADIENTINACTIVECAPTION */
+    L"MenuHilight",           /* 29 = COLOR_MENUHILIGHT */
+    L"MenuBar"                /* 30 = COLOR_MENUBAR */
+};
+
+VOID
+SetColorsOf(HKEY hUser)
+{
+    HKEY hKey;
+    WCHAR szColor[25];
+    PWSTR pszColor;
+    DWORD Type, Size;
+    COLORREF Colors[ARRAYSIZE(ColorNames)];
+    INT Elements[ARRAYSIZE(ColorNames)];
+    INT i, Count = 0;
+    BYTE r, g, b;
+
+    if (RegOpenKeyExW(hUser, L"Control Panel\\Colors", 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+
+    for (i = 0; i < ARRAYSIZE(ColorNames); i++)
+    {
+        Size = sizeof(szColor) - sizeof(WCHAR);
+        ZeroMemory(szColor, sizeof(szColor));
+        if (RegQueryValueExW(hKey, ColorNames[i], NULL, &Type, (LPBYTE)szColor, &Size) != ERROR_SUCCESS ||
+            Type != REG_SZ)
+        {
+            continue;
+        }
+
+        pszColor = szColor;
+        r = (BYTE)wcstoul(pszColor, &pszColor, 10);
+        g = (BYTE)wcstoul(pszColor, &pszColor, 10);
+        b = (BYTE)wcstoul(pszColor, &pszColor, 10);
+        Elements[Count] = i;
+        Colors[Count++] = RGB(r, g, b);
+    }
+    RegCloseKey(hKey);
+
+    if (Count)
+        SetSysColors(Count, Elements, Colors);
+}
+
+
+static
+VOID
+RestoreDefaultColors(VOID)
+{
+    HKEY hUser;
+
+    if (RegOpenKeyExW(HKEY_USERS, L".DEFAULT", 0, KEY_READ, &hUser) == ERROR_SUCCESS)
+    {
+        SetColorsOf(hUser);
+        RegCloseKey(hUser);
+    }
+}
+
+
+/* Hidden: somebody else is at the PC, or was, and doesn't get to see this user's desktop */
 static
 NTSTATUS
 HandleLogoff(
     _Inout_ PWLSESSION Session,
-    _In_ DWORD wlxAction)
+    _In_ DWORD wlxAction,
+    _In_ BOOL Hidden)
 {
     PSECURITY_ATTRIBUTES psa;
     HANDLE hThread;
@@ -1132,15 +1234,19 @@ HandleLogoff(
     }
 
     /* Invoke Logoff notifications on the application desktop */
-    SwitchDesktop(Session->ApplicationDesktop);
-    DisplayStatusMessage(Session, Session->ApplicationDesktop, IDS_LOGGINGOFF);
+    if (!Hidden)
+        SwitchDesktop(Session->ApplicationDesktop);
+    DisplayStatusMessage(Session, Hidden ? Session->WinlogonDesktop : Session->ApplicationDesktop, IDS_LOGGINGOFF);
     CallNotificationDlls(Session, LogoffHandler);
     RemoveStatusMessage(Session);
 
     /* The remaining Logoff steps run on the Winlogon desktop */
     SwitchDesktop(Session->WinlogonDesktop);
 
-    PlayLogoffShutdownSound(Session, WLX_SHUTTINGDOWN(wlxAction));
+    if (!Hidden)
+        PlayLogoffShutdownSound(Session, WLX_SHUTTINGDOWN(wlxAction));
+
+    EndScreenSaverThread(Session);
 
     /* Close all user network connections */
     DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_CLOSINGNETWORKCONNECTIONS);
@@ -1174,14 +1280,16 @@ HandleLogoff(
 
     /* Restore default system parameters */
     UpdatePerUserSystemParameters(0, FALSE);
+    RestoreDefaultColors();
 
     // TODO: Remove session access to window station
     // (revert what security.c!AllowAccessOnSession() does).
 
-    /* Switch back to default SYSTEM user */
-    CloseHandle(Session->UserToken);
+    /* Switch back to default SYSTEM user. WlxLogoff() closes the token */
     Session->UserToken = NULL;
     Session->LogonId = LuidNone;
+
+    PublishUser(Session);
 
     Session->LogonState = STATE_LOGGED_OFF;
 
@@ -1363,6 +1471,125 @@ HandleShutdown(
     return STATUS_SUCCESS;
 }
 
+/*
+ * PawOS: somebody else wants to use the PC. Whoever is there now stays logged
+ * on, with everything they have open, and the welcome screen comes.
+ */
+static
+VOID
+HandleSwitchUser(
+    _Inout_ PWLSESSION Session)
+{
+    SwitchDesktop(Session->WinlogonDesktop);
+    CloseAllDialogWindows();
+    RemoveStatusMessage(Session);
+
+    /* A shell that was about to be started again has to wait for its user */
+    if (KillTimer(Session->SASWindow, 1))
+        Session->ShellIsGone = TRUE;
+
+    CallNotificationDlls(Session, DisconnectHandler);
+    EndScreenSaverThread(Session);
+
+    if (!ParkUser(Session))
+    {
+        /* Then the PC is only locked */
+        if (!InitializeScreenSaver(Session))
+            WARN("WL: Failed to initialize screen saver\n");
+        Session->LogonState = STATE_LOCKED;
+        Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
+        return;
+    }
+
+    PublishUser(Session);
+    UpdatePerUserSystemParameters(0, FALSE);
+    RestoreDefaultColors();
+
+    Session->LogonState = STATE_LOGGED_OFF;
+    Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+}
+
+/* Somebody logged on. TRUE if they already were, and have their desktop back. */
+static
+BOOL
+HandleUserComesBack(
+    _Inout_ PWLSESSION Session)
+{
+    RemoveStatusMessage(Session);
+    if (!UnparkSameUser(Session))
+        return FALSE;
+
+    if (Session->Profile)
+    {
+        FreeWlxProfileInfo(Session->Profile);
+        LocalFree(Session->Profile);
+        Session->Profile = NULL;
+    }
+    FreeWlxMprInfo(&Session->MprNotifyInfo);
+    ZeroMemory(&Session->MprNotifyInfo, sizeof(Session->MprNotifyInfo));
+
+    ApplyUserSettings(Session);
+    if (!InitializeScreenSaver(Session))
+        WARN("WL: Failed to initialize screen saver\n");
+    PublishUser(Session);
+    CallNotificationDlls(Session, ReconnectHandler);
+
+    SwitchDesktop(Session->ApplicationDesktop);
+    Session->LogonState = STATE_LOGGED_ON;
+
+    if (Session->ShellIsGone)
+    {
+        Session->ShellIsGone = FALSE;
+        StartUserShell(Session);
+    }
+    return TRUE;
+}
+
+/* The PC is about to be turned off while others are still logged on */
+static
+BOOL
+AskAboutOtherUsers(
+    _Inout_ PWLSESSION Session)
+{
+    WCHAR Title[64], Text[512];
+    LOGON_STATE State = Session->LogonState;
+
+    if (!LoadStringW(hAppInstance, IDS_OTHERS_TITLE, Title, _countof(Title)) ||
+        !LoadStringW(hAppInstance, IDS_OTHERS_LOGGED_ON, Text, _countof(Text)))
+    {
+        return TRUE;
+    }
+
+    SwitchDesktop(Session->WinlogonDesktop);
+    if (MessageBoxW(NULL, Text, Title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES)
+        return TRUE;
+
+    /* Back to where we were */
+    switch (State)
+    {
+        case STATE_LOGGED_ON:
+        case STATE_LOGGED_ON_SAS:
+            SwitchDesktop(Session->ApplicationDesktop);
+            Session->LogonState = STATE_LOGGED_ON;
+            break;
+        case STATE_LOCKED:
+        case STATE_LOCKED_SAS:
+            Session->LogonState = STATE_LOCKED;
+            Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
+            break;
+        case STATE_LOGGED_OFF:
+        case STATE_LOGGED_OFF_SAS:
+            Session->LogonState = STATE_LOGGED_OFF;
+            Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
+            break;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static BOOL ForcedShutdown = FALSE;
+
 static
 VOID
 DoGenericAction(
@@ -1374,7 +1601,7 @@ DoGenericAction(
         case WLX_SAS_ACTION_LOGON: /* 0x01 */
             if (Session->LogonState == STATE_LOGGED_OFF_SAS)
             {
-                if (!HandleLogon(Session))
+                if (!HandleUserComesBack(Session) && !HandleLogon(Session))
                 {
                     Session->LogonState = STATE_LOGGED_OFF;
                     Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
@@ -1395,6 +1622,15 @@ DoGenericAction(
             {
                 Session->LogonState = STATE_LOCKED;
                 Session->Gina.Functions.WlxDisplayLockedNotice(Session->Gina.Context);
+            }
+            break;
+        case WLX_SAS_ACTION_SWITCH_CONSOLE: /* 0x11 */
+            if ((Session->LogonState == STATE_LOGGED_ON) ||
+                (Session->LogonState == STATE_LOGGED_ON_SAS) ||
+                (Session->LogonState == STATE_LOCKED) ||
+                (Session->LogonState == STATE_LOCKED_SAS))
+            {
+                HandleSwitchUser(Session);
             }
             break;
         case WLX_SAS_ACTION_LOCK_WKSTA: /* 0x03 */
@@ -1418,6 +1654,11 @@ DoGenericAction(
         case WLX_SAS_ACTION_FORCE_LOGOFF: /* 0x09 */
         case WLX_SAS_ACTION_SHUTDOWN_POWER_OFF: /* 0x0a */
         case WLX_SAS_ACTION_SHUTDOWN_REBOOT: /* 0x0b */
+            if (WLX_SHUTTINGDOWN(wlxAction) && !ForcedShutdown && CountParkedUsers() &&
+                !AskAboutOtherUsers(Session))
+            {
+                break;
+            }
             if ((Session->LogonState != STATE_INIT) &&
                 (Session->LogonState != STATE_LOGGED_OFF) &&
                 (Session->LogonState != STATE_LOGGED_OFF_SAS) &&
@@ -1430,7 +1671,7 @@ DoGenericAction(
 
                 if (!Session->Gina.Functions.WlxIsLogoffOk(Session->Gina.Context))
                     break;
-                if (!NT_SUCCESS(HandleLogoff(Session, wlxAction)))
+                if (!NT_SUCCESS(HandleLogoff(Session, wlxAction, FALSE)))
                 {
                     RemoveStatusMessage(Session);
                     break;
@@ -1439,6 +1680,15 @@ DoGenericAction(
             }
             if (WLX_SHUTTINGDOWN(wlxAction))
             {
+                /* Everybody's settings have to be saved */
+                while (UnparkNextUser(Session))
+                {
+                    if (!NT_SUCCESS(HandleLogoff(Session, WLX_SAS_ACTION_FORCE_LOGOFF, TRUE)))
+                        break;
+                    RemoveStatusMessage(Session);
+                    Session->Gina.Functions.WlxLogoff(Session->Gina.Context);
+                }
+
                 if (!NT_SUCCESS(HandleShutdown(Session, wlxAction)))
                 {
                     RemoveStatusMessage(Session);
@@ -1575,8 +1825,7 @@ DispatchSAS(
             }
             else
             {
-                StartScreenSaver(Session);
-                if (bSecure)
+                if (StartScreenSaver(Session) && bSecure)
                 {
                     wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
 //                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
@@ -1720,7 +1969,7 @@ SASWindowProc(
                 case IDHK_WIN_U:
                 {
                     TRACE("SAS: WIN+U\n");
-                    // PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_ACCESSIBILITY, 0);
+                    StartUserProgram(Session, L"utilman.exe");
                     return TRUE;
                 }
             }
@@ -1775,18 +2024,31 @@ SASWindowProc(
                     }
                     break;
                 }
+                case LN_SEAT_SHELL_EXITED:
+                {
+                    MarkSeatWithoutShell((DWORD)lParam);
+                    break;
+                }
+                case LN_SWITCH_USER:
+                {
+                    DoGenericAction(Session, WLX_SAS_ACTION_SWITCH_CONSOLE);
+                    break;
+                }
                 case LN_START_SCREENSAVE:
                 {
                     DispatchSAS(Session, WLX_SAS_TYPE_SCRNSVR_TIMEOUT);
                     break;
                 }
-#if 0
-                case LN_ACCESSIBILITY:
+                case LN_MONITORS_CHANGED:
                 {
-                    ERR("LN_ACCESSIBILITY(lParam = %lu)\n", lParam);
+                    HandleMonitorsChanged(Session);
                     break;
                 }
-#endif
+                case LN_ACCESSNOTIFY:
+                {
+                    HandleAccessNotify(Session, lParam);
+                    break;
+                }
                 case LN_LOCK_WORKSTATION:
                 {
                     DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
@@ -1868,7 +2130,9 @@ SASWindowProc(
                     }
 #endif
                     /* Now do the shutdown action proper */
+                    ForcedShutdown = !!(Flags & (EWX_FORCE | EWX_FORCEIFHUNG));
                     DoGenericAction(Session, wlxAction);
+                    ForcedShutdown = FALSE;
                     return 1;
                 }
                 case LN_LOGOFF_CANCELED:

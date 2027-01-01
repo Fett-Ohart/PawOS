@@ -616,7 +616,7 @@ CreateListViewColumns(
     for (i = 0; i < nNumOfColumns; i++)
     {
         lvC.iSubItem = i;
-        lvC.cx = pColsWidth[i];
+        lvC.cx = MulDiv(pColsWidth[i], GetSystemMetrics(SM_CXSMICON), 16);
         lvC.fmt = pColsAlign[i];
 
         LoadStringW(hInstance, pIDs[i], szText, ARRAYSIZE(szText));
@@ -1281,7 +1281,9 @@ SummaryDlgProc(
                                          (pSetupData->BesideState == BesideDone)
                                              ? L"The empty %s on drive %lu. Everything else stays as it is." :
                                          (pSetupData->BesideState == EraseDone)
-                                             ? L"%s, all of drive %lu. EVERYTHING on it gets erased."
+                                             ? (pSetupData->EraseDisk == pSetupData->StickDisk)
+                                                 ? L"%s, all of the USB stick (drive %lu). EVERYTHING on it gets erased."
+                                                 : L"%s, all of drive %lu. EVERYTHING on it gets erased."
                                              : L"%s, a new partition on drive %lu",
                                          SizeText, InstallPartition->DiskEntry->DiskNumber);
                     }

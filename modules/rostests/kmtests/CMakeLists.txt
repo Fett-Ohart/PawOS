@@ -166,8 +166,6 @@ list(APPEND KMTEST_DRV_SOURCE
     rtl/RtlRangeList.c
     win32ss/CddDisplay.c
     ${COMMON_SOURCE}
-    usb_xhci/XhciBulkTrb.c
-    ${REACTOS_SOURCE_DIR}/drivers/usb/usbxhci/trb.c
 
     kmtest_drv/kmtest_drv.rc)
 

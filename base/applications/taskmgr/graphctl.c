@@ -9,284 +9,59 @@
 
 #include "precomp.h"
 
-#include <math.h>
-
 WNDPROC OldGraphCtrlWndProc;
 
+extern TM_GRAPH_CONTROL PerformancePageCpuUsageHistoryGraph;
+extern TM_GRAPH_CONTROL PerformancePageMemUsageHistoryGraph;
+
 BOOL
-GraphCtrl_Create(PTM_GRAPH_CONTROL inst, HWND hWnd, HWND hParentWnd, PTM_FORMAT fmt)
+GraphCtrl_Create(PTM_GRAPH_CONTROL inst, HWND hWnd, BOOL DrawSecondaryPlot)
 {
-    HDC     hdc, hdcg;
-    HBITMAP hbmOld;
-    UINT    Size;
-    INT     p;
-    RECT    rc;
-
-    inst->hParentWnd = hParentWnd;
     inst->hWnd = hWnd;
-
-    Size = GetSystemMetrics(SM_CXSCREEN);
-    inst->BitmapWidth = Size;
-    Size /= PLOT_SHIFT;
-    inst->PointBuffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size * NUM_PLOTS);
-    if (!inst->PointBuffer)
-    {
-        goto fail;
-    }
-
-    inst->NumberOfPoints = Size;
+    inst->DrawSecondaryPlot = DrawSecondaryPlot;
     inst->CurrIndex = 0;
-
-    /* Styling */
-    inst->hPenGrid = CreatePen(PS_SOLID, 0, fmt->clrGrid);
-    inst->hPen0 = CreatePen(PS_SOLID, 0, fmt->clrPlot0);
-    inst->hPen1 = CreatePen(PS_SOLID, 0, fmt->clrPlot1);
-    inst->hBrushBack = CreateSolidBrush(fmt->clrBack);
-
-    if (!inst->hPenGrid ||
-        !inst->hPen0 ||
-        !inst->hPen1 ||
-        !inst->hBrushBack)
-    {
-        goto fail;
-    }
-
-    if (fmt->GridCellWidth >= PLOT_SHIFT << 2)
-        inst->GridCellWidth = fmt->GridCellWidth;
-    else
-        inst->GridCellWidth = PLOT_SHIFT << 2;
-    if (fmt->GridCellHeight >= PLOT_SHIFT << 2)
-        inst->GridCellHeight = fmt->GridCellHeight;
-    else
-        inst->GridCellHeight = PLOT_SHIFT << 2;
-
-    inst->DrawSecondaryPlot = fmt->DrawSecondaryPlot;
-
-    GetClientRect(hWnd, &rc);
-    inst->BitmapHeight = rc.bottom;
-    inst->ftPixelsPerPercent = (FLOAT)(inst->BitmapHeight) / 100.00f;
-
-    hdc = GetDC(hParentWnd);
-    if (!hdc)
-        goto fail;
-
-    inst->hdcGraph = hdcg = CreateCompatibleDC(hdc);
-    inst->hbmGraph = CreateCompatibleBitmap(hdc, inst->BitmapWidth, inst->BitmapHeight);
-    ReleaseDC(hParentWnd, hdc);
-    if (!hdcg || !inst->hbmGraph)
-        goto fail;
-
-    hbmOld = (HBITMAP)SelectObject(hdcg, inst->hbmGraph);
-    DeleteObject(hbmOld);
-
-    SetBkColor(hdcg, fmt->clrBack);
-    rc.right = inst->BitmapWidth;
-    FillRect(hdcg, &rc, inst->hBrushBack);
-
-    inst->CurrShift = 0;
-    SelectObject(hdcg, inst->hPenGrid);
-    for (p = inst->GridCellHeight - 1;
-         p < inst->BitmapHeight;
-         p += inst->GridCellHeight)
-    {
-        MoveToEx(hdcg, 0, p, NULL);
-        LineTo(hdcg, inst->BitmapWidth, p);
-    }
-    for (p = inst->BitmapWidth - 1;
-         p > 0;
-         p -= inst->GridCellWidth)
-    {
-        MoveToEx(hdcg, p, 0, NULL);
-        LineTo(hdcg, p, inst->BitmapHeight);
-    }
-    SelectObject(hdcg, inst->hPen0);
-
+    inst->NumberOfPoints = GetSystemMetrics(SM_CXVIRTUALSCREEN) / PLOT_SHIFT;
+    inst->PointBuffer = HeapAlloc(GetProcessHeap(), 0, inst->NumberOfPoints * NUM_PLOTS);
+    if (!inst->PointBuffer)
+        return FALSE;
+    FillMemory(inst->PointBuffer, inst->NumberOfPoints * NUM_PLOTS, NO_POINT);
     return TRUE;
-
-fail:
-    GraphCtrl_Dispose(inst);
-    return FALSE;
 }
 
 void
 GraphCtrl_Dispose(PTM_GRAPH_CONTROL inst)
 {
-    if (inst->PointBuffer)
-        HeapFree(GetProcessHeap(), 0, inst->PointBuffer);
+    PBYTE Points = inst->PointBuffer;
 
-    if (inst->hdcGraph)
-        DeleteDC(inst->hdcGraph);
-
-    if (inst->hPenGrid)
-        DeleteObject(inst->hPenGrid);
-
-    if (inst->hPen0)
-        DeleteObject(inst->hPen0);
-
-    if (inst->hPen1)
-        DeleteObject(inst->hPen1);
-
-    if (inst->hBrushBack)
-        DeleteObject(inst->hBrushBack);
-
-    if (inst->hbmGraph)
-        DeleteObject(inst->hbmGraph);
+    inst->PointBuffer = NULL;
+    if (Points)
+        HeapFree(GetProcessHeap(), 0, Points);
 }
 
 void
 GraphCtrl_AddPoint(PTM_GRAPH_CONTROL inst, BYTE val0, BYTE val1)
 {
-    HDC    hdcg;
-    PBYTE  t;
-    RECT   rcDirt;
+    UINT Next = (inst->CurrIndex + 1) % inst->NumberOfPoints;
 
-    UINT   Prev0, Prev1, RetainingWidth;
-    INT    PrevY, CurrY, p, v;
-
-    hdcg = inst->hdcGraph;
-    RetainingWidth = inst->BitmapWidth - PLOT_SHIFT;
-    t = inst->PointBuffer;
-    Prev0 = *(t + inst->CurrIndex);
-    Prev1 = *(t + inst->CurrIndex + inst->NumberOfPoints);
-    if (inst->CurrIndex < inst->NumberOfPoints - 1)
-    {
-        inst->CurrIndex++;
-    }
-    else
-    {
-        inst->CurrIndex = 0;
-    }
-    *(t + inst->CurrIndex) = val0;
-    *(t + inst->CurrIndex + inst->NumberOfPoints) = val1;
-
-    /* Drawing points, first shifting the plot left */
-    BitBlt(hdcg, 0, 0, RetainingWidth, inst->BitmapHeight, hdcg, PLOT_SHIFT, 0, SRCCOPY);
-
-    rcDirt.left = RetainingWidth;
-    rcDirt.top = 0;
-    rcDirt.right = inst->BitmapWidth;
-    rcDirt.bottom = inst->BitmapHeight;
-    FillRect(hdcg, &rcDirt, inst->hBrushBack);
-
-    SelectObject(hdcg, inst->hPenGrid);
-    for (p = inst->GridCellHeight - 1;
-         p < inst->BitmapHeight;
-         p += inst->GridCellHeight)
-    {
-        MoveToEx(hdcg, RetainingWidth, p, NULL);
-        LineTo(hdcg, inst->BitmapWidth, p);
-    }
-    v = inst->CurrShift + PLOT_SHIFT;
-    if (v >= inst->GridCellWidth)
-    {
-        v -= inst->GridCellWidth;
-        p = inst->BitmapWidth - v - 1;
-        MoveToEx(hdcg, p, 0, NULL);
-        LineTo(hdcg, p, inst->BitmapHeight);
-    }
-    inst->CurrShift = v;
-
-    if (inst->DrawSecondaryPlot)
-    {
-        SelectObject(inst->hdcGraph, inst->hPen1);
-
-        PrevY = inst->BitmapHeight - Prev1 * inst->ftPixelsPerPercent;
-        MoveToEx(inst->hdcGraph, RetainingWidth - 1, PrevY, NULL);
-        CurrY = inst->BitmapHeight - val1 * inst->ftPixelsPerPercent;
-        LineTo(inst->hdcGraph, inst->BitmapWidth - 1, CurrY);
-    }
-
-    SelectObject(inst->hdcGraph, inst->hPen0);
-    PrevY = inst->BitmapHeight - Prev0 * inst->ftPixelsPerPercent;
-    MoveToEx(inst->hdcGraph, RetainingWidth - 1, PrevY, NULL);
-    CurrY = inst->BitmapHeight - val0 * inst->ftPixelsPerPercent;
-    LineTo(inst->hdcGraph, inst->BitmapWidth - 1, CurrY);
+    if (!inst->PointBuffer)
+        return;
+    inst->PointBuffer[Next] = val0;
+    inst->PointBuffer[Next + inst->NumberOfPoints] = val1;
+    inst->CurrIndex = Next;
 }
 
-inline void
-GraphCtrl_RedrawBitmap(PTM_GRAPH_CONTROL inst, INT h)
+static void
+GraphCtrl_Draw(PTM_GRAPH_CONTROL inst, HDC hdc, const RECT *Rect)
 {
-    HDC    hdcg;
-    PBYTE  t;
-    RECT   rc;
-    INT    i, j, y, x, p;
-    FLOAT  coef;
-
-    hdcg = inst->hdcGraph;
-    rc.left = 0; rc.top = 0;
-    rc.right = inst->BitmapWidth; rc.bottom = h;
-    FillRect(hdcg, &rc, inst->hBrushBack);
-
-    SelectObject(hdcg, inst->hPenGrid);
-
-    for (p = inst->GridCellHeight - 1;
-         p < inst->BitmapHeight;
-         p += inst->GridCellHeight)
+    PAWPLOT Plots[NUM_PLOTS] =
     {
-        MoveToEx(hdcg, 0, p, NULL);
-        LineTo(hdcg, inst->BitmapWidth, p);
-    }
+        { inst->PointBuffer, inst->NumberOfPoints, inst->CurrIndex, PawColorCpu, TRUE },
+        { inst->PointBuffer + inst->NumberOfPoints, inst->NumberOfPoints, inst->CurrIndex, PawColorKernel, FALSE },
+    };
 
-    for (p = inst->BitmapWidth - inst->CurrShift - 1;
-         p > 0;
-         p -= inst->GridCellWidth)
-    {
-        MoveToEx(hdcg, p, 0, NULL);
-        LineTo(hdcg, p, inst->BitmapHeight);
-    }
-
-    coef = inst->ftPixelsPerPercent;
-
-    if (inst->DrawSecondaryPlot)
-    {
-        SelectObject(hdcg, inst->hPen1);
-        t = inst->PointBuffer + inst->NumberOfPoints;
-        x = inst->BitmapWidth - 1;
-        j = inst->CurrIndex;
-        y = h - *(t + j) * coef;
-        MoveToEx(hdcg, x, y, NULL);
-        for (i = 0; i < inst->NumberOfPoints; i++)
-        {
-            j = (j ? j : inst->NumberOfPoints) - 1;
-            y = h - *(t + j) * coef;
-            x -= PLOT_SHIFT;
-            LineTo(hdcg, x, y);
-        }
-    }
-
-    SelectObject(hdcg, inst->hPen0);
-    t = inst->PointBuffer;
-    x = inst->BitmapWidth - 1;
-    j = inst->CurrIndex;
-    y = h - *(t + j) * coef;
-    MoveToEx(hdcg, x, y, NULL);
-
-    for (i = 0; i < inst->NumberOfPoints; i++)
-    {
-        j = (j ? j : inst->NumberOfPoints) - 1;
-        y = h - *(t + j) * coef;
-        x -= PLOT_SHIFT;
-        LineTo(hdcg, x, y);
-    }
-}
-
-inline void
-GraphCtrl_RedrawOnHeightChange(PTM_GRAPH_CONTROL inst, INT nh)
-{
-    HDC     hdc;
-    HBITMAP hbmOld;
-
-    inst->BitmapHeight = nh;
-    inst->ftPixelsPerPercent = (FLOAT)nh / 100.00f;
-
-    hdc = GetDC(inst->hParentWnd);
-    hbmOld = inst->hbmGraph;
-    inst->hbmGraph = CreateCompatibleBitmap(hdc, inst->BitmapWidth, nh);
-    SelectObject(inst->hdcGraph, inst->hbmGraph);
-    DeleteObject(hbmOld);
-    ReleaseDC(inst->hParentWnd, hdc);
-
-    GraphCtrl_RedrawBitmap(inst, nh);
+    if (inst == &PerformancePageMemUsageHistoryGraph)
+        Plots[0].Color = PawColorMem;
+    PawGraph_Draw(hdc, Rect, Plots, inst->DrawSecondaryPlot ? 2 : 1);
 }
 
 /*
@@ -298,24 +73,23 @@ static struct
     UINT      NumberOfPoints;  /* Points we remember for each */
     UINT      CurrIndex;       /* Newest point */
     PBYTE     Points;          /* For each processor: total, then kernel */
-    TM_FORMAT Format;
 } ProcGraphs;
 
 #define PROC_POINTS(i, Plot) \
     (ProcGraphs.Points + ((i) * NUM_PLOTS + (Plot)) * ProcGraphs.NumberOfPoints)
 
 BOOL
-ProcessorGraphs_Create(ULONG Count, PTM_FORMAT fmt)
+ProcessorGraphs_Create(ULONG Count)
 {
-    ProcGraphs.NumberOfPoints = GetSystemMetrics(SM_CXSCREEN) / PLOT_SHIFT;
+    ProcGraphs.NumberOfPoints = GetSystemMetrics(SM_CXVIRTUALSCREEN) / PLOT_SHIFT;
     ProcGraphs.CurrIndex = 0;
-    ProcGraphs.Format = *fmt;
     ProcGraphs.Count = 0;
     ProcGraphs.Points = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
                                   Count * NUM_PLOTS * ProcGraphs.NumberOfPoints);
     if (!ProcGraphs.Points)
         return FALSE;
 
+    FillMemory(ProcGraphs.Points, Count * NUM_PLOTS * ProcGraphs.NumberOfPoints, NO_POINT);
     ProcGraphs.Count = Count;
     return TRUE;
 }
@@ -352,31 +126,11 @@ ProcessorGraphs_AddPoints(void)
     ProcGraphs.CurrIndex = Next;
 }
 
-static void
-ProcessorGraphs_DrawPlot(HDC hdc, const RECT *Cell, PBYTE Points)
-{
-    INT Height = Cell->bottom - Cell->top - 1;
-    INT x = Cell->right - 1;
-    UINT Index = ProcGraphs.CurrIndex, i;
-
-    MoveToEx(hdc, x, Cell->bottom - 1 - Points[Index] * Height / 100, NULL);
-    for (i = 1; (i < ProcGraphs.NumberOfPoints) && (x > Cell->left); i++)
-    {
-        Index = (Index ? Index : ProcGraphs.NumberOfPoints) - 1;
-        x -= PLOT_SHIFT;
-        LineTo(hdc, x, Cell->bottom - 1 - Points[Index] * Height / 100);
-    }
-}
-
 void
 ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
 {
-    HDC hdcMem;
-    HBITMAP hbm, hbmOld;
-    HBRUSH hbrBack;
-    HPEN hPenGrid, hPen0, hPen1, hPenOld;
-    RECT rc, Cell;
-    INT Cols, Rows, p;
+    RECT Cell, Gap;
+    INT Cols, Rows, Space = PawUi_Scale(&PawUi, 8);
     ULONG i;
 
     /* One row for up to 8 processors. After that, wide enough for the
@@ -389,74 +143,37 @@ ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
         Cols = (ProcGraphs.Count + Rows - 1) / Rows;
     }
 
-    hdcMem = CreateCompatibleDC(hdc);
-    hbm = CreateCompatibleBitmap(hdc, cx, cy);
-    if (!hdcMem || !hbm)
+    for (i = 0; i < (ULONG)(Cols * Rows); i++)
     {
-        if (hbm) DeleteObject(hbm);
-        if (hdcMem) DeleteDC(hdcMem);
-        return;
+        PAWPLOT Plots[NUM_PLOTS] = {{ 0 }};
+
+        Cell.left = (i % Cols) * (cx + Space) / Cols;
+        Cell.right = (i % Cols + 1) * (cx + Space) / Cols - Space;
+        Cell.top = (i / Cols) * (cy + Space) / Rows;
+        Cell.bottom = (i / Cols + 1) * (cy + Space) / Rows - Space;
+
+        SetRect(&Gap, Cell.right, Cell.top, min(Cell.right + Space, cx), Cell.bottom);
+        FillRect(hdc, &Gap, PawUi.FaceBrush);
+        SetRect(&Gap, Cell.left, Cell.bottom, min(Cell.right + Space, cx), min(Cell.bottom + Space, cy));
+        FillRect(hdc, &Gap, PawUi.FaceBrush);
+
+        if (i >= ProcGraphs.Count)
+        {
+            FillRect(hdc, &Cell, PawUi.FaceBrush);
+            continue;
+        }
+
+        Plots[0].Points = PROC_POINTS(i, 0);
+        Plots[1].Points = PROC_POINTS(i, 1);
+        Plots[0].Count = Plots[1].Count = ProcGraphs.NumberOfPoints;
+        Plots[0].Newest = Plots[1].Newest = ProcGraphs.CurrIndex;
+        Plots[0].Color = PawColorCpu;
+        Plots[1].Color = PawColorKernel;
+        Plots[0].Fill = TRUE;
+        PawGraph_Draw(hdc, &Cell, Plots, TaskManagerSettings.ShowKernelTimes ? 2 : 1);
     }
-
-    hbrBack = CreateSolidBrush(ProcGraphs.Format.clrBack);
-    hPenGrid = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrGrid);
-    hPen0 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot0);
-    hPen1 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot1);
-    hbmOld = SelectObject(hdcMem, hbm);
-    hPenOld = SelectObject(hdcMem, hPenGrid);
-
-    /* The gaps between the graphs */
-    SetRect(&rc, 0, 0, cx, cy);
-    FillRect(hdcMem, &rc, GetSysColorBrush(COLOR_BTNFACE));
-
-    for (i = 0; i < ProcGraphs.Count; i++)
-    {
-        Cell.left = (i % Cols) * (cx + 2) / Cols;
-        Cell.right = (i % Cols + 1) * (cx + 2) / Cols - 2;
-        Cell.top = (i / Cols) * (cy + 2) / Rows;
-        Cell.bottom = (i / Cols + 1) * (cy + 2) / Rows - 2;
-
-        FillRect(hdcMem, &Cell, hbrBack);
-        SaveDC(hdcMem);
-        IntersectClipRect(hdcMem, Cell.left, Cell.top, Cell.right, Cell.bottom);
-
-        SelectObject(hdcMem, hPenGrid);
-        for (p = Cell.bottom - ProcGraphs.Format.GridCellHeight; p >= Cell.top; p -= ProcGraphs.Format.GridCellHeight)
-        {
-            MoveToEx(hdcMem, Cell.left, p, NULL);
-            LineTo(hdcMem, Cell.right, p);
-        }
-        for (p = Cell.right - ProcGraphs.Format.GridCellWidth; p >= Cell.left; p -= ProcGraphs.Format.GridCellWidth)
-        {
-            MoveToEx(hdcMem, p, Cell.top, NULL);
-            LineTo(hdcMem, p, Cell.bottom);
-        }
-
-        if (TaskManagerSettings.ShowKernelTimes)
-        {
-            SelectObject(hdcMem, hPen1);
-            ProcessorGraphs_DrawPlot(hdcMem, &Cell, PROC_POINTS(i, 1));
-        }
-        SelectObject(hdcMem, hPen0);
-        ProcessorGraphs_DrawPlot(hdcMem, &Cell, PROC_POINTS(i, 0));
-
-        RestoreDC(hdcMem, -1);
-    }
-
-    BitBlt(hdc, 0, 0, cx, cy, hdcMem, 0, 0, SRCCOPY);
-
-    SelectObject(hdcMem, hPenOld);
-    SelectObject(hdcMem, hbmOld);
-    DeleteObject(hbm);
-    DeleteObject(hPen0);
-    DeleteObject(hPen1);
-    DeleteObject(hPenGrid);
-    DeleteObject(hbrBack);
-    DeleteDC(hdcMem);
 }
 
-extern TM_GRAPH_CONTROL PerformancePageCpuUsageHistoryGraph;
-extern TM_GRAPH_CONTROL PerformancePageMemUsageHistoryGraph;
 extern HWND hPerformancePageCpuUsageHistoryGraph;
 extern HWND hPerformancePageMemUsageHistoryGraph;
 
@@ -528,17 +245,6 @@ GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
         case WM_SIZE:
         {
-            if (hWnd == hPerformancePageCpuUsageHistoryGraph)
-                graph = &PerformancePageCpuUsageHistoryGraph;
-            else if (hWnd == hPerformancePageMemUsageHistoryGraph)
-                graph = &PerformancePageMemUsageHistoryGraph;
-            else
-                return 0;
-
-            if (HIWORD(lParam) != graph->BitmapHeight)
-            {
-                GraphCtrl_RedrawOnHeightChange(graph, HIWORD(lParam));
-            }
             InvalidateRect(hWnd, NULL, FALSE);
 
             return 0;
@@ -565,13 +271,7 @@ GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 EndPaint(hWnd, &ps);
                 return 0;
             }
-            BitBlt(hdc, 0, 0,
-                   rcClient.right,
-                   rcClient.bottom,
-                   graph->hdcGraph,
-                   graph->BitmapWidth - rcClient.right,
-                   0,
-                   SRCCOPY);
+            GraphCtrl_Draw(graph, hdc, &rcClient);
             EndPaint(hWnd, &ps);
             return 0;
         }

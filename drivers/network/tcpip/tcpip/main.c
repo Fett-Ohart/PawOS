@@ -541,6 +541,27 @@ TiDispatch(
                 Status = DispTdiSetInformationEx(Irp, IrpSp);
                 break;
 
+            case IOCTL_TCP_WSH_SET_INFORMATION_EX:
+            {
+                PTCP_REQUEST_SET_INFORMATION_EX Info = Irp->AssociatedIrp.SystemBuffer;
+
+                /* The options of a socket, for everybody. Nothing else goes through here. */
+                if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Info) ||
+                    Info->ID.toi_class != INFO_CLASS_PROTOCOL ||
+                    (Info->ID.toi_type != INFO_TYPE_ADDRESS_OBJECT &&
+                     Info->ID.toi_type != INFO_TYPE_CONNECTION) ||
+                    Info->BufferSize > IrpSp->Parameters.DeviceIoControl.InputBufferLength -
+                                       FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer))
+                {
+                    Status = STATUS_ACCESS_DENIED;
+                }
+                else
+                {
+                    Status = DispTdiSetInformationEx(Irp, IrpSp);
+                }
+                break;
+            }
+
             case IOCTL_SET_IP_ADDRESS:
                 TI_DbgPrint(MIN_TRACE, ("SET_IP_ADDRESS\n"));
                 Status = DispTdiSetIPAddress(Irp, IrpSp);
@@ -600,7 +621,8 @@ NTSTATUS TiCreateSecurityDescriptor(
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeLocalSystemSid) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeAliasAdminsSid) +
-               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeNetworkServiceSid);
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeNetworkServiceSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeWorldSid);
     Dacl = ExAllocatePoolWithTag(PagedPool,
                                  DaclSize,
                                  DEVICE_OBJ_SECURITY_TAG);
@@ -648,6 +670,18 @@ NTSTATUS TiCreateSecurityDescriptor(
     if (!NT_SUCCESS(Status))
     {
         TI_DbgPrint(MIN_TRACE, ("Failed to add access allowed ACE for Network Service SID (0x%X)\n", Status));
+        goto Quit;
+    }
+
+    /* Everybody may look at the network and ping, or a limited account isn't online.
+     * Addresses and routes need FILE_WRITE_ACCESS, that stays with the ones above. */
+    Status = RtlAddAccessAllowedAce(Dacl,
+                                    ACL_REVISION,
+                                    GENERIC_READ | GENERIC_EXECUTE,
+                                    SeExports->SeWorldSid);
+    if (!NT_SUCCESS(Status))
+    {
+        TI_DbgPrint(MIN_TRACE, ("Failed to add access allowed ACE for World SID (0x%X)\n", Status));
         goto Quit;
     }
 
@@ -898,6 +932,7 @@ DriverEntry(
     }
 
     ChewInit( IPDeviceObject );
+    LanInitReceiveQueues();
 
     /* Create RawIP device object */
     Status = IoCreateDevice(DriverObject, 0, &strRawDeviceName,

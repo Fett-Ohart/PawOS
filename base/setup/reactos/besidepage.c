@@ -23,6 +23,10 @@
 #define MINIMUM_SPACE       (4096ULL * MB)
 /* Below this, say that it's tight */
 #define COMFORTABLE_SPACE   (30ULL * GB)
+/* What makers call 16 GB is 14.9, or a bit less */
+#define MINIMUM_STICK       (14ULL * GB)
+/* Some sticks say that they are fixed. Anything larger is rather a drive with a backup. */
+#define MAXIMUM_FIXED_STICK (240ULL * GB)
 
 #define MAX_SYSTEMS 4
 
@@ -38,14 +42,18 @@ typedef struct _BESIDE_INFO
     PPARTENTRY Space;       /* The empty space for PawOS */
     PDISKENTRY UsedDisk;    /* The drive with partitions, if it is only one */
     ULONG UsedDisks;
+    PDISKENTRY Stick;       /* A USB stick that PawOS could go on */
+    ULONG Sticks;           /* How many of them there are */
+    ULONG OtherUsb;         /* All drives on USB besides our own, also the ones that don't fit */
 } BESIDE_INFO, *PBESIDE_INFO;
 
-/* Read the start of a file on a partition, for which there may be no drive letter */
+/* Is there such a file on a partition, for which there may be no drive letter? And read its start, if Buffer isn't NULL.
+ * Don't read only to find out: on FAT that changes the day the file was last opened, and it's the other system's file. */
 static BOOL
 ReadPartitionFile(
     _In_ PPARTENTRY PartEntry,
     _In_ PCWSTR FileName,
-    _Out_writes_z_(Size) PSTR Buffer,
+    _Out_writes_opt_z_(Size) PSTR Buffer,
     _In_ ULONG Size)
 {
     WCHAR Path[MAX_PATH + 64];
@@ -59,11 +67,16 @@ ReadPartitionFile(
     StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s%s", PartEntry->DeviceName, FileName);
     RtlInitUnicodeString(&Name, Path);
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&hFile, FILE_GENERIC_READ, &ObjectAttributes, &IoStatusBlock,
+    Status = NtOpenFile(&hFile, Buffer ? FILE_GENERIC_READ : FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
     if (!NT_SUCCESS(Status))
         return FALSE;
+    if (!Buffer)
+    {
+        NtClose(hFile);
+        return TRUE;
+    }
 
     Offset.QuadPart = 0;
     IoStatusBlock.Information = 0;
@@ -144,15 +157,14 @@ LookForSystem(
     _In_ PPARTENTRY PartEntry)
 {
     WCHAR Name[48];
-    CHAR Text[8];
 
     /* A Linux partition may have no Volume here, but can be read all the same */
     if (PartEntry->New || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
         return;
 
-    if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
+    if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", NULL, 0))
         AddSystem(Info, PartEntry->DiskEntry, L"the other PawOS");
-    else if (ReadPartitionFile(PartEntry, L"\\Windows\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
+    else if (ReadPartitionFile(PartEntry, L"\\Windows\\system32\\ntoskrnl.exe", NULL, 0))
         AddSystem(Info, PartEntry->DiskEntry, L"Windows");
     else if (GetLinuxName(PartEntry, Name, ARRAYSIZE(Name)))
         AddSystem(Info, PartEntry->DiskEntry, Name);
@@ -183,7 +195,6 @@ LookForLoaders(
         L"steamcl.efi", L"shimx64.efi", L"grubx64.efi", L"systemd-bootx64.efi"
     };
     WCHAR Path[MAX_PATH];
-    CHAR Text[8];
     ULONG i, j;
 
     if (PartEntry->New || !IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
@@ -201,7 +212,7 @@ LookForLoaders(
         for (j = 0; j < ARRAYSIZE(Loaders); ++j)
         {
             StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\EFI\\%s\\%s", Known[i].Folder, Loaders[j]);
-            if (ReadPartitionFile(PartEntry, Path, Text, sizeof(Text)))
+            if (ReadPartitionFile(PartEntry, Path, NULL, 0))
             {
                 AddSystem(Info, PartEntry->DiskEntry, Known[i].Name);
                 break;
@@ -210,9 +221,10 @@ LookForLoaders(
     }
 }
 
-/* The drive that Setup itself runs from, or ~0 */
+/* The drive that Setup itself runs from, or ~0. *IsDisc says that this can't be a stick. */
 static ULONG
-GetSetupDisk(VOID)
+GetSetupDisk(
+    _Out_ PBOOL IsDisc)
 {
     WCHAR Path[MAX_PATH], Drive[] = L"\\\\.\\C:";
     STORAGE_DEVICE_NUMBER Number;
@@ -220,8 +232,12 @@ GetSetupDisk(VOID)
     DWORD Length;
     BOOL Success;
 
+    *IsDisc = FALSE;
     if (!GetWindowsDirectoryW(Path, ARRAYSIZE(Path)) || Path[1] != L':')
         return ~0;
+    Path[2] = L'\\';
+    Path[3] = UNICODE_NULL;
+    *IsDisc = (GetDriveTypeW(Path) == DRIVE_CDROM);
     Drive[4] = Path[0];
     hDevice = CreateFileW(Drive, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (hDevice == INVALID_HANDLE_VALUE)
@@ -232,13 +248,60 @@ GetSetupDisk(VOID)
     return (Success && Number.DeviceType == FILE_DEVICE_DISK) ? Number.DeviceNumber : ~0;
 }
 
+/* Ask the drive itself, as many sticks say that they are fixed */
+static BOOL
+IsUsbDisk(
+    _In_ ULONG DiskNumber)
+{
+    WCHAR Name[64];
+    UCHAR Buffer[512] = {0};
+    PSTORAGE_DEVICE_DESCRIPTOR Descriptor = (PSTORAGE_DEVICE_DESCRIPTOR)Buffer;
+    STORAGE_PROPERTY_QUERY Query = {0};
+    HANDLE hDevice;
+    DWORD Length;
+    BOOL Success;
+
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\.\\PhysicalDrive%lu", DiskNumber);
+    hDevice = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    Query.PropertyId = StorageDeviceProperty;
+    Query.QueryType = PropertyStandardQuery;
+    Success = DeviceIoControl(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query),
+                              Buffer, sizeof(Buffer), &Length, NULL);
+    CloseHandle(hDevice);
+    return Success && Descriptor->BusType == BusTypeUsb;
+}
+
+/* PawOS can live on a stick that goes from PC to PC. That needs a start partition, so UEFI. */
+static VOID
+LookAtStick(
+    _Inout_ PBESIDE_INFO Info,
+    _In_ PDISKENTRY DiskEntry,
+    _In_ BOOL IsEfi)
+{
+    ULONGLONG Size = GetDiskSizeInBytes(DiskEntry);
+
+    if (!IsUsbDisk(DiskEntry->DiskNumber))
+        return;
+    ++Info->OtherUsb;
+    if (!IsEfi || Size < MINIMUM_STICK)
+        return;
+    if (DiskEntry->MediaType == FixedMedia && (Size > MAXIMUM_FIXED_STICK || DiskEntry->UnknownData))
+        return;
+    ++Info->Sticks;
+    Info->Stick = DiskEntry;
+}
+
 static VOID
 LookAtDrives(
     _In_ PSETUPDATA pSetupData,
     _Out_ PBESIDE_INFO Info)
 {
     PPARTLIST List = pSetupData->PartitionList;
-    ULONG SetupDisk = GetSetupDisk();
+    BOOL IsDisc;
+    ULONG SetupDisk = GetSetupDisk(&IsDisc);
     PLIST_ENTRY DiskLink, PartLink;
     BOOL IsEfi = (pSetupData->USetupData.ArchType == ARCH_Efi);
     BOOL Used;
@@ -248,6 +311,10 @@ LookAtDrives(
     for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
     {
         PDISKENTRY DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+
+        /* Without knowing which stick is our own, offer none */
+        if (DiskEntry->DiskNumber != SetupDisk && (SetupDisk != ~0 || IsDisc))
+            LookAtStick(Info, DiskEntry, IsEfi);
 
         /* Leave sticks alone, above all our own */
         if (DiskEntry->MediaType != FixedMedia || DiskEntry->DiskNumber == SetupDisk)
@@ -417,7 +484,7 @@ ShowPlan(
     WCHAR Title[256], Text[1024];
     PCWSTR Problem = NULL;
     ULONG Count;
-    BOOL SameDisk = FALSE;
+    BOOL SameDisk = FALSE, ShowErase;
 
     LookAtDrives(pSetupData, &Info);
     pSetupData->BesideSpace = Info.Space;
@@ -514,9 +581,10 @@ ShowPlan(
         StringCchCatW(Text, ARRAYSIZE(Text), L"Nothing is written before you press Install on the next page.");
     }
 
-    /* With more than one used drive, it would be too easy to erase the wrong one */
+    /* With more than one used drive, it would be too easy to erase the wrong one.
+     * Who has a stick plugged in may want PawOS there, and not on the drive inside. */
     pSetupData->EraseDisk = ~0;
-    if (Info.UsedDisks == 1 &&
+    if (Info.UsedDisks == 1 && Info.OtherUsb == 0 &&
         !(pSetupData->USetupData.ArchType == ARCH_Efi && Info.UsedDisk->DiskStyle == PARTITION_STYLE_MBR))
     {
         WCHAR EraseText[256];
@@ -529,8 +597,39 @@ ShowPlan(
         StringCchPrintfW(EraseText, ARRAYSIZE(EraseText), L"Everything on %s will be gone.", DiskText);
         SetDlgItemTextW(hwndDlg, IDC_ERASETEXT, EraseText);
     }
-    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASEDRIVE), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
-    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASETEXT), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
+
+    /* The same goes for sticks: with two of them, the user has to pick one from the list */
+    pSetupData->StickDisk = ~0;
+    if (Info.Sticks == 1)
+    {
+        WCHAR StickText[256];
+
+        pSetupData->StickDisk = Info.Stick->DiskNumber;
+        DescribeDisk(Info.Stick, DiskText, ARRAYSIZE(DiskText));
+        StringCchPrintfW(StickText, ARRAYSIZE(StickText), L"Everything on the stick %s will be gone.", DiskText);
+        SetDlgItemTextW(hwndDlg, IDC_STICKTEXT, StickText);
+    }
+    else
+    {
+        SetDlgItemTextW(hwndDlg, IDC_STICKTEXT,
+                        (pSetupData->USetupData.ArchType != ARCH_Efi) ? L"This PC starts the old way (BIOS). A stick with PawOS needs UEFI." :
+                        (Info.Sticks > 1) ? L"More than one fits. Leave only the right one plugged in and start Setup again."
+                                          : L"The one that is plugged in doesn't fit. It has to be a stick of 16 GB or more.");
+    }
+    EnableWindow(GetDlgItem(hwndDlg, IDC_USBSTICK), pSetupData->StickDisk != ~0);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_USBSTICK), Info.OtherUsb ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_STICKTEXT), Info.OtherUsb ? SW_SHOW : SW_HIDE);
+
+    ShowErase = (pSetupData->EraseDisk != ~0);
+    if (!ShowErase && Info.UsedDisks == 1 && Info.OtherUsb != 0)
+    {
+        SetDlgItemTextW(hwndDlg, IDC_ERASEDRIVE, L"&Erase the drive inside this PC");
+        SetDlgItemTextW(hwndDlg, IDC_ERASETEXT, L"Not while a second USB drive is plugged in. Take it out and start Setup again.");
+        ShowErase = TRUE;
+    }
+    EnableWindow(GetDlgItem(hwndDlg, IDC_ERASEDRIVE), pSetupData->EraseDisk != ~0);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASEDRIVE), ShowErase ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASETEXT), ShowErase ? SW_SHOW : SW_HIDE);
 
     SetDlgItemTextW(hwndDlg, IDC_BESIDE, Title);
     SetDlgItemTextW(hwndDlg, Problem ? IDC_BESIDEPROBLEM : IDC_BESIDETEXT, Text);
@@ -539,7 +638,9 @@ ShowPlan(
     ShowWindow(GetDlgItem(hwndDlg, IDC_BESIDEFACTS), Problem ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(hwndDlg, IDC_BESIDETEXT), Problem ? SW_HIDE : SW_SHOW);
     EnableWindow(GetDlgItem(hwndDlg, IDC_BESIDE), !Problem);
-    CheckRadioButton(hwndDlg, IDC_BESIDE, IDC_CHOOSEMYSELF, Problem ? IDC_CHOOSEMYSELF : IDC_BESIDE);
+    /* With a stick there, don't suggest the drive inside: the user may want either */
+    CheckRadioButton(hwndDlg, IDC_BESIDE, IDC_CHOOSEMYSELF,
+                     (Problem || Info.OtherUsb) ? IDC_CHOOSEMYSELF : IDC_BESIDE);
 }
 
 INT_PTR
@@ -562,6 +663,7 @@ BesideDlgProc(
             {
                 SendDlgItemMessageW(hwndDlg, IDC_BESIDE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
                 SendDlgItemMessageW(hwndDlg, IDC_ERASEDRIVE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
+                SendDlgItemMessageW(hwndDlg, IDC_USBSTICK, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
                 SendDlgItemMessageW(hwndDlg, IDC_CHOOSEMYSELF, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
             }
             return TRUE;
@@ -590,7 +692,8 @@ BesideDlgProc(
 
                 case PSN_QUERYINITIALFOCUS:
                     SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT,
-                                      (LONG_PTR)GetDlgItem(hwndDlg, pSetupData->BesideSpace ? IDC_BESIDE : IDC_CHOOSEMYSELF));
+                                      (LONG_PTR)GetDlgItem(hwndDlg, IsDlgButtonChecked(hwndDlg, IDC_BESIDE) == BST_CHECKED
+                                                                      ? IDC_BESIDE : IDC_CHOOSEMYSELF));
                     return TRUE;
 
                 case PSN_WIZNEXT:
@@ -612,6 +715,23 @@ BesideDlgProc(
                             SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
                             return TRUE;
                         }
+                        pSetupData->BesideState = EraseChosen;
+                    }
+                    else if (pSetupData->StickDisk != ~0 && IsDlgButtonChecked(hwndDlg, IDC_USBSTICK) == BST_CHECKED)
+                    {
+                        WCHAR What[256];
+
+                        GetDlgItemTextW(hwndDlg, IDC_STICKTEXT, What, ARRAYSIZE(What));
+                        if (DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                                           L"Erase the USB stick?",
+                                           L"%s\nThe drives inside this PC stay as they are.\n\n"
+                                           L"Is this the right stick, and are its files saved somewhere else?",
+                                           What) != IDYES)
+                        {
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                        pSetupData->EraseDisk = pSetupData->StickDisk;
                         pSetupData->BesideState = EraseChosen;
                     }
                     return TRUE;

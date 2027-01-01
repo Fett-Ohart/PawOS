@@ -5353,6 +5353,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
     switch (action)
     {
     case SPI_GETSERIALKEYS:
+    case SPI_SETSERIALKEYS:
         if (ptr)
         {
             struct
@@ -5369,7 +5370,17 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
 
             if (keys32->cbSize != sizeof(*keys32)) return FALSE;
             keys.cbSize = sizeof(keys);
-            if (!NtUserSystemParametersInfo( action, val, &keys, winini )) return FALSE;
+            if (action == SPI_SETSERIALKEYS)
+            {
+                keys.dwFlags = keys32->dwFlags;
+                keys.lpszActivePort = ULongToPtr( keys32->lpszActivePort );
+                keys.lpszPort = ULongToPtr( keys32->lpszPort );
+                keys.iBaudRate = keys32->iBaudRate;
+                keys.iPortState = keys32->iPortState;
+                keys.iActive = keys32->iActive;
+                return NtUserSystemParametersInfo( action, val ? sizeof(keys) : 0, &keys, winini );
+            }
+            if (!NtUserSystemParametersInfo( action, val ? sizeof(keys) : 0, &keys, winini )) return FALSE;
             keys32->dwFlags = keys.dwFlags;
             keys32->lpszActivePort = PtrToUlong( keys.lpszActivePort );
             keys32->lpszPort = PtrToUlong( keys.lpszPort );
@@ -5381,6 +5392,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
         break;
 
     case SPI_GETSOUNDSENTRY:
+    case SPI_SETSOUNDSENTRY:
         if (ptr)
         {
             struct
@@ -5402,7 +5414,22 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
 
             if (entry32->cbSize != sizeof(*entry32)) return FALSE;
             entry.cbSize = sizeof(entry);
-            if (!NtUserSystemParametersInfo( action, val, &entry, winini )) return FALSE;
+            if (action == SPI_SETSOUNDSENTRY)
+            {
+                entry.dwFlags = entry32->dwFlags;
+                entry.iFSTextEffect = entry32->iFSTextEffect;
+                entry.iFSTextEffectMSec = entry32->iFSTextEffectMSec;
+                entry.iFSTextEffectColorBits = entry32->iFSTextEffectColorBits;
+                entry.iFSGrafEffect = entry32->iFSGrafEffect;
+                entry.iFSGrafEffectMSec = entry32->iFSGrafEffectMSec;
+                entry.iFSGrafEffectColor = entry32->iFSGrafEffectColor;
+                entry.iWindowsEffect = entry32->iWindowsEffect;
+                entry.iWindowsEffectMSec = entry32->iWindowsEffectMSec;
+                entry.lpszWindowsEffectDLL = ULongToPtr( entry32->lpszWindowsEffectDLL );
+                entry.iWindowsEffectOrdinal = entry32->iWindowsEffectOrdinal;
+                return NtUserSystemParametersInfo( action, val ? sizeof(entry) : 0, &entry, winini );
+            }
+            if (!NtUserSystemParametersInfo( action, val ? sizeof(entry) : 0, &entry, winini )) return FALSE;
             entry32->dwFlags = entry.dwFlags;
             entry32->iFSTextEffect = entry.iFSTextEffect;
             entry32->iFSTextEffectMSec = entry.iFSTextEffectMSec;
@@ -5419,6 +5446,7 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
         break;
 
     case SPI_GETHIGHCONTRAST:
+    case SPI_SETHIGHCONTRAST:
         if (ptr)
         {
             struct
@@ -5431,7 +5459,13 @@ NTSTATUS WINAPI wow64_NtUserSystemParametersInfo( UINT *args )
 
             if (info32->cbSize != sizeof(*info32)) return FALSE;
             info.cbSize = sizeof(info);
-            if (!NtUserSystemParametersInfo( action, val, &info, winini )) return FALSE;
+            if (action == SPI_SETHIGHCONTRAST)
+            {
+                info.dwFlags = info32->dwFlags;
+                info.lpszDefaultScheme = ULongToPtr( info32->lpszDefaultScheme );
+                return NtUserSystemParametersInfo( action, val ? sizeof(info) : 0, &info, winini );
+            }
+            if (!NtUserSystemParametersInfo( action, val ? sizeof(info) : 0, &info, winini )) return FALSE;
             info32->dwFlags = info.dwFlags;
             info32->lpszDefaultScheme = PtrToUlong( info.lpszDefaultScheme );
             return TRUE;

@@ -259,11 +259,11 @@ DefWndHandleSetCursor(PWND pWnd, WPARAM wParam, LPARAM lParam)
          if (Msg == WM_LBUTTONDOWN)
          {
             // Find a pop up window to bring active.
-            pwndPopUP = co_IntFindChildWindowToOwner(UserGetDesktopWindow(), pWnd);
+            pwndPopUP = co_IntFindChildWindowToOwner(UserGetOwnDesktopWindow(), pWnd);
             if (pwndPopUP)
             {
                // Not a child pop up from desktop.
-               if ( pwndPopUP != UserGetDesktopWindow()->spwndChild )
+               if ( pwndPopUP != UserGetOwnDesktopWindow()->spwndChild )
                {
                   // Get original active window.
                   PWND pwndOrigActive = gpqForeground->spwndActive;
@@ -919,7 +919,7 @@ IntDefWindowProc(
 
             if (UserGetKeyState(VK_SHIFT) & 0x8000)
             {
-               co_IntSendMessage(UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), MAKELPARAM(-1, -1));
+               co_IntSendMessage(UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), (LPARAM)-1);
             }
          }
          if (g_bWindowSnapEnabled && (IS_KEY_DOWN(gafAsyncKeyState, VK_LWIN) || IS_KEY_DOWN(gafAsyncKeyState, VK_RWIN)))
@@ -1032,7 +1032,7 @@ IntDefWindowProc(
             else if( wParam == VK_F10 )
             {
                 if (UserGetKeyState(VK_SHIFT) & 0x8000)
-                    co_IntSendMessage( UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), MAKELPARAM(-1, -1) );
+                    co_IntSendMessage( UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), (LPARAM)-1 );
                 pti->MessageQueue->QF_flags |= QF_FF10STATUS; //iF10Key = 1;
             }
             else if( wParam == VK_ESCAPE && (UserGetKeyState(VK_SHIFT) & 0x8000))
@@ -1110,7 +1110,7 @@ IntDefWindowProc(
              if (LOWORD(lParam) < HTLEFT || LOWORD(lParam) > HTBOTTOMRIGHT)
              {
                  PWND parent = Wnd->spwndParent;//IntGetParent( Wnd );
-                 if (parent != UserGetDesktopWindow() &&
+                 if (parent != UserGetOwnDesktopWindow() &&
                      co_IntSendMessage( UserHMGetHandle(parent), WM_SETCURSOR, wParam, lParam))
                     return TRUE;
              }

@@ -15,7 +15,7 @@
  *   1. Acquires FenceLock.
  *   2. Copies CurrentFence -> CompletedFence.
  *   3. Releases FenceLock.
- *   4. Calls DxgkCbNotifyInterrupt(DXGK_INTERRUPT_TYPE_DMA_COMPLETED).
+ *   4. Calls DxgkCbNotifyInterrupt(DXGK_INTERRUPT_DMA_COMPLETED).
  *   5. Calls DxgkCbNotifyDpc.
  *
  * Steps 4 and 5 must be called in this order per the WDDM contract.
@@ -106,7 +106,7 @@ SoftGpuDpcRoutine(
 
     /* Step 4: notify dxgkrnl of DMA completion (in "interrupt context"). */
     RtlZeroMemory(&NotifyData, sizeof(NotifyData));
-    NotifyData.InterruptType                = DXGK_INTERRUPT_TYPE_DMA_COMPLETED;
+    NotifyData.InterruptType                = DXGK_INTERRUPT_DMA_COMPLETED;
     NotifyData.DmaCompleted.SubmissionFenceId = CompletedFence;
     NotifyData.DmaCompleted.NodeOrdinal     = 0;
     NotifyData.DmaCompleted.EngineOrdinal   = 0;
@@ -289,7 +289,7 @@ SoftGpuDdiPreemptCommand(
     }
 
     RtlZeroMemory(&NotifyData, sizeof(NotifyData));
-    NotifyData.InterruptType                    = DXGK_INTERRUPT_TYPE_DMA_PREEMPTED;
+    NotifyData.InterruptType                    = DXGK_INTERRUPT_DMA_PREEMPTED;
     NotifyData.DmaPreempted.PreemptionFenceId   = PreemptCommand->PreemptionFenceId;
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
     NotifyData.DmaPreempted.LastCompletedFenceId= Device->CompletedFence;
@@ -509,7 +509,7 @@ SoftGpuDdiGetScanLine(
 {
     UNREFERENCED_PARAMETER(MiniportDeviceContext);
 
-    if (GetScanLine == NULL || GetScanLine->VidPnSourceId != 0)
+    if (GetScanLine == NULL || GetScanLine->VidPnTargetId != 0)
         return STATUS_INVALID_PARAMETER;
 
     GetScanLine->ScanLine       = 0;
@@ -581,7 +581,7 @@ SoftGpuDdiCreateContext(
     CreateContext->ContextInfo.DmaBufferPrivateDataSize = 0;
     CreateContext->ContextInfo.AllocationListSize       = 256;
     CreateContext->ContextInfo.PatchLocationListSize    = 256;
-    CreateContext->ContextInfo.Flags.Value              = 0;
+    CreateContext->ContextInfo.Caps.Value               = 0;
 
     CreateContext->hContext = (HANDLE)Ctx;
 

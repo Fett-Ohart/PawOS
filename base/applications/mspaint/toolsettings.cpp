@@ -10,14 +10,14 @@
 #include "precomp.h"
 
 #define X_TOOLSETTINGS  0
-#define Y_TOOLSETTINGS  (CY_TOOLBAR + 3)
+#define Y_TOOLSETTINGS  (CY_TOOLBAR + PawStrip_Scale(3))
 #define CX_TOOLSETTINGS CX_TOOLBAR
-#define CY_TOOLSETTINGS 140
+#define CY_TOOLSETTINGS PawStrip_Scale(140)
 
-#define CX_TRANS_ICON 40
-#define CY_TRANS_ICON 30
-#define MARGIN1 3
-#define MARGIN2 2
+#define CX_TRANS_ICON PawStrip_Scale(40)
+#define CY_TRANS_ICON PawStrip_Scale(30)
+#define MARGIN1 PawStrip_Scale(3)
+#define MARGIN2 PawStrip_Scale(2)
 
 #define MAX_ZOOM_TRACK 6
 #define MIN_ZOOM_TRACK 0

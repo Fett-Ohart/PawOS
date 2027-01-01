@@ -10,6 +10,67 @@
 #include <reactos/rddm/rxgkinterface.h>
 #include <debug.h>
 
+/*
+ * The calls of programs, whose structures may point anywhere and change while
+ * we look at them. Each system call copies its structure into the kernel (see
+ * the end of this file), checks and uses the copy, and copies the answers back.
+ * Pointers inside the structure must lead to the program's own memory; whoever
+ * follows them does so guarded against addresses that aren't there.
+ */
+static BOOLEAN
+D3dkmtIsUserPointer(
+    _In_opt_ const VOID *Pointer)
+{
+    return Pointer != NULL && (ULONG_PTR)Pointer < (ULONG_PTR)MmUserProbeAddress;
+}
+
+static NTSTATUS
+D3dkmtCaptureArgument(
+    _Out_writes_bytes_(Size) PVOID Captured,
+    _In_reads_bytes_(Size) const VOID *Argument,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Argument == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(Argument, Size, 1);
+        RtlCopyMemory(Captured, Argument, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+static NTSTATUS
+D3dkmtReturnArgument(
+    _Out_writes_bytes_(Size) PVOID Argument,
+    _In_reads_bytes_(Size) const VOID *Captured,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(Argument, Size, 1);
+        RtlCopyMemory(Argument, Captured, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
 #define RETURN_STATUS_IF_NULL(Argument)            \
     do                                             \
     {                                              \
@@ -50,7 +111,15 @@
 #define D3DKMT_REQUIRE_POINTER_OR_EMPTY(Pointer, Count)                   \
     do                                                                   \
     {                                                                    \
-        if ((Count) != 0 && (Pointer) == NULL)                           \
+        if ((Count) != 0 && !D3dkmtIsUserPointer(Pointer))               \
+            return STATUS_INVALID_PARAMETER;                             \
+    } while (0)
+
+/* For optional ones, and those whose size only dxgkrnl knows. */
+#define D3DKMT_REQUIRE_USER_POINTER(Pointer)                             \
+    do                                                                   \
+    {                                                                    \
+        if ((Pointer) != NULL && !D3dkmtIsUserPointer(Pointer))          \
             return STATUS_INVALID_PARAMETER;                             \
     } while (0)
 
@@ -167,6 +236,9 @@ D3dkmtValidateAllocationListChoice(
     if ((Resources == NULL) == (Allocations == NULL))
         return STATUS_INVALID_PARAMETER;
 
+    if (!D3dkmtIsUserPointer(Resources != NULL ? Resources : Allocations))
+        return STATUS_INVALID_PARAMETER;
+
     return STATUS_SUCCESS;
 }
 
@@ -209,7 +281,6 @@ NtGdiDdDDIGetProcessSchedulingPriorityClass(_In_  HANDLE unnamedParam1,
 {
     UNREFERENCED_PARAMETER(unnamedParam1);
     RETURN_STATUS_IF_NULL(unnamedParam2);
-    RtlZeroMemory(unnamedParam2, sizeof(*unnamedParam2));
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -223,25 +294,22 @@ NtGdiDdDDISetProcessSchedulingPriorityClass(_In_ HANDLE unnamedParam1,
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISharedPrimaryLockNotification(_In_ const D3DKMT_SHAREDPRIMARYLOCKNOTIFICATION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISharedPrimaryLockNotification(_In_ const D3DKMT_SHAREDPRIMARYLOCKNOTIFICATION* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISharedPrimaryUnLockNotification(_In_ const D3DKMT_SHAREDPRIMARYUNLOCKNOTIFICATION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISharedPrimaryUnLockNotification(_In_ const D3DKMT_SHAREDPRIMARYUNLOCKNOTIFICATION* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
@@ -250,9 +318,8 @@ NtGdiDdDDIOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAY
     return D3DKMTOpenAdapterFromGdiDisplayName(unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
@@ -264,9 +331,8 @@ NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
 }
 
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
@@ -274,6 +340,7 @@ NtGdiDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* un
     if (unnamedParam1->pDeviceName == NULL)
         return STATUS_INVALID_PARAMETER;
 
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pDeviceName);
     return D3DKMTOpenAdapterFromDeviceName(unnamedParam1);
 }
 
@@ -289,9 +356,8 @@ NtGdiDdDDIOpenAdapterFromDeviceName(_Inout_ D3DKMT_OPENADAPTERFROMDEVICENAME* un
  * This essentially means the Dxgkrnl interface was never made as Win32k doesn't do any handling for these routines.
  */
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -299,21 +365,20 @@ NtGdiDdDDICreateAllocation(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
                                     unnamedParam1->NumAllocations);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pPrivateDriverData,
                                     unnamedParam1->PrivateDriverDataSize);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pPrivateRuntimeData);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateAllocation, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICheckMonitorPowerState(_In_ const D3DKMT_CHECKMONITORPOWERSTATE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICheckMonitorPowerState(_In_ const D3DKMT_CHECKMONITORPOWERSTATE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCheckMonitorPowerState, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICheckOcclusion(_In_ const D3DKMT_CHECKOCCLUSION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICheckOcclusion(_In_ const D3DKMT_CHECKOCCLUSION* unnamedParam1)
 {
     BOOL bEntered;
     PWND pWnd;
@@ -340,18 +405,16 @@ NtGdiDdDDICheckOcclusion(_In_ const D3DKMT_CHECKOCCLUSION* unnamedParam1)
 }
 
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICloseAdapter(_In_ const D3DKMT_CLOSEADAPTER* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICloseAdapter(_In_ const D3DKMT_CLOSEADAPTER* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCloseAdapter, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -360,27 +423,24 @@ NtGdiDdDDICreateContext(_Inout_ D3DKMT_CREATECONTEXT* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateContext, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateDevice, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateOverlay(_Inout_ D3DKMT_CREATEOVERLAY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateOverlay(_Inout_ D3DKMT_CREATEOVERLAY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateOverlay, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateSynchronizationObject(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateSynchronizationObject(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -393,9 +453,8 @@ NtGdiDdDDICreateSynchronizationObject(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateSynchronizationObject, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -404,27 +463,24 @@ NtGdiDdDDIDestroyAllocation(_In_ const D3DKMT_DESTROYALLOCATION* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroyAllocation, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyContext(_In_ const D3DKMT_DESTROYCONTEXT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyContext(_In_ const D3DKMT_DESTROYCONTEXT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroyContext, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyDevice(_In_ const D3DKMT_DESTROYDEVICE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyDevice(_In_ const D3DKMT_DESTROYDEVICE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroyDevice, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyOverlay(_In_ const D3DKMT_DESTROYOVERLAY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyOverlay(_In_ const D3DKMT_DESTROYOVERLAY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -432,18 +488,16 @@ NtGdiDdDDIDestroyOverlay(_In_ const D3DKMT_DESTROYOVERLAY* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroyOverlay, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroySynchronizationObject(_In_ const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroySynchronizationObject(_In_ const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hSyncObject);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroySynchronizationObject, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -456,37 +510,34 @@ NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnEscape, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIFlipOverlay(_In_ const D3DKMT_FLIPOVERLAY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIFlipOverlay(_In_ const D3DKMT_FLIPOVERLAY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hOverlay);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pPrivateDriverData);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnFlipOverlay, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetContextSchedulingPriority(_Inout_ D3DKMT_GETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetContextSchedulingPriority(_Inout_ D3DKMT_GETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetContextSchedulingPriority, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetDeviceState(_Inout_ D3DKMT_GETDEVICESTATE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetDeviceState(_Inout_ D3DKMT_GETDEVICESTATE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetDeviceState, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetDisplayModeList(_Inout_ D3DKMT_GETDISPLAYMODELIST* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetDisplayModeList(_Inout_ D3DKMT_GETDISPLAYMODELIST* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -495,9 +546,8 @@ NtGdiDdDDIGetDisplayModeList(_Inout_ D3DKMT_GETDISPLAYMODELIST* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetDisplayModeList, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetMultisampleMethodList(_Inout_ D3DKMT_GETMULTISAMPLEMETHODLIST* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetMultisampleMethodList(_Inout_ D3DKMT_GETMULTISAMPLEMETHODLIST* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -506,9 +556,8 @@ NtGdiDdDDIGetMultisampleMethodList(_Inout_ D3DKMT_GETMULTISAMPLEMETHODLIST* unna
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetMultisampleMethodList, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetPresentHistory(_Inout_ D3DKMT_GETPRESENTHISTORY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetPresentHistory(_Inout_ D3DKMT_GETPRESENTHISTORY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -517,9 +566,8 @@ NtGdiDdDDIGetPresentHistory(_Inout_ D3DKMT_GETPRESENTHISTORY* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetPresentHistory, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetRuntimeData(_In_ const D3DKMT_GETRUNTIMEDATA* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetRuntimeData(_In_ const D3DKMT_GETRUNTIMEDATA* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -529,27 +577,24 @@ NtGdiDdDDIGetRuntimeData(_In_ const D3DKMT_GETRUNTIMEDATA* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetRuntimeData, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetScanLine(_In_ D3DKMT_GETSCANLINE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetScanLine(_In_ D3DKMT_GETSCANLINE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetScanLine, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetSharedPrimaryHandle(_Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetSharedPrimaryHandle(_Inout_ D3DKMT_GETSHAREDPRIMARYHANDLE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnGetSharedPrimaryHandle, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIInvalidateActiveVidPn(_In_ const D3DKMT_INVALIDATEACTIVEVIDPN* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIInvalidateActiveVidPn(_In_ const D3DKMT_INVALIDATEACTIVEVIDPN* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -558,9 +603,8 @@ NtGdiDdDDIInvalidateActiveVidPn(_In_ const D3DKMT_INVALIDATEACTIVEVIDPN* unnamed
     D3DKMT_CALL_CALLBACK(RxgkIntPfnInvalidateActiveVidPn, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDILock(_Inout_ D3DKMT_LOCK* unnamedParam1)
+static NTSTATUS
+CapturedDdDDILock(_Inout_ D3DKMT_LOCK* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -570,9 +614,8 @@ NtGdiDdDDILock(_Inout_ D3DKMT_LOCK* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnLock, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenResource(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenResource(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -588,9 +631,8 @@ NtGdiDdDDIOpenResource(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnOpenResource, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIPollDisplayChildren(_In_ const D3DKMT_POLLDISPLAYCHILDREN* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIPollDisplayChildren(_In_ const D3DKMT_POLLDISPLAYCHILDREN* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     if (!unnamedParam1->PollAllAdapters)
@@ -598,9 +640,8 @@ NtGdiDdDDIPollDisplayChildren(_In_ const D3DKMT_POLLDISPLAYCHILDREN* unnamedPara
     D3DKMT_CALL_CALLBACK(RxgkIntPfnPollDisplayChildren, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -611,9 +652,8 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnPresent, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -622,9 +662,8 @@ NtGdiDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnQueryAdapterInfo, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIQueryAllocationResidency(_In_ const D3DKMT_QUERYALLOCATIONRESIDENCY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIQueryAllocationResidency(_In_ const D3DKMT_QUERYALLOCATIONRESIDENCY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -635,9 +674,8 @@ NtGdiDdDDIQueryAllocationResidency(_In_ const D3DKMT_QUERYALLOCATIONRESIDENCY* u
     D3DKMT_CALL_CALLBACK(RxgkIntPfnQueryAllocationResidency, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIQueryResourceInfo(_Inout_ D3DKMT_QUERYRESOURCEINFO* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIQueryResourceInfo(_Inout_ D3DKMT_QUERYRESOURCEINFO* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -647,9 +685,8 @@ NtGdiDdDDIQueryResourceInfo(_Inout_ D3DKMT_QUERYRESOURCEINFO* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnQueryResourceInfo, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIQueryStatistics(_Inout_ const D3DKMT_QUERYSTATISTICS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIQueryStatistics(_Inout_ const D3DKMT_QUERYSTATISTICS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnQueryStatistics, unnamedParam1);
@@ -662,20 +699,22 @@ NtGdiDdDDIReleaseProcessVidPnSourceOwners(_In_ HANDLE unnamedParam1)
     D3DKMT_CALL_HANDLE_CALLBACK(RxgkIntPfnReleaseProcessVidPnSourceOwners, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIRender(_In_ D3DKMT_RENDER* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIRender(_In_ D3DKMT_RENDER* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     if (unnamedParam1->BroadcastContextCount > D3DDDI_MAX_BROADCAST_CONTEXT)
         return STATUS_INVALID_PARAMETER;
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pNewCommandBuffer);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pNewAllocationList);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pNewPatchLocationList);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pPrivateDriverData);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnRender, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetAllocationPriority(_In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetAllocationPriority(_In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -686,55 +725,50 @@ NtGdiDdDDISetAllocationPriority(_In_ const D3DKMT_SETALLOCATIONPRIORITY* unnamed
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetAllocationPriority, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetContextSchedulingPriority(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetContextSchedulingPriority(_In_ const D3DKMT_SETCONTEXTSCHEDULINGPRIORITY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetContextSchedulingPriority, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetDisplayMode(_In_ const D3DKMT_SETDISPLAYMODE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetDisplayMode(_In_ const D3DKMT_SETDISPLAYMODE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetDisplayMode, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetDisplayPrivateDriverFormat(_In_ const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetDisplayPrivateDriverFormat(_In_ const D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetDisplayPrivateDriverFormat, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetGammaRamp(_In_ const D3DKMT_SETGAMMARAMP* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetGammaRamp(_In_ const D3DKMT_SETGAMMARAMP* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pGammaRampRgb256x3x16);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetGammaRamp, unnamedParam1);
 }
 
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetQueuedLimit(_Inout_ const D3DKMT_SETQUEUEDLIMIT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetQueuedLimit(_Inout_ const D3DKMT_SETQUEUEDLIMIT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetQueuedLimit, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -745,9 +779,8 @@ NtGdiDdDDISetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedPara
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetVidPnSourceOwner, unnamedParam1);
 }
 
-NTSTATUS
-WINAPI
-NtGdiDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -758,9 +791,8 @@ NtGdiDdDDIUnlock(_In_ const D3DKMT_UNLOCK* unnamedParam1)
 
 /* Win7 WDDM 1.1 additions */
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICheckVidPnExclusiveOwnership(_In_ const D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICheckVidPnExclusiveOwnership(_In_ const D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP* unnamedParam1)
 {
     NTSTATUS Status;
 
@@ -774,9 +806,8 @@ NtGdiDdDDICheckVidPnExclusiveOwnership(_In_ const D3DKMT_CHECKVIDPNEXCLUSIVEOWNE
     return D3DKMTCheckVidPnExclusiveOwnership(unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateAllocation2(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateAllocation2(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -784,24 +815,26 @@ NtGdiDdDDICreateAllocation2(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
                                     unnamedParam1->NumAllocations);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pPrivateDriverData,
                                     unnamedParam1->PrivateDriverDataSize);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pPrivateRuntimeData);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateAllocation, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenResource2(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenResource2(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hGlobalShare);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pOpenAllocationInfo,
                                     unnamedParam1->NumAllocations);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pPrivateRuntimeData);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pResourcePrivateDriverData);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pTotalPrivateDriverDataBuffer);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnOpenResource, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT2* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT2* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -814,18 +847,16 @@ NtGdiDdDDICreateSynchronizationObject2(_Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJEC
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateSynchronizationObject2, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenSynchronizationObject(_Inout_ D3DKMT_OPENSYNCHRONIZATIONOBJECT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenSynchronizationObject(_Inout_ D3DKMT_OPENSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     unnamedParam1->hSyncObject = 0;
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForSynchronizationObject2(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForSynchronizationObject2(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
@@ -842,9 +873,8 @@ NtGdiDdDDIWaitForSynchronizationObject2(_In_ const D3DKMT_WAITFORSYNCHRONIZATION
     D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForSynchronizationObject2, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISignalSynchronizationObject2(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISignalSynchronizationObject2(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
@@ -863,66 +893,58 @@ NtGdiDdDDISignalSynchronizationObject2(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOB
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSignalSynchronizationObject2, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreateKeyedMutex(_Inout_ D3DKMT_CREATEKEYEDMUTEX* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreateKeyedMutex(_Inout_ D3DKMT_CREATEKEYEDMUTEX* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenKeyedMutex(_Inout_ D3DKMT_OPENKEYEDMUTEX* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenKeyedMutex(_Inout_ D3DKMT_OPENKEYEDMUTEX* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyKeyedMutex(_In_ const D3DKMT_DESTROYKEYEDMUTEX* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyKeyedMutex(_In_ const D3DKMT_DESTROYKEYEDMUTEX* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIAcquireKeyedMutex(_Inout_ D3DKMT_ACQUIREKEYEDMUTEX* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIAcquireKeyedMutex(_Inout_ D3DKMT_ACQUIREKEYEDMUTEX* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIReleaseKeyedMutex(_Inout_ D3DKMT_RELEASEKEYEDMUTEX* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIReleaseKeyedMutex(_Inout_ D3DKMT_RELEASEKEYEDMUTEX* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIGetOverlayState(_Inout_ D3DKMT_GETOVERLAYSTATE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIGetOverlayState(_Inout_ D3DKMT_GETOVERLAYSTATE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     unnamedParam1->OverlayEnabled = FALSE;
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICheckSharedResourceAccess(_In_ const D3DKMT_CHECKSHAREDRESOURCEACCESS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICheckSharedResourceAccess(_In_ const D3DKMT_CHECKSHAREDRESOURCEACCESS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIConfigureSharedResource(_In_ const D3DKMT_CONFIGURESHAREDRESOURCE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIConfigureSharedResource(_In_ const D3DKMT_CONFIGURESHAREDRESOURCE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     return STATUS_NOT_IMPLEMENTED;
@@ -936,13 +958,11 @@ NtGdiDdDDIGetPresentQueueEvent(_In_ D3DKMT_HANDLE hAdapter,
     if (!unnamedParam2)
         return STATUS_INVALID_PARAMETER;
     D3DKMT_REQUIRE_HANDLE(hAdapter);
-    *unnamedParam2 = NULL;
     return STATUS_NOT_IMPLEMENTED;
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIUpdateOverlay(_In_ const D3DKMT_UPDATEOVERLAY* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIUpdateOverlay(_In_ const D3DKMT_UPDATEOVERLAY* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -950,18 +970,16 @@ NtGdiDdDDIUpdateOverlay(_In_ const D3DKMT_UPDATEOVERLAY* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnUpdateOverlay, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForIdle(_In_ const D3DKMT_WAITFORIDLE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForIdle(_In_ const D3DKMT_WAITFORIDLE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForIdle, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForSynchronizationObject(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForSynchronizationObject(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
@@ -978,18 +996,16 @@ NtGdiDdDDIWaitForSynchronizationObject(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONO
     D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForSynchronizationObject, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForVerticalBlankEvent(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForVerticalBlankEvent(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForVerticalBlankEvent, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISignalSynchronizationObject(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISignalSynchronizationObject(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
@@ -1008,9 +1024,8 @@ NtGdiDdDDISignalSynchronizationObject(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJ
 
 /* ---- WDDM 1.2 additions ------------------------------------------------ */
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIEnumAdapters(_Inout_ D3DKMT_ENUMADAPTERS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIEnumAdapters(_Inout_ D3DKMT_ENUMADAPTERS* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
@@ -1019,20 +1034,19 @@ NtGdiDdDDIEnumAdapters(_Inout_ D3DKMT_ENUMADAPTERS* unnamedParam1)
     return D3DKMTEnumAdapters(unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIEnumAdapters2(_Inout_ D3DKMT_ENUMADAPTERS2* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIEnumAdapters2(_Inout_ D3DKMT_ENUMADAPTERS2* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
         return Status;
 
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pAdapters);
     return D3DKMTEnumAdapters2(unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOpenAdapterFromLuid(_Inout_ D3DKMT_OPENADAPTERFROMLUID* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOpenAdapterFromLuid(_Inout_ D3DKMT_OPENADAPTERFROMLUID* unnamedParam1)
 {
     NTSTATUS Status = D3dkmtValidateWddmThunk(unnamedParam1);
     if (!NT_SUCCESS(Status))
@@ -1041,9 +1055,8 @@ NtGdiDdDDIOpenAdapterFromLuid(_Inout_ D3DKMT_OPENADAPTERFROMLUID* unnamedParam1)
     return D3DKMTOpenAdapterFromLuid(unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIOfferAllocations(_In_ const D3DKMT_OFFERALLOCATIONS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIOfferAllocations(_In_ const D3DKMT_OFFERALLOCATIONS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -1058,9 +1071,8 @@ NtGdiDdDDIOfferAllocations(_In_ const D3DKMT_OFFERALLOCATIONS* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnOfferAllocations, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIReclaimAllocations(_Inout_ D3DKMT_RECLAIMALLOCATIONS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIReclaimAllocations(_Inout_ D3DKMT_RECLAIMALLOCATIONS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -1072,12 +1084,12 @@ NtGdiDdDDIReclaimAllocations(_Inout_ D3DKMT_RECLAIMALLOCATIONS* unnamedParam1)
             return Status;
     }
 
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->pDiscarded);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnReclaimAllocations, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISetVidPnSourceOwner1(_In_ const D3DKMT_SETVIDPNSOURCEOWNER1* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISetVidPnSourceOwner1(_In_ const D3DKMT_SETVIDPNSOURCEOWNER1* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->Version0.hDevice);
@@ -1088,9 +1100,8 @@ NtGdiDdDDISetVidPnSourceOwner1(_In_ const D3DKMT_SETVIDPNSOURCEOWNER1* unnamedPa
     D3DKMT_CALL_CALLBACK(RxgkIntPfnSetVidPnSourceOwner1, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForVerticalBlankEvent2(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT2* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForVerticalBlankEvent2(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT2* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
@@ -1101,20 +1112,19 @@ NtGdiDdDDIWaitForVerticalBlankEvent2(_In_ const D3DKMT_WAITFORVERTICALBLANKEVENT
 
 /* ---- WDDM 2.0 additions ------------------------------------------------ */
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIMakeResident(_Inout_ D3DDDI_MAKERESIDENT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIMakeResident(_Inout_ D3DDDI_MAKERESIDENT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hPagingQueue);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->AllocationList,
                                     unnamedParam1->NumAllocations);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->PriorityList);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnMakeResident, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIEvict(_Inout_ D3DKMT_EVICT* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIEvict(_Inout_ D3DKMT_EVICT* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -1123,36 +1133,32 @@ NtGdiDdDDIEvict(_Inout_ D3DKMT_EVICT* unnamedParam1)
     D3DKMT_CALL_CALLBACK(RxgkIntPfnEvict, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIQueryVideoMemoryInfo(_Inout_ D3DKMT_QUERYVIDEOMEMORYINFO* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIQueryVideoMemoryInfo(_Inout_ D3DKMT_QUERYVIDEOMEMORYINFO* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnQueryVideoMemoryInfo, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDICreatePagingQueue(_Inout_ D3DKMT_CREATEPAGINGQUEUE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDICreatePagingQueue(_Inout_ D3DKMT_CREATEPAGINGQUEUE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnCreatePagingQueue, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIDestroyPagingQueue(_Inout_ D3DDDI_DESTROYPAGINGQUEUE* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIDestroyPagingQueue(_Inout_ D3DDDI_DESTROYPAGINGQUEUE* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hPagingQueue);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnDestroyPagingQueue, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIReserveGpuVirtualAddress(_Inout_ D3DDDI_RESERVEGPUVIRTUALADDRESS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIReserveGpuVirtualAddress(_Inout_ D3DDDI_RESERVEGPUVIRTUALADDRESS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     /* hAdapter / hPagingQueue alias the same union; both forms require it set. */
@@ -1160,36 +1166,33 @@ NtGdiDdDDIReserveGpuVirtualAddress(_Inout_ D3DDDI_RESERVEGPUVIRTUALADDRESS* unna
     D3DKMT_CALL_CALLBACK(RxgkIntPfnReserveGpuVirtualAddress, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIMapGpuVirtualAddress(_Inout_ D3DDDI_MAPGPUVIRTUALADDRESS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIMapGpuVirtualAddress(_Inout_ D3DDDI_MAPGPUVIRTUALADDRESS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hPagingQueue);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnMapGpuVirtualAddress, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIFreeGpuVirtualAddress(_In_ const D3DKMT_FREEGPUVIRTUALADDRESS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIFreeGpuVirtualAddress(_In_ const D3DKMT_FREEGPUVIRTUALADDRESS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hAdapter);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnFreeGpuVirtualAddress, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIUpdateGpuVirtualAddress(_In_ const D3DKMT_UPDATEGPUVIRTUALADDRESS* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIUpdateGpuVirtualAddress(_In_ const D3DKMT_UPDATEGPUVIRTUALADDRESS* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
+    D3DKMT_REQUIRE_USER_POINTER(unnamedParam1->Operations);
     D3DKMT_CALL_CALLBACK(RxgkIntPfnUpdateGpuVirtualAddress, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDIWaitForSynchronizationObjectFromCpu(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* unnamedParam1)
+static NTSTATUS
+CapturedDdDDIWaitForSynchronizationObjectFromCpu(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -1201,9 +1204,8 @@ NtGdiDdDDIWaitForSynchronizationObjectFromCpu(_In_ const D3DKMT_WAITFORSYNCHRONI
     D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForSynchronizationObjectFromCpu, unnamedParam1);
 }
 
-NTSTATUS
-APIENTRY
-NtGdiDdDDISignalSynchronizationObjectFromCpu(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU* unnamedParam1)
+static NTSTATUS
+CapturedDdDDISignalSynchronizationObjectFromCpu(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU* unnamedParam1)
 {
     RETURN_STATUS_IF_NULL(unnamedParam1);
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hDevice);
@@ -1656,3 +1658,122 @@ NtGdiDdDDIShareObjects(_In_ UINT cObjects,
 
     return STATUS_NOT_IMPLEMENTED;
 }
+
+/* THE SYSTEM CALLS ***********************************************************/
+
+/* The program only passes something in. */
+#define D3DKMT_SYSCALL_IN(Name, Type)                                    \
+NTSTATUS                                                                 \
+APIENTRY                                                                 \
+NtGdi##Name(_In_ const Type *Argument)                                   \
+{                                                                        \
+    Type Captured;                                                       \
+    NTSTATUS Status;                                                     \
+                                                                         \
+    Status = D3dkmtCaptureArgument(&Captured, Argument, sizeof(Captured)); \
+    if (NT_SUCCESS(Status))                                              \
+        Status = Captured##Name(&Captured);                              \
+    return Status;                                                       \
+}
+
+/* The structure also carries the answers. */
+#define D3DKMT_SYSCALL_INOUT(Name, Type)                                 \
+NTSTATUS                                                                 \
+APIENTRY                                                                 \
+NtGdi##Name(_Inout_ Type *Argument)                                      \
+{                                                                        \
+    Type Captured;                                                       \
+    NTSTATUS Status, ReturnStatus;                                       \
+                                                                         \
+    Status = D3dkmtCaptureArgument(&Captured, Argument, sizeof(Captured)); \
+    if (!NT_SUCCESS(Status))                                             \
+        return Status;                                                   \
+    Status = Captured##Name(&Captured);                                  \
+    ReturnStatus = D3dkmtReturnArgument(Argument, &Captured, sizeof(Captured)); \
+    return NT_SUCCESS(Status) ? ReturnStatus : Status;                   \
+}
+
+D3DKMT_SYSCALL_IN(DdDDISharedPrimaryLockNotification, D3DKMT_SHAREDPRIMARYLOCKNOTIFICATION)
+D3DKMT_SYSCALL_IN(DdDDISharedPrimaryUnLockNotification, D3DKMT_SHAREDPRIMARYUNLOCKNOTIFICATION)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenAdapterFromGdiDisplayName, D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenAdapterFromHdc, D3DKMT_OPENADAPTERFROMHDC)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenAdapterFromDeviceName, D3DKMT_OPENADAPTERFROMDEVICENAME)
+D3DKMT_SYSCALL_INOUT(DdDDICreateAllocation, D3DKMT_CREATEALLOCATION)
+D3DKMT_SYSCALL_IN(DdDDICheckMonitorPowerState, D3DKMT_CHECKMONITORPOWERSTATE)
+D3DKMT_SYSCALL_IN(DdDDICheckOcclusion, D3DKMT_CHECKOCCLUSION)
+D3DKMT_SYSCALL_IN(DdDDICloseAdapter, D3DKMT_CLOSEADAPTER)
+D3DKMT_SYSCALL_INOUT(DdDDICreateContext, D3DKMT_CREATECONTEXT)
+D3DKMT_SYSCALL_INOUT(DdDDICreateDevice, D3DKMT_CREATEDEVICE)
+D3DKMT_SYSCALL_INOUT(DdDDICreateOverlay, D3DKMT_CREATEOVERLAY)
+D3DKMT_SYSCALL_INOUT(DdDDICreateSynchronizationObject, D3DKMT_CREATESYNCHRONIZATIONOBJECT)
+D3DKMT_SYSCALL_IN(DdDDIDestroyAllocation, D3DKMT_DESTROYALLOCATION)
+D3DKMT_SYSCALL_IN(DdDDIDestroyContext, D3DKMT_DESTROYCONTEXT)
+D3DKMT_SYSCALL_IN(DdDDIDestroyDevice, D3DKMT_DESTROYDEVICE)
+D3DKMT_SYSCALL_IN(DdDDIDestroyOverlay, D3DKMT_DESTROYOVERLAY)
+D3DKMT_SYSCALL_IN(DdDDIDestroySynchronizationObject, D3DKMT_DESTROYSYNCHRONIZATIONOBJECT)
+D3DKMT_SYSCALL_IN(DdDDIEscape, D3DKMT_ESCAPE)
+D3DKMT_SYSCALL_IN(DdDDIFlipOverlay, D3DKMT_FLIPOVERLAY)
+D3DKMT_SYSCALL_INOUT(DdDDIGetContextSchedulingPriority, D3DKMT_GETCONTEXTSCHEDULINGPRIORITY)
+D3DKMT_SYSCALL_INOUT(DdDDIGetDeviceState, D3DKMT_GETDEVICESTATE)
+D3DKMT_SYSCALL_INOUT(DdDDIGetDisplayModeList, D3DKMT_GETDISPLAYMODELIST)
+D3DKMT_SYSCALL_INOUT(DdDDIGetMultisampleMethodList, D3DKMT_GETMULTISAMPLEMETHODLIST)
+D3DKMT_SYSCALL_INOUT(DdDDIGetPresentHistory, D3DKMT_GETPRESENTHISTORY)
+D3DKMT_SYSCALL_IN(DdDDIGetRuntimeData, D3DKMT_GETRUNTIMEDATA)
+D3DKMT_SYSCALL_INOUT(DdDDIGetScanLine, D3DKMT_GETSCANLINE)
+D3DKMT_SYSCALL_INOUT(DdDDIGetSharedPrimaryHandle, D3DKMT_GETSHAREDPRIMARYHANDLE)
+D3DKMT_SYSCALL_IN(DdDDIInvalidateActiveVidPn, D3DKMT_INVALIDATEACTIVEVIDPN)
+D3DKMT_SYSCALL_INOUT(DdDDILock, D3DKMT_LOCK)
+D3DKMT_SYSCALL_IN(DdDDIUnlock, D3DKMT_UNLOCK)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenResource, D3DKMT_OPENRESOURCE)
+D3DKMT_SYSCALL_IN(DdDDIPollDisplayChildren, D3DKMT_POLLDISPLAYCHILDREN)
+D3DKMT_SYSCALL_INOUT(DdDDIPresent, D3DKMT_PRESENT)
+D3DKMT_SYSCALL_IN(DdDDIQueryAdapterInfo, D3DKMT_QUERYADAPTERINFO)
+D3DKMT_SYSCALL_IN(DdDDIQueryAllocationResidency, D3DKMT_QUERYALLOCATIONRESIDENCY)
+D3DKMT_SYSCALL_INOUT(DdDDIQueryResourceInfo, D3DKMT_QUERYRESOURCEINFO)
+D3DKMT_SYSCALL_IN(DdDDIQueryStatistics, D3DKMT_QUERYSTATISTICS)
+D3DKMT_SYSCALL_INOUT(DdDDIRender, D3DKMT_RENDER)
+D3DKMT_SYSCALL_IN(DdDDISetAllocationPriority, D3DKMT_SETALLOCATIONPRIORITY)
+D3DKMT_SYSCALL_IN(DdDDISetContextSchedulingPriority, D3DKMT_SETCONTEXTSCHEDULINGPRIORITY)
+D3DKMT_SYSCALL_IN(DdDDISetDisplayMode, D3DKMT_SETDISPLAYMODE)
+D3DKMT_SYSCALL_IN(DdDDISetDisplayPrivateDriverFormat, D3DKMT_SETDISPLAYPRIVATEDRIVERFORMAT)
+D3DKMT_SYSCALL_IN(DdDDISetGammaRamp, D3DKMT_SETGAMMARAMP)
+D3DKMT_SYSCALL_IN(DdDDISetQueuedLimit, D3DKMT_SETQUEUEDLIMIT)
+D3DKMT_SYSCALL_IN(DdDDISetVidPnSourceOwner, D3DKMT_SETVIDPNSOURCEOWNER)
+D3DKMT_SYSCALL_IN(DdDDICheckVidPnExclusiveOwnership, D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP)
+D3DKMT_SYSCALL_INOUT(DdDDICreateAllocation2, D3DKMT_CREATEALLOCATION)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenResource2, D3DKMT_OPENRESOURCE)
+D3DKMT_SYSCALL_INOUT(DdDDICreateSynchronizationObject2, D3DKMT_CREATESYNCHRONIZATIONOBJECT2)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenSynchronizationObject, D3DKMT_OPENSYNCHRONIZATIONOBJECT)
+D3DKMT_SYSCALL_IN(DdDDIWaitForSynchronizationObject2, D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2)
+D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObject2, D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2)
+D3DKMT_SYSCALL_INOUT(DdDDICreateKeyedMutex, D3DKMT_CREATEKEYEDMUTEX)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenKeyedMutex, D3DKMT_OPENKEYEDMUTEX)
+D3DKMT_SYSCALL_IN(DdDDIDestroyKeyedMutex, D3DKMT_DESTROYKEYEDMUTEX)
+D3DKMT_SYSCALL_INOUT(DdDDIAcquireKeyedMutex, D3DKMT_ACQUIREKEYEDMUTEX)
+D3DKMT_SYSCALL_INOUT(DdDDIReleaseKeyedMutex, D3DKMT_RELEASEKEYEDMUTEX)
+D3DKMT_SYSCALL_INOUT(DdDDIGetOverlayState, D3DKMT_GETOVERLAYSTATE)
+D3DKMT_SYSCALL_IN(DdDDICheckSharedResourceAccess, D3DKMT_CHECKSHAREDRESOURCEACCESS)
+D3DKMT_SYSCALL_IN(DdDDIConfigureSharedResource, D3DKMT_CONFIGURESHAREDRESOURCE)
+D3DKMT_SYSCALL_IN(DdDDIUpdateOverlay, D3DKMT_UPDATEOVERLAY)
+D3DKMT_SYSCALL_IN(DdDDIWaitForIdle, D3DKMT_WAITFORIDLE)
+D3DKMT_SYSCALL_IN(DdDDIWaitForSynchronizationObject, D3DKMT_WAITFORSYNCHRONIZATIONOBJECT)
+D3DKMT_SYSCALL_IN(DdDDIWaitForVerticalBlankEvent, D3DKMT_WAITFORVERTICALBLANKEVENT)
+D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObject, D3DKMT_SIGNALSYNCHRONIZATIONOBJECT)
+D3DKMT_SYSCALL_INOUT(DdDDIEnumAdapters, D3DKMT_ENUMADAPTERS)
+D3DKMT_SYSCALL_INOUT(DdDDIEnumAdapters2, D3DKMT_ENUMADAPTERS2)
+D3DKMT_SYSCALL_INOUT(DdDDIOpenAdapterFromLuid, D3DKMT_OPENADAPTERFROMLUID)
+D3DKMT_SYSCALL_IN(DdDDIOfferAllocations, D3DKMT_OFFERALLOCATIONS)
+D3DKMT_SYSCALL_INOUT(DdDDIReclaimAllocations, D3DKMT_RECLAIMALLOCATIONS)
+D3DKMT_SYSCALL_IN(DdDDISetVidPnSourceOwner1, D3DKMT_SETVIDPNSOURCEOWNER1)
+D3DKMT_SYSCALL_IN(DdDDIWaitForVerticalBlankEvent2, D3DKMT_WAITFORVERTICALBLANKEVENT2)
+D3DKMT_SYSCALL_INOUT(DdDDIMakeResident, D3DDDI_MAKERESIDENT)
+D3DKMT_SYSCALL_INOUT(DdDDIEvict, D3DKMT_EVICT)
+D3DKMT_SYSCALL_INOUT(DdDDIQueryVideoMemoryInfo, D3DKMT_QUERYVIDEOMEMORYINFO)
+D3DKMT_SYSCALL_INOUT(DdDDICreatePagingQueue, D3DKMT_CREATEPAGINGQUEUE)
+D3DKMT_SYSCALL_INOUT(DdDDIDestroyPagingQueue, D3DDDI_DESTROYPAGINGQUEUE)
+D3DKMT_SYSCALL_INOUT(DdDDIReserveGpuVirtualAddress, D3DDDI_RESERVEGPUVIRTUALADDRESS)
+D3DKMT_SYSCALL_INOUT(DdDDIMapGpuVirtualAddress, D3DDDI_MAPGPUVIRTUALADDRESS)
+D3DKMT_SYSCALL_IN(DdDDIFreeGpuVirtualAddress, D3DKMT_FREEGPUVIRTUALADDRESS)
+D3DKMT_SYSCALL_IN(DdDDIUpdateGpuVirtualAddress, D3DKMT_UPDATEGPUVIRTUALADDRESS)
+D3DKMT_SYSCALL_IN(DdDDIWaitForSynchronizationObjectFromCpu, D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU)
+D3DKMT_SYSCALL_IN(DdDDISignalSynchronizationObjectFromCpu, D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU)

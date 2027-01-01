@@ -1356,7 +1356,9 @@ GreGetDCPoint(
             break;
 
         case GdiGetDCOrg:
-            *Point = pdc->ptlDCOrig;
+            /* In screen coordinates */
+            Point->x = pdc->ptlDCOrig.x - pdc->ptlDevOff.x;
+            Point->y = pdc->ptlDCOrig.y - pdc->ptlDevOff.y;
             break;
 
         case GdiGetAspectRatioFilter:
@@ -1389,6 +1391,8 @@ GreSetDCOrg(
     if (!dc) return FALSE;
 
     /* Set DC Origin */
+    x += dc->ptlDevOff.x;
+    y += dc->ptlDevOff.y;
     dc->ptlDCOrig.x = x;
     dc->ptlDCOrig.y = y;
 

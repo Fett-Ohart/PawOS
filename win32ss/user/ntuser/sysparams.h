@@ -12,6 +12,10 @@
 
 #define SPIF_PROTECT 0x80000
 
+/* Not in the SDK, but it's how programs change the scale on Windows 10 and newer */
+#define SPI_GETLOGICALDPIOVERRIDE 0x009E
+#define SPI_SETLOGICALDPIOVERRIDE 0x009F
+
 typedef enum _USERPREFMASKS
 {
     UPM_ACTIVEWINDOWTRACKING = 0x01,
@@ -198,4 +202,5 @@ extern SPIVALUES gspv;
 extern BOOL g_PaintDesktopVersion;
 
 BOOL InitSysParams();
+VOID SpiUpdatePerUserSystemParameters(VOID);
 #define SPITESTPREF(x) (gspv.dwUserPrefMask & x ? 1 : 0)

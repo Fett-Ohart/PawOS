@@ -188,8 +188,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_CPLNAME "Regional Options"
-    IDS_CPLDESCRIPTION "Select languages and format numbers, currencies, times and date."
+    IDS_CPLNAME "Regional and Language Options"
+    IDS_CPLDESCRIPTION "Languages, numbers, money and dates."
 END
 
 STRINGTABLE

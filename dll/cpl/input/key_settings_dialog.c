@@ -207,11 +207,11 @@ OnInitKeySettingsDialog(HWND hwndDlg)
     column.fmt      = LVCFMT_LEFT;
     column.iSubItem = 0;
     column.pszText  = L"";
-    column.cx       = 210;
+    column.cx       = MulDiv(210, GetSystemMetrics(SM_CXSMICON), 16);
     ListView_InsertColumn(hwndList, 0, &column);
 
     column.fmt      = LVCFMT_RIGHT;
-    column.cx       = 145;
+    column.cx       = MulDiv(145, GetSystemMetrics(SM_CXSMICON), 16);
     column.iSubItem = 1;
     column.pszText  = L"";
     ListView_InsertColumn(hwndList, 1, &column);

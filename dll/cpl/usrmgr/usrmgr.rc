@@ -19,10 +19,26 @@ IDI_USER ICON "resources/user.ico"
 IDI_LOCKED_USER ICON "resources/locked.ico"
 IDI_GROUP ICON "resources/group.ico"
 
+/* Pictures for accounts, drawn by media/pawos/art/accounts/make_pictures.py */
+500 BITMAP "resources/account00.bmp"
+501 BITMAP "resources/account01.bmp"
+502 BITMAP "resources/account02.bmp"
+503 BITMAP "resources/account03.bmp"
+504 BITMAP "resources/account04.bmp"
+505 BITMAP "resources/account05.bmp"
+506 BITMAP "resources/account06.bmp"
+507 BITMAP "resources/account07.bmp"
+508 BITMAP "resources/account08.bmp"
+509 BITMAP "resources/account09.bmp"
+510 BITMAP "resources/account10.bmp"
+511 BITMAP "resources/account11.bmp"
+
 #include <reactos/manifest_hosted.rc>
 
 /* UTF-8 */
 #pragma code_page(65001)
+
+#include "lang/paw.rc"
 
 #ifdef LANGUAGE_CS_CZ
     #include "lang/cs-CZ.rc"

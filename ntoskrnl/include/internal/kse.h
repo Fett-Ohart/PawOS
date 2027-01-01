@@ -142,6 +142,12 @@ NTAPI
 KseShimDriverIoCallbacks(
     _In_ PDRIVER_OBJECT DriverObject);
 
+/* Does this driver call functions that came after Windows XP x64 and 2003? */
+BOOLEAN
+NTAPI
+KseNeedsNewWindows(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
+
 NTSTATUS
 NTAPI
 KseDriverLoadImage(

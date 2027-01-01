@@ -33,6 +33,7 @@ list(APPEND SOURCE
     compress.c
     crc32c.c
     create.c
+    defrag.c
     devctrl.c
     dirctrl.c
     extent-tree.c

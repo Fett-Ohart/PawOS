@@ -22,7 +22,9 @@ IDI_UP ICON "resources/up.ico"
 IDI_DOWN ICON "resources/down.ico"
 IDI_ADDHW ICON "resources/addhw.ico"
 IDB_ROSBMP BITMAP "resources/rosbitmap.bmp"
+3055 BITMAP "resources/rosbitmapx3.bmp" /* IDB_ROSBMP at 300% */
 IDB_ROSMASK BITMAP "resources/rosbitmap_mask.bmp"
+3056 BITMAP "resources/rosbitmap_maskx3.bmp" /* IDB_ROSMASK at 300% */
 
 RC_LICENSE RTDATA "resources/gpl.txt"
 

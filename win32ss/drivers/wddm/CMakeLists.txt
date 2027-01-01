@@ -19,6 +19,8 @@ list(APPEND SOURCE
     ntgdi_dxg.c)
 
 add_library(wddm_bridge STATIC ${SOURCE})
+# Without it GCC compiles _SEH2_TRY, but catches nothing.
+target_link_libraries(wddm_bridge ${PSEH_LIB})
 add_dependencies(wddm_bridge xdk)
 
 # The bridge participates in the win32k build environment: it needs the same

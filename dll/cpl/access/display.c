@@ -38,45 +38,31 @@ UpdateCaretBlinkTimeReg(
     RegCloseKey(hKey);
 }
 
+/* The four high contrast ones among the color schemes, see boot/bootdata/hivedef.inf */
 static VOID
 FillColorSchemeComboBox(HWND hwnd)
 {
-    TCHAR szValue[128];
-    DWORD dwDisposition;
-    DWORD dwLength;
+    static const PCWSTR apszSchemes[] = { L"4", L"5", L"6", L"7" };
+    WCHAR szKey[MAX_PATH], szName[128];
+    DWORD dwLength, dwType;
     HKEY hKey;
-    LONG lError;
     INT i;
 
-    lError = RegCreateKeyEx(HKEY_CURRENT_USER,
-                            _T("Control Panel\\Appearance\\Schemes"),
-                            0,
-                            NULL,
-                            REG_OPTION_NON_VOLATILE,
-                            KEY_ENUMERATE_SUB_KEYS | KEY_EXECUTE | KEY_QUERY_VALUE,
-                            NULL,
-                            &hKey,
-                            &dwDisposition);
-    if (lError != ERROR_SUCCESS)
-        return;
-
-    for (i = 0; ; i++)
+    for (i = 0; i < ARRAYSIZE(apszSchemes); i++)
     {
-        dwLength = 128;
-        lError = RegEnumValue(hKey,
-                              i,
-                              szValue,
-                              &dwLength, NULL, NULL, NULL, NULL);
-        if (lError == ERROR_NO_MORE_ITEMS)
-            break;
+        wsprintfW(szKey, L"Control Panel\\Appearance\\New Schemes\\%s", apszSchemes[i]);
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, szKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+            continue;
 
-        SendMessage(hwnd,
-                    CB_ADDSTRING,
-                    0,
-                    (LPARAM)szValue);
+        dwLength = sizeof(szName) - sizeof(WCHAR);
+        ZeroMemory(szName, sizeof(szName));
+        if (RegQueryValueExW(hKey, L"LegacyName", NULL, &dwType, (PBYTE)szName, &dwLength) == ERROR_SUCCESS &&
+            dwType == REG_SZ && szName[0])
+        {
+            SendMessageW(hwnd, CB_ADDSTRING, 0, (LPARAM)szName);
+        }
+        RegCloseKey(hKey);
     }
-
-    RegCloseKey(hKey);
 }
 
 
@@ -102,11 +88,15 @@ HighContrastDlgProc(HWND hwndDlg,
 
             FillColorSchemeComboBox(GetDlgItem(hwndDlg, IDC_CONTRAST_COMBO));
 
-            SendDlgItemMessage(hwndDlg,
-                               IDC_CONTRAST_COMBO,
-                               CB_SELECTSTRING,
-                               (WPARAM)-1,
-                               (LPARAM)pGlobalData->highContrast.lpszDefaultScheme);
+            if (SendDlgItemMessage(hwndDlg,
+                                   IDC_CONTRAST_COMBO,
+                                   CB_SELECTSTRING,
+                                   (WPARAM)-1,
+                                   (LPARAM)pGlobalData->highContrast.lpszDefaultScheme) == CB_ERR)
+            {
+                /* The black one, which an unknown name also gives (see desk.cpl) */
+                SendDlgItemMessage(hwndDlg, IDC_CONTRAST_COMBO, CB_SETCURSEL, 2, 0);
+            }
             break;
 
         case WM_COMMAND:
@@ -210,11 +200,7 @@ DisplayPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_CONTRAST_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_CONTRASTOPTIONS),
-                                       hwndDlg,
-                                       HighContrastDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_CONTRASTOPTIONS, HighContrastDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 

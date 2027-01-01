@@ -30,7 +30,9 @@ extern int FoundCount;
 
 BOOL drivers_look(void);               /* TRUE when something has changed since the last look */
 const char *maker_name(int vendor);    /* "AMD", "NVIDIA" */
-const char *driver_words(const FOUND *d);
+HMODULE maker_library(const WCHAR *name, int vendor); /* a file that the maker's driver brought, or NULL */
+void card_section(WCHAR *section, const FILES *f, int number);
+#define MAKER_SECTION L"Maker%04x %d" /* vendor, bus */
 
 /* ---- maker.c: what the maker's driver tells ---- */
 
@@ -50,6 +52,61 @@ void maker_start(int vendor);
 void maker_stop(void);
 BOOL maker_told(int vendor, int bus, TOLD *t); /* FALSE while there is no answer yet */
 const char *maker_state(int vendor);           /* why there is no answer, in plain words, or "" */
+
+/* ---- rules.c: the 3D settings of NVIDIA's own driver, for every game ---- */
+
+enum { ALSO_SAME = 1, ALSO_ONE }; /* a second setting that goes along: the same number, or 1 for "on" */
+
+typedef struct RULE
+{
+    const char *name, *what;
+    UINT id, also;
+    int also_how;
+    UINT stock; /* without a choice of the person */
+    int n;      /* choices, or 0: a number from lo to hi, and 0 for none */
+    const char *const *names;
+    const UINT *values;
+    int lo, hi;
+} RULE;
+
+#define RULE_COUNT 11
+extern const RULE Rules[RULE_COUNT];
+
+void rules_work(void *(*query)(UINT)); /* in the thread that talks to the driver */
+void rules_gone(void);
+BOOL rules_there(void);
+UINT rule_now(int i);
+void rule_set(int i, UINT v);
+void rules_normal(void);
+const char *rules_trouble(void); /* why the last change failed, or NULL */
+
+/* ---- radeon.c: the 3D and screen settings of AMD's own driver ---- */
+
+#define TWEAK_ON (1u << 24) /* with a number in the lower 12 bits, and Chill's second one in the next 12 */
+
+typedef struct TWEAK
+{
+    const char *name, *what;
+    UINT stock;
+    int n;
+    const char *const *names;
+    const UINT *values;
+    const char *number, *number2, *unit; /* what the sliders under it mean, or NULL */
+} TWEAK;
+typedef struct TWEAKNOW { BOOL there; UINT v; int lo, hi, step; } TWEAKNOW;
+
+#define TWEAK_COUNT 17
+extern const TWEAK Tweaks[TWEAK_COUNT];
+
+void tweaks_open(void);  /* these four in the thread that talks to the driver */
+void tweaks_work(void);
+void tweaks_close(void);
+void tweaks_gone(void);
+BOOL tweaks_there(void);
+TWEAKNOW tweak_now(int i);
+void tweak_set(int i, UINT v);
+void tweaks_normal(void);
+const char *tweaks_trouble(void);
 
 /* ---- makerapp.c: the app that comes with the maker's driver ---- */
 

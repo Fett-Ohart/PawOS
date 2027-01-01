@@ -157,19 +157,43 @@ UnregisterThreadHotKeys(PTHREADINFO pti)
 }
 
 /*
+ * IsHotKeyOf
+ *
+ * PawOS: everybody who is logged on has hot keys of their own. Those of
+ * Winlogon and of the system itself count for all.
+ */
+static BOOL FASTCALL
+IsHotKeyOf(PHOT_KEY pHotKey, PWINSTATION_OBJECT WinSta)
+{
+    PTHREADINFO pti = pHotKey->pti;
+    PDESKTOP pdesk;
+
+    if (!pti && pHotKey->pWnd && pHotKey->pWnd != PWND_BOTTOM)
+        pti = pHotKey->pWnd->head.pti;
+    if (!pti || !WinSta || (pti->TIF_flags & (TIF_SYSTEMTHREAD | TIF_CSRSSTHREAD)) ||
+        PsGetThreadProcessId(pti->pEThread) == gpidLogon)
+    {
+        return TRUE;
+    }
+    pdesk = pti->rpdesk;
+    return !pdesk || pdesk->rpwinstaParent == WinSta;
+}
+
+/*
  * IsHotKey
  *
  * Checks if given key and modificators have corresponding hotkey
  */
 static PHOT_KEY FASTCALL
-IsHotKey(UINT fsModifiers, WORD wVk)
+IsHotKey(UINT fsModifiers, WORD wVk, PWINSTATION_OBJECT WinSta)
 {
     PHOT_KEY pHotKey = gphkFirst;
 
     while (pHotKey)
     {
         if (pHotKey->fsModifiers == fsModifiers &&
-            pHotKey->vk == wVk)
+            pHotKey->vk == wVk &&
+            IsHotKeyOf(pHotKey, WinSta))
         {
             /* We have found it */
             return pHotKey;
@@ -216,7 +240,7 @@ co_UserProcessHotKeys(WORD wVk, BOOL bIsDown)
         else
         {
             /* Regular key down -- check for hotkey, and reset mod candidates */
-            pHotKey = IsHotKey(fModifiers, wVk);
+            pHotKey = IsHotKey(fModifiers, wVk, InputWindowStation);
             gfsModOnlyCandidate = 0;
         }
     }
@@ -225,7 +249,7 @@ co_UserProcessHotKeys(WORD wVk, BOOL bIsDown)
         if (IsModifier)
         {
             /* Modifier key up -- modifier-only keys are triggered here */
-            pHotKey = IsHotKey(gfsModOnlyCandidate, 0);
+            pHotKey = IsHotKey(gfsModOnlyCandidate, 0, InputWindowStation);
             gfsModOnlyCandidate = 0;
         }
         else
@@ -467,7 +491,7 @@ UserRegisterHotKey(PWND pWnd,
         return FALSE;
 
     /* Check whether we modify an existing hotkey */
-    if (IsHotKey(fsModifiers, vk))
+    if (IsHotKey(fsModifiers, vk, pHotKeyThread->rpdesk ? pHotKeyThread->rpdesk->rpwinstaParent : NULL))
     {
         EngSetLastError(ERROR_HOTKEY_ALREADY_REGISTERED);
         WARN("Hotkey already exists\n");

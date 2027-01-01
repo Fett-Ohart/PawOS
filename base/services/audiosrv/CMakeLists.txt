@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    devices.c
     engine.c
     main.c
     pnp_list_manager.c
@@ -9,6 +10,7 @@ list(APPEND SOURCE
     services.c
     surround.c
     audiosrv.h
+    devices.h
     remember.h
     surround.h)
 

@@ -2,6 +2,7 @@
 """Draws the small pictures on toolbar buttons: folder windows, web pages and the ones every program can borrow.
 
     python3 make_toolbars.py            writes the .bmp files and touches the .rc files that use them
+    python3 make_toolbars.py --big      only writes the ones for 200 and 300 percent
     python3 make_toolbars.py --sheet F  only draws an overview picture into F
 
 Needs Python 3 with Pillow and numpy. The colors are middle tones, so they read on light and dark bars.
@@ -211,6 +212,7 @@ D = {
     'phone': art('phone'), 'rename': lambda p: letter(p, 'A'), 'archive': art('backup'), 'windows': windows,
     'stop': close, 'refresh': spin, 'home': house, 'gear': art('gear'), 'music': art('music'), 'history': art('clock'),
     'mail': art('mail'), 'full': corners, 'page': page, 'language': art('font'), 'web': art('web'),
+    'loose': lambda p: pin(p, False), 'cross': lambda p: cross(p, c=LILAC, t=2), 'stuck': lambda p: pin(p, True),
 }
 STD = 'cut copy paste undo redo delete new open save preview settings help find replace print'.split()
 VIEW = 'large,small,list,details,by name,by size,by date,by type,up,connect,disconnect,folder+,small'.split(',')
@@ -248,7 +250,30 @@ def save32(path, im):
                      struct.pack('<IiiHHIIiiII', 40, w, h, 1, 32, 0, a.nbytes, 2835, 2835, 0, 0) + a.tobytes())
 
 
+def pin(p, stuck):
+    """The pin on side panels: lying down while loose, standing up while it holds."""
+    p.line((3, 8) if not stuck else (4, 12.4), (7, 8) if not stuck else (7, 9), c=LILAC, t=1.6)
+    if stuck:
+        return p.line((5, 6.6), (9.6, 11.2), c=TEAL, t=2.4).line((8.4, 8), (11.4, 4.6), c=LILAC, t=4).line((9.6, 2.8), (13.2, 6.4), c=TEAL, t=2.4)
+    return p.line((7, 4.4), (7, 11.6), c=TEAL, t=2.4).line((8, 8), (12, 8), c=LILAC, t=4.4).line((12.6, 5), (12.6, 11), c=TEAL, t=2.4)
+
+
+def big():
+    """The pictures for bigger sizes, see sdk/include/reactos/pawstrip.h."""
+    go = 'base/applications/regedit/res/go-'
+    jobs = [(p, n, s, h) for p, n, s, h in STRIPS if 'browseui' in p and s > 16] + [(go + 'normal.bmp', ['next'], 20, 0), (go + 'hot.bmp', ['next'], 20, 1)]
+    for path, names, size, hot in jobs + [('dll/win32/browseui/res/barbtn.bmp', ['loose', 'cross', 'stuck'], 13, 0)]:
+        for step in (2, 3):
+            s = size * step
+            im = Image.new('RGBA', (s * len(names), s))
+            for i, n in enumerate(names):
+                im.paste(draw(n, s, hot), (i * s, 0))
+            save32(ROOT / path.replace('.bmp', f'x{step}.bmp'), im)
+
+
 def main():
+    if '--big' in sys.argv:
+        return big()
     if '--sheet' in sys.argv:
         S = Image.new('RGB', (48 * 48, 48 * 6), '#24174e')
         S.paste('#ece8f5', (0, 144, 48 * 48, 288))
@@ -268,6 +293,7 @@ def main():
         for i, n in enumerate(names):
             im.paste(draw(n, size, hot), (i * size, 0))
         save32(ROOT / path, im)
+    big()
     # the badge in the corner of folder windows: 32 steps of 22 pixels, a quiet paw
     paw = icons.shrink(icons.art('help'), 18, 18)
     im = Image.new('RGBA', (22, 704))

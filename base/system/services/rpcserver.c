@@ -238,17 +238,95 @@ ScmGetServiceFromHandle(SC_RPC_HANDLE Handle)
 }
 
 
+static BOOL
+ScmIsMember(HANDLE hToken,
+            DWORD dwFirstRid,
+            DWORD dwSecondRid)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID pSid;
+    BOOL bMember = FALSE;
+
+    if (!AllocateAndInitializeSid(&NtAuthority, dwSecondRid ? 2 : 1,
+                                  dwFirstRid, dwSecondRid, 0, 0, 0, 0, 0, 0, &pSid))
+        return FALSE;
+    if (!CheckTokenMembership(hToken, pSid, &bMember))
+        bMember = FALSE;
+    FreeSid(pSid);
+    return bMember;
+}
+
+
+/*
+ * What the client may do. Administrators and the system may do everything, the
+ * others may look and start what is installed. For a service its security
+ * descriptor counts too: programs use it to let everybody stop their service.
+ */
+static ACCESS_MASK
+ScmGetAllowedAccess(PSECURITY_DESCRIPTOR pServiceSD,
+                    ACCESS_MASK AllAccess)
+{
+    PRIVILEGE_SET Privileges;
+    DWORD dwLength = sizeof(Privileges);
+    ACCESS_MASK Allowed, Granted = 0;
+    BOOL bGranted = FALSE;
+    HANDLE hToken;
+    RPC_STATUS Status;
+
+    if (pServiceSD != NULL)
+        Allowed = READ_CONTROL | SERVICE_ENUMERATE_DEPENDENTS | SERVICE_INTERROGATE |
+                  SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_USER_DEFINED_CONTROL;
+    else
+        Allowed = READ_CONTROL | SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_QUERY_LOCK_STATUS;
+
+    Status = RpcImpersonateClient(NULL);
+    if (Status == RPC_S_NO_CALL_ACTIVE)
+        return AllAccess;
+    if (Status != RPC_S_OK)
+    {
+        DPRINT1("RpcImpersonateClient() failed (Error %ld)\n", Status);
+        return Allowed;
+    }
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        if (ScmIsMember(hToken, SECURITY_LOCAL_SYSTEM_RID, 0) ||
+            ScmIsMember(hToken, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS))
+        {
+            Allowed = AllAccess;
+        }
+        else if (pServiceSD != NULL &&
+                 AccessCheck(pServiceSD, hToken, MAXIMUM_ALLOWED, &ScmServiceMapping,
+                             &Privileges, &dwLength, &Granted, &bGranted) && bGranted)
+        {
+            Allowed |= Granted;
+        }
+        CloseHandle(hToken);
+    }
+    RpcRevertToSelf();
+    return Allowed;
+}
+
+
 static DWORD
 ScmCheckAccess(SC_HANDLE Handle,
                DWORD dwDesiredAccess)
 {
     PMANAGER_HANDLE hMgr;
+    ACCESS_MASK Allowed;
 
     hMgr = (PMANAGER_HANDLE)Handle;
     if (hMgr->Handle.Tag == MANAGER_TAG)
     {
         RtlMapGenericMask(&dwDesiredAccess,
                           &ScmManagerMapping);
+
+        Allowed = ScmGetAllowedAccess(NULL,
+                                      SC_MANAGER_ALL_ACCESS | ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & MAXIMUM_ALLOWED)
+            dwDesiredAccess = (dwDesiredAccess & ~MAXIMUM_ALLOWED) | (Allowed & ~ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & ~Allowed)
+            return ERROR_ACCESS_DENIED;
 
         hMgr->Handle.DesiredAccess = dwDesiredAccess;
 
@@ -258,6 +336,13 @@ ScmCheckAccess(SC_HANDLE Handle,
     {
         RtlMapGenericMask(&dwDesiredAccess,
                           &ScmServiceMapping);
+
+        Allowed = ScmGetAllowedAccess(((PSERVICE_HANDLE)Handle)->ServiceEntry->pSecurityDescriptor,
+                                      SERVICE_ALL_ACCESS | ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & MAXIMUM_ALLOWED)
+            dwDesiredAccess = (dwDesiredAccess & ~MAXIMUM_ALLOWED) | (Allowed & ~ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & ~Allowed)
+            return ERROR_ACCESS_DENIED;
 
         hMgr->Handle.DesiredAccess = dwDesiredAccess;
 
@@ -703,8 +788,9 @@ ScmCanonDriverImagePath(DWORD dwStartType,
         return NO_ERROR;
     }
 
-    /* Check if it's a relative path name */
-    if (lpServiceName[0] != L'\\' && lpServiceName[1] != L':')
+    /* Check if it's a relative path name, or an NT one already (many driver installers write \??\C:\...) */
+    if ((lpServiceName[0] != L'\\' && lpServiceName[1] != L':') ||
+        !wcsncmp(lpServiceName, L"\\??\\", 4))
     {
         *lpCanonName = HeapAlloc(GetProcessHeap(),
                                  HEAP_ZERO_MEMORY,
@@ -1188,7 +1274,7 @@ RControlService(
         dwError = ScmControlService(lpService->lpImage->hControlPipe,
                                     lpService->lpServiceName,
                                     dwControl,
-                                    (SERVICE_STATUS_HANDLE)lpService);
+                                    ScmGetStatusHandle(lpService));
 
         /* Return service status information */
         RtlCopyMemory(lpServiceStatus,
@@ -1627,7 +1713,7 @@ ScmStopThread(PVOID pParam)
         ScmControlService(lpService->lpImage->hControlPipe,
                           L"",
                           SERVICE_CONTROL_STOP,
-                          (SERVICE_STATUS_HANDLE)lpService);
+                          ScmGetStatusHandle(lpService));
     }
 
     /* Lock the service database exclusively */
@@ -1708,13 +1794,12 @@ RSetServiceStatus(
     DPRINT("dwCheckPoint = %lu\n", lpServiceStatus->dwCheckPoint);
     DPRINT("dwWaitHint = %lu\n", lpServiceStatus->dwWaitHint);
 
-    if (hServiceStatus == 0)
+    lpService = ScmGetServiceEntryByStatusHandle(hServiceStatus);
+    if (lpService == NULL)
     {
-        DPRINT("hServiceStatus == NULL\n");
+        DPRINT("Invalid service status handle\n");
         return ERROR_INVALID_HANDLE;
     }
-
-    lpService = (PSERVICE)hServiceStatus;
 
     /* Check current state */
     if (!ScmIsValidServiceState(lpServiceStatus->dwCurrentState))
@@ -1887,7 +1972,7 @@ RI_ScSetServiceBitsW(
 {
     PSERVICE pService;
 
-    DPRINT("RI_ScSetServiceBitsW(%p %lx %d %d %S)\n",
+    DPRINT("RI_ScSetServiceBitsW(%lu %lx %d %d %S)\n",
            hServiceStatus, dwServiceBits, bSetBitsOn,
            bUpdateImmediately, lpString);
 
@@ -1897,14 +1982,12 @@ RI_ScSetServiceBitsW(
     if (lpString != NULL)
         return ERROR_INVALID_PARAMETER;
 
-    if (hServiceStatus == 0)
+    pService = ScmGetServiceEntryByStatusHandle(hServiceStatus);
+    if (pService == NULL)
     {
-        DPRINT("hServiceStatus == NULL\n");
+        DPRINT("Invalid service status handle\n");
         return ERROR_INVALID_HANDLE;
     }
-
-    // FIXME: Validate the status handle
-    pService = (PSERVICE)hServiceStatus;
 
     if (bSetBitsOn)
     {
@@ -6709,11 +6792,12 @@ RI_ScSendPnPMessage(
     DWORD dwControlsAccepted, dwCurrentState;
     DWORD dwError = ERROR_SUCCESS;
 
-    DPRINT("RI_ScSendPnPMessage(%p %lx %lu %lu %p)\n",
+    DPRINT("RI_ScSendPnPMessage(%lu %lx %lu %lu %p)\n",
            hServiceStatus, dwControl, dwEventType, dwEventSize, pEventData);
 
-    /* FIXME: Verify the status handle */
-    pService = (PSERVICE)hServiceStatus;
+    pService = ScmGetServiceEntryByStatusHandle(hServiceStatus);
+    if (pService == NULL)
+        return ERROR_INVALID_HANDLE;
 
     /* Fail, if the service is a driver */
     if (pService->Status.dwServiceType & SERVICE_DRIVER)
@@ -6826,7 +6910,7 @@ RI_ScValidatePnPService(
     if (pService == NULL)
         return ERROR_SERVICE_DOES_NOT_EXIST;
 
-    *phServiceStatus = (RPC_SERVICE_STATUS_HANDLE)pService;
+    *phServiceStatus = pService->dwResumeCount;
 
     return ERROR_SUCCESS;
 }

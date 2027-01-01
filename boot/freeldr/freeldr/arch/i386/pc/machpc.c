@@ -1655,7 +1655,7 @@ DetectDisplayController(
                            Size,
                            &ControllerKey);
 
-    /* FIXME: Add display peripheral (monitor) data */
+    /* Add display peripheral (monitor) data */
     if (VesaVersion != 0)
     {
         if (BiosIsVesaDdcSupported())
@@ -1664,6 +1664,8 @@ DetectDisplayController(
             if (BiosVesaReadEdid())
             {
                 TRACE("EDID data read successfully!\n");
+                if (((PULONG)BIOSCALLBUFFER)[0] == 0xFFFFFF00 && ((PULONG)BIOSCALLBUFFER)[1] == 0x00FFFFFF)
+                    FldrCreateMonitorKey(ControllerKey, (const UCHAR *)BIOSCALLBUFFER, "VBE Screen");
             }
         }
     }

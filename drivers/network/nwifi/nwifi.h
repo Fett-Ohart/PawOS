@@ -83,6 +83,8 @@ NdisCompleteUnbindAdapterEx(
 #define IEEE80211_FC0_SUBTYPE_MASK  0xF0
 #define IEEE80211_FC0_SUBTYPE_DATA  0x00
 #define IEEE80211_FC0_SUBTYPE_QOS   0x80
+#define IEEE80211_FC1_ORDER         0x80
+#define IEEE80211_QOS0_AMSDU        0x80
 
 #define IEEE80211_FC1_DIR_MASK      0x03
 #define IEEE80211_FC1_DIR_NODS      0x00    /* STA <-> STA (IBSS) */

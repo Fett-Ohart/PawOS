@@ -1,0 +1,42 @@
+; A pretend Wi-Fi card (WDI) on QEMU's "edu" device, for tests
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = "PawOS"
+DriverVer  = 12/31/2026,1.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+"PawOS tests" = Cards
+
+[Cards]
+"Pretend Wi-Fi card (WDI)" = Card.ndi,PCI\VEN_1234&DEV_11E8
+
+[Card.ndi.NT]
+Characteristics = 0x84
+BusType         = 5
+AddReg          = Card.Reg
+CopyFiles       = Card.Files
+
+[Card.Files]
+wdicard.sys
+
+[Card.Reg]
+HKR, Ndi,            Service,    0, "wdicard"
+HKR, Ndi\Interfaces, UpperRange, 0, "nativewifi"
+HKR, Ndi\Interfaces, LowerRange, 0, "wlan"
+
+[Card.ndi.NT.Services]
+AddService = wdicard, 0x00000002, Card.Service
+
+[Card.Service]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\wdicard.sys
+LoadOrderGroup = NDIS

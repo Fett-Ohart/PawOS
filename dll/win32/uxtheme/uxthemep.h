@@ -71,6 +71,7 @@ typedef struct _THEME_IMAGE {
     WCHAR name[MAX_PATH];
     HBITMAP image;
     BOOL hasAlpha;
+    int dpi;
 
     struct _THEME_IMAGE *next;
 } THEME_IMAGE, *PTHEME_IMAGE;
@@ -141,7 +142,12 @@ prepare_png_alpha(
     _In_ HBITMAP png,
     _Out_ BOOL* hasAlpha);
 #endif /* ENABLE_PNG_SUPPORT */
-HBITMAP MSSTYLES_LoadBitmap(PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha);
+HBITMAP MSSTYLES_LoadBitmap(PTHEME_CLASS tc, LPCWSTR lpFilename, int cells, BOOL vertical, BOOL* hasAlpha);
+
+/* art.c: the size of everything */
+int UXTHEME_GetDpi(void);
+int UXTHEME_Scale(int value);
+HBITMAP UXTHEME_LoadArt(HMODULE hTheme, LPCWSTR lpName, int dpi, int cells, BOOL vertical);
 
 HRESULT MSSTYLES_GetPropertyBool(PTHEME_PROPERTY tp, BOOL *pfVal);
 HRESULT MSSTYLES_GetPropertyColor(PTHEME_PROPERTY tp, COLORREF *pColor);
@@ -176,6 +182,7 @@ typedef struct _WND_DATA
 {
     HTHEME hthemeWindow;
     HTHEME hthemeScrollbar;
+    HTHEME hthemeTab; /* for the background of a dialog on a tab */
 
     RECT rcCaptionButtons[4];
     UINT lastHitTest;
@@ -247,9 +254,9 @@ typedef enum {
 
 #define HAS_MENU(hwnd,style)  ((((style) & (WS_CHILD | WS_POPUP)) != WS_CHILD) && GetMenu(hwnd))
 
-#define BUTTON_GAP_SIZE 2
+#define BUTTON_GAP_SIZE UXTHEME_Scale(2)
 
-#define MENU_BAR_ITEMS_SPACE (12)
+#define MENU_BAR_ITEMS_SPACE UXTHEME_Scale(12)
 
 #define SCROLL_TIMER   0                /* Scroll timer id */
 
@@ -263,7 +270,7 @@ typedef enum {
 #define SCROLL_REPEAT_DELAY  50
 
 /* Minimum size of the thumb in pixels */
-#define SCROLL_MIN_THUMB 6
+#define SCROLL_MIN_THUMB UXTHEME_Scale(6)
 
 /* Minimum size of the rectangle between the arrows */
 #define SCROLL_MIN_RECT  4
@@ -286,9 +293,21 @@ extern ATOM atWndContext;
 extern BOOL g_bThemeHooksActive;
 
 void UXTHEME_InitSystem(HINSTANCE hInst);
+void UXTHEME_SaveDarkMode(void);
 void UXTHEME_UnInitSystem(HINSTANCE hInst);
 void UXTHEME_LoadTheme(BOOL bLoad);
 BOOL UXTHEME_InConsoleServer(void);
+
+/* glass.c */
+void UXTHEME_GlassInit(void);
+void UXTHEME_GlassReset(void);
+BOOL UXTHEME_IsGlass(HTHEME hTheme, int iPartId, int iStateId);
+BOOL UXTHEME_IsWindowClass(HTHEME hTheme);
+void UXTHEME_DrawGlass(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, const RECT *prc, const POINT *pt);
+void UXTHEME_DrawGlassInWindow(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, const RECT *prc);
+void UXTHEME_DrawGlow(HDC hdc, const RECT *prc, COLORREF color, INT strength);
+void ThemeGlassFrameMoved(HWND hWnd);
+
 BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable);
 
 /* No alpha blending */

@@ -24,9 +24,12 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | Locker | `%SystemRoot%\PawGuard\Locker` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
+| How many folders are shared with the home network, for the firewall's text in the window | `HKLM\SYSTEM\CurrentControlSet\Services\pawshare\Parameters\Shares`, written by the Sharing tab |
 
 PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
-tests virus scanners with. The two engines are not on the disc yet, and neither are their signatures.
+tests virus scanners with. The two engines are built separately and only
+get onto the disc if CMake is told where they are: `-DPAWGUARD_ENGINES=<folder>`. Whoever hands out such a disc
+must hand out the source of the engines and their libraries beside it. Their signatures are never on the disc.
 
 ## The two engines
 
@@ -59,7 +62,7 @@ every file, and jumped all over the memory to compare patterns. On the same Linu
 
 2,124 files, half of them made to match signatures, got the same answer from both.
 
-"Use less memory" in the window (off unless someone turns it on) starts ClamAV without the pattern signatures of its daily
+"Use less memory" in the window (off unless someone turns it on, on by itself with less than 6 GB of memory) starts ClamAV without the pattern signatures of its daily
 list. In an emulated PC that took it from 1,097 to 424 MB and from 3.63 to 3.35 million signatures. The ones left out are
 the newer patterns, which also catch slightly changed copies, so it is a real loss.
 
@@ -76,7 +79,8 @@ A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without i
 
 Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
 own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
-internet it tries again about every hour. There is no card and no question.
+internet it tries again about every hour, and every 8 to 15 minutes as long as a PC has no list at all. There is no card
+and no question. Until the first list is there, the window says "Almost ready" instead of "You're safe".
 
 - `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
   usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no
@@ -166,7 +170,14 @@ Promises to the user, which every change has to keep:
 
 - The notes stay on this PC. `pawguard.exe` has no network code, and must not get any.
 - No contents of files or windows, no keys pressed, no websites, no times of the day.
-- The user sees all notes in the window and can erase one or all, from the disk too. They are plain text, in
+- The user sees all notes in the window, can take out one, and can **scrub** everything: the notes (memory and disk), every
+  "It's fine", and the dog's lines under "Lately" of that user. `...\Parameters\TakenOut` stays, it is there to put things back.
+  When the dog or its learning is switched off, a small tip asks about the scrub. Ignoring it keeps everything.
+- Switched off means off: the driver stops listening to starts and throws away what it still had.
+- A scrub can't reach into backups and paw prints (Btrfs snapshots) made before, and the window says so. The file is filled
+  with zeros before it is deleted, but Btrfs, SSDs and the registry may keep old blocks until they are needed for something else.
+  Seen in QEMU on Btrfs: no file or window shows the notes any more, but a search through the raw drive still found a line.
+- The notes are plain text, in
   `%SystemRoot%\PawGuard\Dog\notes.txt`, for administrators and the system only.
 
 What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
