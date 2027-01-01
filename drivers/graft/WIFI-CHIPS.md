@@ -57,7 +57,10 @@ The registry value `Options` comes after them, so it can say otherwise.
 **A driver that takes PawOS down steps aside** (`core/guard_nt.c`, every network driver): a small file, `system32\drivers\NAME.starting`, goes onto the disk before the card
 is touched and comes off after a quiet minute, an orderly failure or a shutdown. A file and not the registry, because at a normal start drivers come before the registry may be
 written. A note found at the start is a strike: the driver stays off this time and tries again the next. After three in a row it stays off
-until somebody deletes `Strikes` in the driver's registry key. On a stick or a disc, which forget everything, drivers marked `CAREFUL` stay off.
+until somebody deletes `Strikes` in the driver's registry key. On a live stick, which forgets its registry, the strikes lie in `NAME.strikes` beside the note; delete that file to try again. A disc can't be written, so nothing is guarded there.
+Drivers marked `CAREFUL` stay off on sticks and discs. `-DGRAFT_ALL_ON=ON` lifts that for a test stick and gives every driver a log, `\SystemRoot\pawgrafts-NAME.log`.
+`NOGRAFT` among the start menu's options keeps them all off. `NAME.satout` says that a driver stayed off because of a note; it goes away after a good start.
+Notes stay for a minute, so a freeze in the first minute counts for every driver that started then.
 
 Seen on PawOS installed on a Btrfs disk, with a pretend radio told to crash (`fall=1`): crash, desktop, crash, desktop, crash, desktop, then it stayed off for good.
 
@@ -156,3 +159,9 @@ In QEMU with PawOS 6e52b7ee95f: WPA3 (4 cores), WPA2 (2 cores) and `lxe1000e` (2
 `lxbrcmfmac` as 14e4:43ec and `lxbrcmsmac` as 14e4:4727 on the practice card, `lxbrcmfmacu` as a pretend stick 0a5c:bd27: right driver, no sense from the "chip", left cleanly.
 
 PawOS also has its own old driver for the Intel 82574L (`nete1000e.inf`, an exact match), so it wins over `lxe1000e` there, and in the same QEMU it got no address.
+
+## The files for Setup's box "proprietary drivers"
+
+`tools/wifi-firmware.py LINUX-FIRMWARE.git OUT REGULATORY.DB ITS-LICENCE` gathers the files (295 and their licences) and writes two lists: `wifi-files.txt` (target below
+`system32\drivers\firmware`, size, SHA-256, drivers, place in linux-firmware, licences) and `wifi-cards.txt` (driver, hardware id, from our .inf files). They lie outside the repository, in a folder "PawOS Extras".
+A driver asks for its file once, when it starts: copy the files before the cards are installed, or restart afterwards. MediaTek's stay separate files, never part of `reactos.cab`.

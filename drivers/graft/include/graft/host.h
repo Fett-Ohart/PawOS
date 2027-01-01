@@ -51,6 +51,8 @@ BORDER void  host_log(const char *line);
 #ifndef __KERNEL__
 void host_log_open(void *registry_path); /* DriverEntry's second parameter; the value LogFile there names the file */
 void host_log_close(void);
+/* Every text value of the subkey StartValues, from the key that host_log_open got */
+void host_start_values(void (*each)(const char *name, const char *text));
 int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size); /* 1: found */
 struct kpi_pci_info;
 void *host_irq_start(void *owner, struct kpi_pci_info *info, int number, void **dev); /* core/interrupt_nt.c. Interrupts reach Linux once *dev is filled */
@@ -212,6 +214,9 @@ BORDER void kpi_drm_off(void *kpi);                                  /* NT doesn
 struct pawdoor_info;
 struct kpi_map { void *cookie; h_u64 *pfns; unsigned int count; int cache; int is_io; };
 BORDER int kpi_door_info(int card, struct pawdoor_info *out);        /* card 0, 1, ... below 0: no such card */
+/* The card's own small text files by name, as on Linux. Read: how many letters. Write: 0. Unknown name: -2 */
+BORDER int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program);
+BORDER int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program);
 BORDER int kpi_door_open(int card, int card_node, h_u32 pid, const char *name, void **door);
 BORDER long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32 pid, const char *name);
 BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);

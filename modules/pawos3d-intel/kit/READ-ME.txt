@@ -1,8 +1,9 @@
-PAW-INTEL (December 31, 2026, evening)
+PAW-INTEL (December 31, 2026, second version)
 The open Intel graphics driver from Linux 7.4, and the 3D part that belongs to it, for PawOS.
 For PCs with Intel graphics from about 2015 to 2023 (i915), such as the laptop with the i5-10300H.
 
-Honest state: it has run on a pretend Intel laptop in a virtual PC, which can't draw. It has never met a real one.
+Honest state: on a real laptop the first version started completely, then the picture stood still. This version switches off two power savers
+that keep showing an old picture. That is the likeliest cause, not yet proven on a real one.
 If a cube spins here, it's the first picture a real Intel chip draws for PawOS. It may well not work the first time.
 Nothing in here starts by itself, and after a restart everything is as before.
 
@@ -16,7 +17,7 @@ restart PawOS between them.
 2. Double-click 2-cubes. Three cubes, one after the other. Look at the colors and the speed.
 3. Whatever happened: send intel-log.txt and intel-cubes.txt from this folder.
 
-Froze or went black? Hold the power button for ten seconds. Start PawOS again and try 3-start-intel-talkative instead
+Froze or went black? Press Caps Lock twice, wait a minute, then hold the power button for ten seconds. Start PawOS again and try 3-start-intel-talkative instead
 of 1. It writes down much more, and that log says where it stopped.
 
 To remove everything: restart PawOS and delete this folder.

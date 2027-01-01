@@ -127,7 +127,38 @@ int host_registry_text(void *registry_path, const unsigned short *name, char *te
     return 1;
 }
 
-/* The value LogFile in the driver's own registry key says where. Without it there is no file. */
+static UNICODE_STRING OwnKey; /* the driver's own registry key */
+
+void host_start_values(void (*each)(const char *name, const char *text))
+{
+    WCHAR wide[300];
+    UNICODE_STRING us = { 0, sizeof(wide), wide };
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG_PTR room[70];
+    PKEY_VALUE_FULL_INFORMATION v = (PVOID)room;
+    char name[64], text[64];
+    ULONG n, i, at;
+
+    if (!OwnKey.Buffer) return;
+    if (!NT_SUCCESS(RtlAppendUnicodeStringToString(&us, &OwnKey)) || !NT_SUCCESS(RtlAppendUnicodeToString(&us, L"\\StartValues"))) return;
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
+    for (at = 0; at < 32; at++)
+    {
+        NTSTATUS Status = ZwEnumerateValueKey(key, at, KeyValueFullInformation, v, sizeof(room), &n);
+        if (Status == STATUS_NO_MORE_ENTRIES) break;
+        if (!NT_SUCCESS(Status) || v->Type != REG_SZ || v->NameLength / 2 >= sizeof(name) || v->DataLength / 2 > sizeof(text)) continue;
+        for (i = 0; i < v->NameLength / 2; i++) name[i] = (char)v->Name[i];
+        name[i] = 0;
+        for (i = 0; i < v->DataLength / 2 && i + 1 < sizeof(text); i++) text[i] = (char)((PWSTR)((PCHAR)v + v->DataOffset))[i];
+        text[i] = 0;
+        each(name, text);
+    }
+    ZwClose(key);
+}
+
+/* The value LogFile in the driver's own registry key says where. Without it there is no file, but GRAFT_ALL_ON has one for each driver: \SystemRoot\pawgrafts-NAME.log */
 void host_log_open(void *registry_path)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"LogFile"), path;
@@ -138,13 +169,39 @@ void host_log_open(void *registry_path)
     PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
     ULONG n;
 
+    if (!OwnKey.Buffer && (OwnKey.Buffer = ExAllocatePoolWithTag(NonPagedPool, ((PUNICODE_STRING)registry_path)->Length, 'yKrG')))
+    {
+        OwnKey.MaximumLength = ((PUNICODE_STRING)registry_path)->Length;
+        RtlCopyUnicodeString(&OwnKey, registry_path);
+    }
+
     InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     if (LogFile || !NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
     if (!NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ || v->DataLength < 4) v = NULL;
     ZwClose(key);
-    if (!v) return;
-    path.Buffer = (PWSTR)v->Data;
-    path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    if (v)
+    {
+        path.Buffer = (PWSTR)v->Data;
+        path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    }
+    else
+    {
+#ifdef GRAFT_ALL_ON
+        static WCHAR own[120];
+        UNICODE_STRING service = *(PUNICODE_STRING)registry_path;
+        for (n = service.Length / sizeof(WCHAR); n && service.Buffer[n - 1] != L'\\'; n--) ;
+        service.Buffer += n;
+        service.Length -= (USHORT)(n * sizeof(WCHAR));
+        path.Buffer = own;
+        path.Length = 0;
+        path.MaximumLength = sizeof(own);
+        RtlAppendUnicodeToString(&path, L"\\SystemRoot\\pawgrafts-");
+        RtlAppendUnicodeStringToString(&path, &service);
+        RtlAppendUnicodeToString(&path, L".log");
+#else
+        return;
+#endif
+    }
 
     KeInitializeSpinLock(&LogLock);
     KeInitializeMutex(&LogTurn, 0);
@@ -169,6 +226,8 @@ void host_log_open(void *registry_path)
 void host_log_close(void)
 {
     HANDLE file = LogFile;
+    if (OwnKey.Buffer) ExFreePoolWithTag(OwnKey.Buffer, 'yKrG');
+    OwnKey.Buffer = NULL;
     if (!file) return;
     if (LogWriter)
     {

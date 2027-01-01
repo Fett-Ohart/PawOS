@@ -882,6 +882,26 @@ InstallBootDevices(
 }
 
 
+/* A maker's driver that only shows at the start that it can't run: PawOS's own takes over (newdev) */
+static VOID
+CheckDrivers(VOID)
+{
+    WCHAR CommandLine[] = L"rundll32.exe newdev.dll,CheckDrivers";
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
+        return;
+    }
+    CloseHandle(ProcessInfo.hProcess);
+    CloseHandle(ProcessInfo.hThread);
+}
+
+
 /* Loop to install all queued devices installations */
 DWORD
 WINAPI
@@ -942,6 +962,9 @@ Step2:
     WaitForSingleObject(hInstallEvent, INFINITE);
 
     BOOL showWizard = !SetupIsActive() && !IsConsoleBoot();
+
+    if (!SetupIsActive())
+        CheckDrivers();
 
     while (TRUE)
     {

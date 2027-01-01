@@ -1101,6 +1101,82 @@ static UINT HANDLE_CustomType2( MSIPACKAGE *package, const WCHAR *source, const 
     return wait_process_handle( package, type, handle, action );
 }
 
+/* A big package can bring a program that installs further packages once the big
+ * one is done. It gets the handle of the installation as its first argument. */
+UINT msi_run_embedded_chainer( MSIPACKAGE *package )
+{
+    const WCHAR *key, *cond, *source;
+    WCHAR *cmdline = NULL, *prop = NULL, *arg;
+    const WCHAR *exe = NULL;
+    MSIBINARY *binary;
+    MSIQUERY *view;
+    MSIRECORD *row;
+    MSIFILE *file;
+    HANDLE handle;
+    int type, len;
+    UINT r;
+
+    if (MSI_OpenQuery( package->db, &view, L"SELECT * FROM `MsiEmbeddedChainer`" )) return ERROR_SUCCESS;
+    if (MSI_ViewExecute( view, NULL ))
+    {
+        msiobj_release( &view->hdr );
+        return ERROR_SUCCESS;
+    }
+
+    /* only one of them runs: the first whose condition holds */
+    while (!(r = MSI_ViewFetch( view, &row )))
+    {
+        cond = MSI_RecordGetString( row, 2 );
+        if (!cond || !*cond || MSI_EvaluateConditionW( package, cond ) == MSICONDITION_TRUE) break;
+        msiobj_release( &row->hdr );
+    }
+    MSI_ViewClose( view );
+    msiobj_release( &view->hdr );
+    if (r) return ERROR_SUCCESS;
+
+    key = MSI_RecordGetString( row, 1 );
+    source = MSI_RecordGetString( row, 4 );
+    type = MSI_RecordGetInteger( row, 5 );
+    deformat_string( package, MSI_RecordGetString( row, 3 ), &cmdline );
+
+    switch (type & CUSTOM_ACTION_TYPE_MASK)
+    {
+    case 2: /* EXE file stored in a Binary table stream */
+        if (source && (binary = get_temp_binary( package, source ))) exe = binary->tmpfile;
+        break;
+    case 18: /* EXE file installed with package */
+        if (source && (file = msi_get_loaded_file( package, source ))) exe = file->TargetPath;
+        break;
+    case 50: /* EXE file specified by a property value */
+        exe = prop = msi_dup_property( package->db, source );
+        break;
+    default:
+        FIXME( "unhandled chainer type %d\n", type );
+        break;
+    }
+
+    r = ERROR_INSTALL_FAILURE;
+    if (!exe) ERR( "can't find chainer %s\n", debugstr_w(key) );
+    else
+    {
+        len = (cmdline ? lstrlenW( cmdline ) : 0) + 12;
+        if ((arg = malloc( len * sizeof(WCHAR) )))
+        {
+            swprintf( arg, len, L"%lu %s", msi_create_transaction_id( package->ui_level ), cmdline ? cmdline : L"" );
+            TRACE( "exe %s arg %s\n", debugstr_w(exe), debugstr_w(arg) );
+            handle = execute_command( exe, arg, L"C:\\" );
+            free( arg );
+            if (handle != INVALID_HANDLE_VALUE &&
+                !wait_process_handle( package, msidbCustomActionTypeExe, handle, key )) r = ERROR_SUCCESS;
+        }
+    }
+
+    free( prop );
+    free( cmdline );
+    msiobj_release( &row->hdr );
+    return r;
+}
+
 static UINT HANDLE_CustomType17( MSIPACKAGE *package, const WCHAR *source, const WCHAR *target,
                                  INT type, const WCHAR *action )
 {

@@ -168,8 +168,8 @@ static void give(struct screen *s, struct drm_connector *con, struct drm_crtc *c
 }
 
 /*
- * Which monitors are there? A monitor gets the screen that its socket had before. But if NT draws to a screen that nobody can see
- * because its cable is out, a monitor that just came takes over, as when somebody plugs the only cable into another socket.
+ * Which monitors are there? A monitor gets the screen that its socket had before. NT hears of every change and moves the desktop
+ * itself if the only screen in use lost its monitor.
  * Returns how many there are, below 0: Linux's error.
  */
 static int find_monitors(struct card *c)
@@ -180,7 +180,6 @@ static int find_monitors(struct card *c)
 	struct drm_mode_set *set;
 	struct screen *s, *t;
 	int i, n = 0, was = 0, err = drm_client_modeset_probe(cl, 0, 0);
-	bool seen = false;
 
 	mutex_lock(&cl->modeset_mutex);
 	for (set = cl->modesets; set->crtc; set++) {
@@ -198,26 +197,16 @@ static int find_monitors(struct card *c)
 
 	for_each_screen(s, c) { was |= s->here << (s - c->screen); s->here = false; }
 	for (i = 0; i < n; i++)
-		for_each_screen(s, c) if (s->con == con[i]) { give(s, con[i], crtc[i]); seen |= wanted(s); }
+		for_each_screen(s, c) if (s->con == con[i]) { give(s, con[i], crtc[i]); }
 	for (i = 0; i < n; i++) { /* new ones */
 		bool known = false;
 		for_each_screen(s, c) known |= s->here && s->con == con[i];
 		if (known) continue;
 		t = NULL;
-		for_each_screen(s, c) if (!s->here && wanted(s)) { t = s; break; }
-		if (!t) for_each_screen(s, c) if (!s->con) { t = s; break; }
+		for_each_screen(s, c) if (!s->con) { t = s; break; }
 		if (!t) for_each_screen(s, c) if (!s->here) { t = s; break; }
 		if (!t) { printk("graft: no room for another monitor at %s\n", con[i]->name); continue; }
 		give(t, con[i], crtc[i]);
-		seen |= wanted(t);
-	}
-	if (!seen) for_each_screen(s, c) {
-		if (s->here || !wanted(s)) continue;
-		for_each_screen(t, c) if (t->here) break;
-		if (t == c->screen + c->screens) break;
-		swap(s->con, t->con); swap(s->crtc, t->crtc); swap(s->here, t->here);
-		s->cold = false;
-		break;
 	}
 	for_each_screen(s, c) if (!s->here && was >> (s - c->screen) & 1 && s->lit) s->cold = true;
 	for (i = 0; i < n; i++) drm_connector_put(con[i]);
