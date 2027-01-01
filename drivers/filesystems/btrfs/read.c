@@ -2768,6 +2768,9 @@ typedef struct {
     uint64_t ed_size;
     uint64_t ed_offset;
     uint64_t ed_num_bytes;
+    uint64_t ed_addr;
+    uint64_t ed_ram_bytes;
+    void* ed_csum; // belongs to the extent, not to us
 } read_part_extent;
 
 typedef struct {
@@ -2795,7 +2798,158 @@ typedef struct {
     void* data;
     unsigned int offset;
     size_t length;
+    read_part_extent keep; // ed_csum is NULL if it's not worth keeping
+    uint8_t compression;
 } comp_calc_job;
+
+/* Files are packed in pieces of 128 KB, but programs and the cache ask for 64 KB or less at a time.
+ * Without these, every such question read and unpacked the whole piece again. A piece is only used
+ * again if its place, its size and all its checksums are the same, so nobody has to tell us when
+ * something else gets written there. */
+#define KEPT_EXTENTS 128 // 16 MB, if the PC has enough of it
+
+typedef struct {
+    device_extension* Vcb;
+    uint64_t addr;
+    uint64_t size;
+    uint32_t ram_bytes;
+    uint32_t csum_len;
+    uint32_t last_used;
+    uint8_t compression;
+    LONG refcount; // one is for being in the table
+    uint8_t* csum;
+    uint8_t* data;
+} kept_extent;
+
+static FAST_MUTEX kept_lock;
+static kept_extent* kept_extents[KEPT_EXTENTS];
+static uint32_t kept_turn;
+static unsigned int num_kept;
+
+void init_kept_extents() {
+    PPHYSICAL_MEMORY_RANGE ranges = MmGetPhysicalMemoryRanges();
+    uint64_t memory = 0;
+
+    ExInitializeFastMutex(&kept_lock);
+
+    // not MmQuerySystemSize, for that one every PC with 32 MB is a large one
+    if (ranges) {
+        for (unsigned int i = 0; ranges[i].NumberOfBytes.QuadPart != 0; i++) {
+            memory += ranges[i].NumberOfBytes.QuadPart;
+        }
+
+        ExFreePool(ranges);
+    }
+
+    if (memory >= 0xe0000000) // 4 GB, the firmware keeps some
+        num_kept = KEPT_EXTENTS;
+    else if (memory >= 0x60000000)
+        num_kept = KEPT_EXTENTS / 4;
+    else
+        num_kept = KEPT_EXTENTS / 16;
+}
+
+static void release_kept_extent(kept_extent* ke) {
+    if (InterlockedDecrement(&ke->refcount) == 0) {
+        ExFreePool(ke->data);
+        ExFreePool(ke);
+    }
+}
+
+void forget_kept_extents(_In_opt_ device_extension* Vcb) {
+    for (unsigned int i = 0; i < num_kept; i++) {
+        kept_extent* ke;
+
+        ExAcquireFastMutex(&kept_lock);
+
+        ke = kept_extents[i];
+
+        if (ke && (!Vcb || ke->Vcb == Vcb))
+            kept_extents[i] = NULL;
+        else
+            ke = NULL;
+
+        ExReleaseFastMutex(&kept_lock);
+
+        if (ke)
+            release_kept_extent(ke);
+    }
+}
+
+// Copies outside of the lock: the target may have to be paged in first, and that can end up here again
+static bool read_kept_extent(device_extension* Vcb, uint8_t compression, const read_part_extent* ext, uint8_t* data, uint32_t offset, uint32_t length) {
+    uint32_t csum_len = (uint32_t)((ext->ed_size >> Vcb->sector_shift) * Vcb->csum_size);
+    kept_extent* ke = NULL;
+
+    ExAcquireFastMutex(&kept_lock);
+
+    for (unsigned int i = 0; i < num_kept; i++) {
+        kept_extent* ke2 = kept_extents[i];
+
+        if (ke2 && ke2->addr == ext->ed_addr && ke2->Vcb == Vcb && ke2->size == ext->ed_size && ke2->ram_bytes == ext->ed_ram_bytes &&
+            ke2->compression == compression && ke2->csum_len == csum_len && RtlCompareMemory(ke2->csum, ext->ed_csum, csum_len) == csum_len) {
+            ke = ke2;
+            ke->last_used = ++kept_turn;
+            InterlockedIncrement(&ke->refcount);
+            break;
+        }
+    }
+
+    ExReleaseFastMutex(&kept_lock);
+
+    if (!ke)
+        return false;
+
+    RtlCopyMemory(data, ke->data + offset, length);
+    release_kept_extent(ke);
+
+    return true;
+}
+
+// Takes over decomp, if it returns true
+static bool keep_extent(device_extension* Vcb, uint8_t compression, const read_part_extent* ext, uint8_t* decomp) {
+    uint32_t csum_len = (uint32_t)((ext->ed_size >> Vcb->sector_shift) * Vcb->csum_size);
+    unsigned int slot = 0;
+    kept_extent *ke, *old;
+
+    ke = ExAllocatePoolWithTag(PagedPool, sizeof(kept_extent) + csum_len, ALLOC_TAG);
+    if (!ke)
+        return false;
+
+    ke->Vcb = Vcb;
+    ke->addr = ext->ed_addr;
+    ke->size = ext->ed_size;
+    ke->ram_bytes = (uint32_t)ext->ed_ram_bytes;
+    ke->csum_len = csum_len;
+    ke->compression = compression;
+    ke->refcount = 1;
+    ke->csum = (uint8_t*)&ke[1];
+    ke->data = decomp;
+    RtlCopyMemory(ke->csum, ext->ed_csum, csum_len);
+
+    ExAcquireFastMutex(&kept_lock);
+
+    for (unsigned int i = 0; i < num_kept; i++) {
+        if (!kept_extents[i] || (kept_extents[i]->addr == ke->addr && kept_extents[i]->Vcb == Vcb)) {
+            slot = i;
+            break;
+        }
+
+        if (kept_turn - kept_extents[i]->last_used > kept_turn - kept_extents[slot]->last_used)
+            slot = i;
+    }
+
+    old = kept_extents[slot];
+    ke->last_used = ++kept_turn;
+    kept_extents[slot] = ke;
+
+    ExReleaseFastMutex(&kept_lock);
+
+    if (old)
+        release_kept_extent(old);
+
+    return true;
+}
 
 __attribute__((nonnull(1, 2)))
 NTSTATUS read_file(fcb* fcb, uint8_t* data, uint64_t start, uint64_t length, ULONG* pbr, PIRP Irp) {
@@ -2952,6 +3106,33 @@ NTSTATUS read_file(fcb* fcb, uint8_t* data, uint64_t start, uint64_t length, ULO
                 case BTRFS_FILE_EXTENT_REG:
                 {
                     read_part* rp;
+                    read_part_extent rpe;
+
+                    rpe.off = start + bytes_read - ext->offset;
+                    rpe.ed_offset = ed->offset;
+                    rpe.ed_size = ed->disk_num_bytes;
+                    rpe.ed_num_bytes = ed->num_bytes;
+                    rpe.ed_addr = ed->disk_bytenr;
+                    rpe.ed_ram_bytes = ed->ram_bytes;
+                    rpe.ed_csum = NULL;
+
+                    if ((ed->compression == BTRFS_COMPRESS_ZLIB || ed->compression == BTRFS_COMPRESS_ZSTD) && ext->csum &&
+                        ed->ram_bytes <= COMPRESSED_EXTENT_SIZE && ed->disk_num_bytes <= COMPRESSED_EXTENT_SIZE &&
+                        ed->offset <= ed->ram_bytes && ed->num_bytes <= ed->ram_bytes - ed->offset) {
+                        uint32_t read = (uint32_t)min(len - rpe.off, length);
+
+                        rpe.ed_csum = ext->csum;
+
+                        if (read_kept_extent(fcb->Vcb, ed->compression, &rpe, data + bytes_read, (uint32_t)(ed->offset + rpe.off), read)) {
+                            bytes_read += read;
+                            length -= read;
+                            break;
+                        }
+
+                        // whoever reads all of it at once won't come back for the rest
+                        if (read == ed->num_bytes)
+                            rpe.ed_csum = NULL;
+                    }
 
                     rp = ExAllocatePoolWithTag(pool_type, sizeof(read_part), ALLOC_TAG);
                     if (!rp) {
@@ -2961,7 +3142,7 @@ NTSTATUS read_file(fcb* fcb, uint8_t* data, uint64_t start, uint64_t length, ULO
                     }
 
                     rp->mdl = (Irp && Irp->MdlAddress) ? true : false;
-                    rp->extents[0].off = start + bytes_read - ext->offset;
+                    rp->extents[0] = rpe;
                     rp->bumpoff = 0;
                     rp->num_extents = 1;
                     rp->csum_free = false;
@@ -3025,9 +3206,6 @@ NTSTATUS read_file(fcb* fcb, uint8_t* data, uint64_t start, uint64_t length, ULO
 
                     rp->data = data + bytes_read;
                     rp->compression = ed->compression;
-                    rp->extents[0].ed_offset = ed->offset;
-                    rp->extents[0].ed_size = ed->disk_num_bytes;
-                    rp->extents[0].ed_num_bytes = ed->num_bytes;
 
                     InsertTailList(&read_parts, &rp->list_entry);
 
@@ -3230,6 +3408,9 @@ nextitem:
                 else
                     outlen = min(rp->read, (uint32_t)(rp->extents[i].ed_num_bytes - rp->extents[i].off));
 
+                if (rp->extents[i].ed_csum)
+                    outlen = (ULONG)rp->extents[i].ed_ram_bytes;
+
                 decomp = ExAllocatePoolWithTag(pool_type, outlen, ALLOC_TAG);
                 if (!decomp) {
                     ERR("out of memory\n");
@@ -3249,6 +3430,8 @@ nextitem:
 
                 ccj->data = rp->data;
                 ccj->decomp = decomp;
+                ccj->keep = rp->extents[i];
+                ccj->compression = rp->compression;
 
                 ccj->offset = off2;
                 ccj->length = (size_t)min(rp->read, rp->extents[i].ed_num_bytes - rp->extents[i].off);
@@ -3297,8 +3480,11 @@ nextitem:
             Status = ccj->cj->Status;
 
         RtlCopyMemory(ccj->data, (uint8_t*)ccj->decomp + ccj->offset, ccj->length);
-        ExFreePool(ccj->decomp);
 
+        if (!ccj->keep.ed_csum || !NT_SUCCESS(ccj->cj->Status) || !keep_extent(fcb->Vcb, ccj->compression, &ccj->keep, ccj->decomp))
+            ExFreePool(ccj->decomp);
+
+        ExFreePool(ccj->cj);
         ExFreePool(ccj);
     }
 

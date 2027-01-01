@@ -74,6 +74,11 @@ if(MSVC)
     target_compile_options(btrfs PRIVATE /wd4267)
 endif()
 
+if(NOT MSVC)
+    # Every file goes through these, so they are worth the full treatment in all builds
+    set_source_files_properties(${ZSTD_SRC_FILES} xxhash.c sha256.c PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
+
 add_definitions(-D__KERNEL__)
 set_module_type(btrfs kernelmodedriver)
 target_link_libraries(btrfs rtlver zlib_solo chkstk wdmguid ${PSEH_LIB})

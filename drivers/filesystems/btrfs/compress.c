@@ -673,6 +673,49 @@ static void zstd_free(void* opaque, void* address) {
     ExFreePool(address);
 }
 
+/* Making a zstd stream takes longer than using it on a small piece: it is a few hundred KB of fresh
+ * memory each time. So a few idle ones are kept for the next read or write. */
+#define IDLE_STREAMS 8
+
+static ZSTD_DStream* idle_dstreams[IDLE_STREAMS];
+static ZSTD_CStream* idle_cstreams[IDLE_STREAMS];
+
+static void* take_idle_stream(void** idle) {
+    for (unsigned int i = 0; i < IDLE_STREAMS; i++) {
+        void* stream = InterlockedExchangePointer(&idle[i], NULL);
+
+        if (stream)
+            return stream;
+    }
+
+    return NULL;
+}
+
+static bool keep_idle_stream(void** idle, void* stream) {
+    for (unsigned int i = 0; i < IDLE_STREAMS; i++) {
+        if (!InterlockedCompareExchangePointer(&idle[i], stream, NULL))
+            return true;
+    }
+
+    return false;
+}
+
+static void done_with_cstream(ZSTD_CStream* stream) {
+    if (ZSTD_isError(ZSTD_CCtx_reset(stream, ZSTD_reset_session_and_parameters)) ||
+        !keep_idle_stream((void**)idle_cstreams, stream))
+        ZSTD_freeCStream(stream);
+}
+
+void free_idle_streams() {
+    void* stream;
+
+    while ((stream = take_idle_stream((void**)idle_dstreams)))
+        ZSTD_freeDStream(stream);
+
+    while ((stream = take_idle_stream((void**)idle_cstreams)))
+        ZSTD_freeCStream(stream);
+}
+
 NTSTATUS zstd_decompress(uint8_t* inbuf, uint32_t inlen, uint8_t* outbuf, uint32_t outlen) {
     NTSTATUS Status;
     ZSTD_DStream* stream;
@@ -680,7 +723,10 @@ NTSTATUS zstd_decompress(uint8_t* inbuf, uint32_t inlen, uint8_t* outbuf, uint32
     ZSTD_inBuffer input;
     ZSTD_outBuffer output;
 
-    stream = ZSTD_createDStream_advanced(zstd_mem);
+    stream = take_idle_stream((void**)idle_dstreams);
+
+    if (!stream)
+        stream = ZSTD_createDStream_advanced(zstd_mem);
 
     if (!stream) {
         ERR("ZSTD_createDStream failed.\n");
@@ -719,7 +765,8 @@ NTSTATUS zstd_decompress(uint8_t* inbuf, uint32_t inlen, uint8_t* outbuf, uint32
     Status = STATUS_SUCCESS;
 
 end:
-    ZSTD_freeDStream(stream);
+    if (!NT_SUCCESS(Status) || !keep_idle_stream((void**)idle_dstreams, stream))
+        ZSTD_freeDStream(stream);
 
     return Status;
 }
@@ -809,7 +856,10 @@ NTSTATUS zstd_compress(uint8_t* inbuf, uint32_t inlen, uint8_t* outbuf, uint32_t
     ZSTD_outBuffer output;
     ZSTD_compressionParameters cparams;
 
-    stream = ZSTD_createCStream_advanced(zstd_mem);
+    stream = take_idle_stream((void**)idle_cstreams);
+
+    if (!stream)
+        stream = ZSTD_createCStream_advanced(zstd_mem);
 
     if (!stream) {
         ERR("ZSTD_createCStream failed.\n");
@@ -867,7 +917,7 @@ NTSTATUS zstd_compress(uint8_t* inbuf, uint32_t inlen, uint8_t* outbuf, uint32_t
         return STATUS_INTERNAL_ERROR;
     }
 
-    ZSTD_freeCStream(stream);
+    done_with_cstream(stream);
 
     if (input.pos < input.size) // output would be larger than input
         *space_left = 0;

@@ -375,6 +375,9 @@ static void __stdcall DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
         ExFreePool(gm);
     }
 
+    forget_kept_extents(NULL);
+    free_idle_streams();
+
     // FIXME - free volumes and their devpaths
 
 #ifdef _DEBUG
@@ -2242,6 +2245,8 @@ void uninit(_In_ device_extension* Vcb) {
     ExDeleteResourceLite(&Vcb->fcb_lock);
     ExDeleteResourceLite(&Vcb->fileref_lock);
     ExDeleteResourceLite(&Vcb->load_lock);
+    forget_kept_extents(Vcb);
+
     ExDeleteResourceLite(&Vcb->tree_lock);
     ExDeleteResourceLite(&Vcb->chunk_lock);
     ExDeleteResourceLite(&Vcb->dirty_fcbs_lock);
@@ -6752,6 +6757,8 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
     }
 
     drvobj = DriverObject;
+
+    init_kept_extents();
 
     DriverObject->DriverUnload = DriverUnload;
 
