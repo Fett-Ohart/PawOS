@@ -199,10 +199,27 @@ StartNotice(
     }
 }
 
+/* umpnpmgr notes this when it tries a device once more because other INF files are here */
+static BOOL
+ToldBefore(
+    _In_ PDEVINSTDATA DevInstData)
+{
+    WCHAR Key[MAX_PATH] = L"SYSTEM\\CurrentControlSet\\Enum\\";
+    DWORD Length = lstrlenW(Key);
+
+    return SetupDiGetDeviceInstanceIdW(DevInstData->hDevInfo, &DevInstData->devInfoData,
+                                       Key + Length, ARRAYSIZE(Key) - Length, NULL) &&
+           SHGetValueW(HKEY_LOCAL_MACHINE, Key, L"PawInfFilesSeen", NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
 VOID
 ShowDeviceNotice(
     _In_ PDEVINSTDATA DevInstData)
 {
+    /* Once is enough: not again after every update */
+    if (ToldBefore(DevInstData))
+        return;
+
     StartNotice(DevInstData, FALSE);
 }
 

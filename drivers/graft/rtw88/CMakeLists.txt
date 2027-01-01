@@ -1,7 +1,9 @@
+# PROVEN: RTL8822CE joined a real network in an HP laptop on December 31, 2026
 add_grafted_wifi_driver(lxrtw88
     DESCRIPTION "Realtek Wi-Fi (Linux rtw88), grafted"
     RC lxrtw88.rc
     INF netlxrtw88.inf
+    PROVEN
     OPTIONS "disable_aspm=1 disable_lps_deep=1"
     FAMILY net wifi
     LINUX

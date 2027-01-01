@@ -51,12 +51,31 @@ static int put(const char *file, const char *text, int add)
     return n == strlen(text);
 }
 static int there(const char *file) { return GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES; }
+/* Breaks the line between words, not in the middle of one */
+static void show(const char *t)
+{
+    CONSOLE_SCREEN_BUFFER_INFO c;
+    int room = 78;
+
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &c) && c.dwSize.X > 30) room = c.dwSize.X - 2;
+    while ((int)strlen(t) > room)
+    {
+        int n = room;
+
+        while (n > 0 && t[n] != ' ') n--;
+        if (!n) break;
+        printf(" %.*s\n", n, t);
+        t += n + 1;
+    }
+    printf(" %s\n", t);
+}
+
 /* On the screen and into logs\grafts.txt */
 static void say(const char *format, ...)
 {
     char t[900], line[1000]; SYSTEMTIME s; va_list a;
     va_start(a, format); vsnprintf(t, sizeof t, format, a); va_end(a);
-    printf(" %s\n", t);
+    show(t);
     GetLocalTime(&s);
     snprintf(line, sizeof line, "%04d-%02d-%02d %02d:%02d:%02d  %s\r\n", s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond, t);
     put(at("logs\\%s", "grafts.txt"), line, 1);
@@ -289,7 +308,7 @@ int main(int c, char **v)
     if (!found) say("No graphics chip here that the grafts know.");
     printf("\n Everything is written down in %s\\logs\n This window closes by itself.\n", here);
     if (!last) { key(" ", off ? 40 : 20); return 0; }
-    printf(" Please leave PawOS on for three minutes. Otherwise the last graft may sit out the next start.\n");
+    show("Please leave PawOS on for three minutes. Otherwise the last graft may sit out the next start.");
     key(" ", 15);
     {   /* PawOS ends console programs without a word, so a window program of ours goes on watching: this same file, built with -mwindows */
         STARTUPINFOA si = { sizeof si };

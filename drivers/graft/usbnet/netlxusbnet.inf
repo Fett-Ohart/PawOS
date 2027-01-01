@@ -95,4 +95,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "USB network adapter"
+Card = "Generic USB Network Adapter"

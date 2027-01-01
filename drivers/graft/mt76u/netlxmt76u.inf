@@ -98,4 +98,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "MediaTek Wi-Fi stick"
+Card = "Generic MediaTek Wi-Fi USB Adapter"

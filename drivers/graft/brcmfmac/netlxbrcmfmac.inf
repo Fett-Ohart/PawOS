@@ -73,4 +73,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Broadcom Wi-Fi 5 and 6 (Linux driver graft)"
+Card = "Generic Broadcom Wi-Fi 5 and 6 Adapter"
