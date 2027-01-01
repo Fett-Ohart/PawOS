@@ -35,6 +35,23 @@ restart), because it may keep its drive locked to that (BitLocker).
 
 Secure Boot has to be off: PawOS has no signature for it.
 
+## PawOS on a USB stick
+
+PawOS can also live on a stick of 16 GB or more that goes from PC to PC (32 GB is better). Everything stays on it: programs,
+settings, drivers. It needs PCs that start with UEFI, and Secure Boot off.
+
+1. Start from the install stick, with the other stick plugged in, too. Plug in no third one.
+2. In Setup, pick *Install PawOS on the USB stick, to use it on any PC*. The choice is only there when exactly one stick
+   besides the install stick is plugged in, and the drive inside the PC can't be erased meanwhile. Setup asks once more, because
+   the stick gets erased.
+3. At the restart, either leave both sticks in (the install stick offers *Start PawOS from the other USB stick* and does it by
+   itself after ten seconds), or pick the new stick in the PC's own boot menu.
+4. From then on, pick the stick in the boot menu of whatever PC it is in. Turn PawOS off before pulling it out.
+
+On a stick, the loader doesn't ask what the PC should start, and changes nothing in the PC's firmware: no entry, no order.
+The USB drivers have to start first on every PC, so their INFs say start type 0, like `hivesys.inf`. A driver from a maker that
+replaces them with start type 3 would stop the stick from starting (0x7B).
+
 ## Taking it off again
 
 From Linux: `sudo efibootmgr` shows the number of the entry *PawOS*, `sudo efibootmgr -b 0004 -B` removes it (with your
