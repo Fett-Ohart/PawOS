@@ -3,6 +3,7 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/include/wine)
 spec2def(windows.data.dll windows.data.spec)
 
 add_library(windows.data MODULE
+    json.cpp
     xml.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/windows.data.def)
 

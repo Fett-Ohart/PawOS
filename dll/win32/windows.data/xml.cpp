@@ -12,30 +12,15 @@
  * line breaks between elements, as Wine's msxml does.
  */
 
-#include <stdarg.h>
-#include <stdlib.h>
-#include <wchar.h>
-
-#define COBJMACROS
-#include <windef.h>
-#include <winbase.h>
-#include <objbase.h>
-#include <oleauto.h>
-#include <winstring.h>
 #include <initguid.h>
-#include <activation.h>
-#include <msxml2.h>
-#include <wine/debug.h>
+#include "data.h"
 
-WINE_DEFAULT_DEBUG_CHANNEL(msxml);
-
-static LONG Objects;
+LONG Objects;
 
 #define CLASS_PREFIX L"Windows.Data.Xml.Dom."
 
 static const GUID CLSID_Document60 = { 0x88d96a05, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
 
-#define NUMBER(Name, a, b, c, ...) static const GUID Name = { a, b, c, { __VA_ARGS__ } }
 NUMBER(ID_Attribute, 0xac144aa4, 0xb4f1, 0x4db6, 0xb2, 0x06, 0x8a, 0x22, 0xc3, 0x08, 0xdb, 0x0a);
 NUMBER(ID_CDataSection, 0x4d04b46f, 0xc8bd, 0x45b4, 0x88, 0x99, 0x04, 0x00, 0xd7, 0xc2, 0xc6, 0x0f);
 NUMBER(ID_CharacterData, 0x132e42ab, 0x4e36, 0x4df6, 0xb1, 0xc8, 0x0c, 0xe6, 0x2f, 0xd8, 0x8b, 0x26);
@@ -62,8 +47,6 @@ NUMBER(ID_ReferenceOfString, 0xfd416dfb, 0x2a07, 0x52eb, 0xaa, 0xe3, 0xdf, 0xce,
 NUMBER(ID_InnerNode, 0x7b0d3c11, 0x52de, 0x4f0a, 0x9d, 0x61, 0x50, 0x61, 0x77, 0x4f, 0x53, 0x31);
 
 /* INTERFACES ****************************************************************/
-
-#define CALL virtual HRESULT STDMETHODCALLTYPE
 
 struct IRtNode : IInspectable
 {
@@ -278,75 +261,6 @@ struct IRtReference : IInspectable
 
 /* HELPERS *******************************************************************/
 
-struct Object
-{
-    LONG References = 1;
-
-    Object() { InterlockedIncrement(&Objects); }
-    virtual ~Object() { InterlockedDecrement(&Objects); }
-
-    /* No memory gives NULL, no exception */
-    static void *operator new(size_t Size) noexcept { return malloc(Size); }
-    static void operator delete(void *Memory) { free(Memory); }
-};
-
-/* What every WinRT object answers. Find() says which interfaces the class has. */
-#define INSPECTABLE(Name) \
-    INSPECTABLE_QUERY \
-    INSPECTABLE_REST(Name)
-
-#define INSPECTABLE_QUERY \
-    STDMETHODIMP QueryInterface(REFIID Id, void **Out) override \
-    { \
-        if (!Out) \
-            return E_POINTER; \
-        *Out = Find(Id); \
-        if (!*Out) \
-        { \
-            TRACE("%s not here\n", debugstr_guid(&Id)); \
-            return E_NOINTERFACE; \
-        } \
-        InterlockedIncrement(&References); \
-        return S_OK; \
-    }
-
-#define INSPECTABLE_REST(Name) \
-    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&References); } \
-    STDMETHODIMP_(ULONG) Release() override \
-    { \
-        ULONG Left = InterlockedDecrement(&References); \
-        if (!Left) \
-            delete this; \
-        return Left; \
-    } \
-    STDMETHODIMP GetIids(ULONG *Count, IID **Ids) override \
-    { \
-        *Count = 0; \
-        *Ids = NULL; \
-        return S_OK; \
-    } \
-    STDMETHODIMP GetRuntimeClassName(HSTRING *Class) override { return MakeString(Name, Class); } \
-    STDMETHODIMP GetTrustLevel(TrustLevel *Level) override \
-    { \
-        *Level = BaseTrust; \
-        return S_OK; \
-    }
-
-static BOOL Is(REFIID Id, REFIID Other)
-{
-    return IsEqualGUID(Id, Other);
-}
-
-static BOOL IsBasic(REFIID Id)
-{
-    return Is(Id, IID_IUnknown) || Is(Id, IID_IInspectable) || Is(Id, IID_IAgileObject);
-}
-
-static HRESULT MakeString(PCWSTR Text, HSTRING *Out)
-{
-    return WindowsCreateString(Text, Text ? wcslen(Text) : 0, Out);
-}
-
 /* Hands on a BSTR (and frees it) */
 static HRESULT GiveString(HRESULT hr, BSTR Text, HSTRING *Out)
 {
@@ -371,22 +285,6 @@ struct Bstr
     Bstr(PCWSTR From) { Text = SysAllocString(From); }
     ~Bstr() { SysFreeString(Text); }
     operator BSTR() const { return Text; }
-};
-
-template<class T> struct Ptr
-{
-    T *p = NULL;
-
-    Ptr() {}
-    Ptr(const Ptr &) = delete;
-    ~Ptr()
-    {
-        if (p)
-            p->Release();
-    }
-    T **operator&() { return &p; }
-    T *operator->() const { return p; }
-    operator T *() const { return p; }
 };
 
 /* Text where WinRT wants an object: node values, prefixes and so on */
@@ -1416,7 +1314,7 @@ STDAPI DllGetActivationFactory(HSTRING Class, IActivationFactory **Out)
         return E_POINTER;
     *Out = NULL;
     if (wcscmp(Name, CLASS_PREFIX L"XmlDocument"))
-        return CLASS_E_CLASSNOTAVAILABLE;
+        return JsonFactory(Name, Out);
     *Out = new Factory;
     return *Out ? S_OK : E_OUTOFMEMORY;
 }
