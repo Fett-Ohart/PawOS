@@ -3092,13 +3092,16 @@ VidMmMapSegmentCpu(
     ASSERT(!VidMmSegmentIsAperture(Segment));
     ASSERT(VidMmSegmentIsCpuVisible(Segment));
     ASSERT(Segment->Size > 0);
-    ASSERT(Segment->BaseAddress.QuadPart != 0);
 
     if (Segment->CpuBase != NULL)
         return STATUS_SUCCESS;  /* Already mapped (lazy init guard). */
 
+    /* BaseAddress is the card's own idea of where the segment is. */
+    if (Segment->CpuTranslatedAddress.QuadPart == 0)
+        return STATUS_INVALID_PARAMETER;
+
     Segment->CpuBase = MmMapIoSpace(
-                           Segment->BaseAddress,
+                           Segment->CpuTranslatedAddress,
                            (SIZE_T)Segment->Size,
                            MmWriteCombined);
 
@@ -3107,7 +3110,7 @@ VidMmMapSegmentCpu(
         DPRINT1("VidMmMapSegmentCpu: MmMapIoSpace failed for seg %lu "
                 "(PA=0x%I64x size=0x%I64x)\n",
                 Segment->SegmentId,
-                Segment->BaseAddress.QuadPart,
+                Segment->CpuTranslatedAddress.QuadPart,
                 Segment->Size);
         return STATUS_NO_MEMORY;
     }
@@ -3115,7 +3118,7 @@ VidMmMapSegmentCpu(
     DPRINT("VidMmMapSegmentCpu: seg %lu CPU VA=%p "
            "PA=0x%I64x size=0x%I64x\n",
            Segment->SegmentId, Segment->CpuBase,
-           Segment->BaseAddress.QuadPart, Segment->Size);
+           Segment->CpuTranslatedAddress.QuadPart, Segment->Size);
 
     return STATUS_SUCCESS;
 }
@@ -3331,10 +3334,11 @@ DxgkpVidMmBuildAllocationUserMdl(
             return STATUS_SUCCESS;
         }
 
-        if (Allocation->PhysicalAddress.QuadPart == 0)
+        /* What is left are our own pre-mapped ones, never a program's. */
+        if (Allocation->Device != NULL || Allocation->PhysicalAddress.QuadPart == 0)
             return STATUS_INVALID_PARAMETER;
 
-        /* Fall through to physical mapping for pre-mapped allocations. */
+        PhysicalAddress = Allocation->PhysicalAddress;
     }
 
     if (Allocation->Resident)
@@ -3372,13 +3376,13 @@ DxgkpVidMmBuildAllocationUserMdl(
             return STATUS_SUCCESS;
         }
 
-        if (!VidMmSegmentIsCpuVisible(Segment))
+        /*
+         * PhysicalAddress is the card's own address. The CPU has another one
+         * for the same memory (CpuTranslatedAddress).
+         */
+        if (!DxgkVidMmGetCpuPhysical(Allocation, &PhysicalAddress))
             return STATUS_INVALID_PARAMETER;
     }
-
-    PhysicalAddress = Allocation->PhysicalAddress;
-    if (PhysicalAddress.QuadPart == 0)
-        return STATUS_INVALID_PARAMETER;
 
     Offset = (ULONG)(PhysicalAddress.QuadPart & (PAGE_SIZE - 1));
     PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(Offset, Allocation->Size);
@@ -3403,8 +3407,8 @@ DxgkpVidMmBuildAllocationUserMdl(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-DxgkVidMmMapAllocationUser(
+static NTSTATUS
+DxgkpVidMmMapAllocationUser(
     _In_  PDXGKVMM_ALLOCATION   Allocation,
     _Out_ PVOID                *OutVa)
 {
@@ -3420,6 +3424,8 @@ DxgkVidMmMapAllocationUser(
     ASSERT(OutVa != NULL);
 
     *OutVa = NULL;
+    if (!Allocation->CpuVisible)
+        return STATUS_INVALID_PARAMETER;
     Process = PsGetCurrentProcess();
 
     ExAcquireFastMutex(&Allocation->UserModeLock);
@@ -3509,6 +3515,23 @@ DxgkVidMmMapAllocationUser(
     return STATUS_SUCCESS;
 }
 
+/* It may not move while we look where it is. Once it is mapped it stays. */
+NTSTATUS
+DxgkVidMmMapAllocationUser(
+    _In_  PDXGKVMM_ALLOCATION   Allocation,
+    _Out_ PVOID                *OutVa)
+{
+    PDXGKRNL_ADAPTER Adapter = Allocation->Adapter;
+    NTSTATUS Status;
+
+    if (Adapter != NULL)
+        DxgkSchedLockMemory(Adapter);
+    Status = DxgkpVidMmMapAllocationUser(Allocation, OutVa);
+    if (Adapter != NULL)
+        DxgkSchedUnlockMemory(Adapter);
+    return Status;
+}
+
 
 /*
  * DxgkVidMmMapAllocationCpu
@@ -3521,8 +3544,8 @@ DxgkVidMmMapAllocationUser(
  *   B) Resident in aperture segment → use system memory backing if present.
  *   C) Not resident (system memory) → return SystemMemory pointer.
  */
-NTSTATUS
-DxgkVidMmMapAllocationCpu(
+static NTSTATUS
+DxgkpVidMmMapAllocationCpu(
     _In_  PDXGKVMM_ALLOCATION   Allocation,
     _Out_ PVOID                *OutVa)
 {
@@ -3639,6 +3662,23 @@ DxgkVidMmMapAllocationCpu(
            Segment->SegmentId, Allocation->SegmentOffset);
 
     return STATUS_SUCCESS;
+}
+
+
+NTSTATUS
+DxgkVidMmMapAllocationCpu(
+    _In_  PDXGKVMM_ALLOCATION   Allocation,
+    _Out_ PVOID                *OutVa)
+{
+    PDXGKRNL_ADAPTER Adapter = Allocation->Adapter;
+    NTSTATUS Status;
+
+    if (Adapter != NULL)
+        DxgkSchedLockMemory(Adapter);
+    Status = DxgkpVidMmMapAllocationCpu(Allocation, OutVa);
+    if (Adapter != NULL)
+        DxgkSchedUnlockMemory(Adapter);
+    return Status;
 }
 
 
