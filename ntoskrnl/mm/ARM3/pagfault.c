@@ -593,6 +593,17 @@ MiZeroPfn(IN PFN_NUMBER PageFrameNumber)
     Pfn1 = MiGetPfnEntry(PageFrameNumber);
     ASSERT(Pfn1);
 
+    /* An ordinary page goes through a hyperspace slot, which only this processor
+     * looks through while it is mapped. A system PTE would have to be flushed on
+     * every processor before its reuse: with several processors busy, all of them
+     * then queued up for that flush, once for each fresh page of every program. */
+    if ((Pfn1->u3.e1.CacheAttribute != MiWriteCombined) &&
+        (Pfn1->u3.e1.CacheAttribute != MiNonCached))
+    {
+        MiZeroPhysicalPage(PageFrameNumber);
+        return;
+    }
+
     /* Grab a system PTE we can use to zero the page */
     ZeroPte = MiReserveSystemPtes(1, SystemPteSpace);
     ASSERT(ZeroPte);
@@ -641,6 +652,23 @@ MiCopyPfn(
     ASSERT(DestPfn);
     SrcPfn = MiGetPfnEntry(SrcPage);
     ASSERT(SrcPfn);
+
+    /* Ordinary pages: two hyperspace slots, no flush on the other processors */
+    if ((DestPfn->u3.e1.CacheAttribute != MiWriteCombined) &&
+        (DestPfn->u3.e1.CacheAttribute != MiNonCached) &&
+        (SrcPfn->u3.e1.CacheAttribute != MiWriteCombined) &&
+        (SrcPfn->u3.e1.CacheAttribute != MiNonCached))
+    {
+        PEPROCESS Process = PsGetCurrentProcess();
+        KIRQL OldIrql, MappedIrql;
+
+        DestAddress = MiMapPageInHyperSpace(Process, DestPage, &OldIrql);
+        SrcAddress = MiMapPageInHyperSpace(Process, SrcPage, &MappedIrql);
+        RtlCopyMemory(DestAddress, SrcAddress, PAGE_SIZE);
+        MiUnmapPageInHyperSpace(Process, (PVOID)SrcAddress, MappedIrql);
+        MiUnmapPageInHyperSpace(Process, DestAddress, OldIrql);
+        return;
+    }
 
     /* Grab 2 system PTEs */
     SysPtes = MiReserveSystemPtes(2, SystemPteSpace);
