@@ -672,6 +672,24 @@ PgDispatch(
 
 /* START **********************************************************************/
 
+/* From now on nobody can change this driver's code or unhook it, not even from inside the kernel.
+   Without the Shield that stays a wish. */
+static
+CODE_SEG("INIT")
+VOID
+PgAskForSeal(VOID)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(PAWSEAL_CALLBACK_NAME);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PCALLBACK_OBJECT Callback;
+
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ExCreateCallback(&Callback, &ObjectAttributes, FALSE, TRUE)))
+        return;
+    ExNotifyCallback(Callback, (PVOID)PgDispatch, (PVOID)PAWSEAL_ME_AND_GATES);
+    ObDereferenceObject(Callback);
+}
+
 /* Only the system and administrators may open the device */
 static
 CODE_SEG("INIT")
@@ -774,6 +792,7 @@ DriverEntry(
         DPRINT1("The guard dog can't hear programs start, status 0x%08lx\n", Status);
 
     PwInit();
+    PgAskForSeal();
 
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;

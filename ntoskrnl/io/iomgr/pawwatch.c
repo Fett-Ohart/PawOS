@@ -6,17 +6,21 @@
 
 #include <ntoskrnl.h>
 #include <drivers/pawguard/pawwatch.h>
+#include <drivers/pawguard/pawseal.h>
 #define NDEBUG
 #include <debug.h>
 
-static PPAW_FILE_WATCH IopFileWatch;
+/* The Shield seals it once it is set */
+DATA_SEG(PAWSEAL_SECTION) static PPAW_FILE_WATCH IopFileWatch = NULL;
 
 NTSTATUS
 NTAPI
 PawSetFileWatch(
     _In_ PPAW_FILE_WATCH Watch)
 {
-    if (InterlockedCompareExchangePointer((PVOID*)&IopFileWatch, (PVOID)Watch, NULL) != NULL)
+    /* Looked at first: once it is sealed, even a write that changes nothing would be stopped */
+    if (IopFileWatch != NULL ||
+        InterlockedCompareExchangePointer((PVOID*)&IopFileWatch, (PVOID)Watch, NULL) != NULL)
         return STATUS_ALREADY_REGISTERED;
     return STATUS_SUCCESS;
 }

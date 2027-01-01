@@ -6,15 +6,19 @@
 
 #include <ntoskrnl.h>
 #include <drivers/pawguard/pawgate.h>
+#include <drivers/pawguard/pawseal.h>
 
-static PPAW_IMAGE_GATE MiImageGate;
+/* The Shield seals it once it is set */
+DATA_SEG(PAWSEAL_SECTION) static PPAW_IMAGE_GATE MiImageGate = NULL;
 
 NTSTATUS
 NTAPI
 PawSetImageGate(
     _In_ PPAW_IMAGE_GATE Gate)
 {
-    if (InterlockedCompareExchangePointer((PVOID*)&MiImageGate, (PVOID)Gate, NULL) != NULL)
+    /* Looked at first: once it is sealed, even a write that changes nothing would be stopped */
+    if (MiImageGate != NULL ||
+        InterlockedCompareExchangePointer((PVOID*)&MiImageGate, (PVOID)Gate, NULL) != NULL)
         return STATUS_ALREADY_REGISTERED;
     return STATUS_SUCCESS;
 }

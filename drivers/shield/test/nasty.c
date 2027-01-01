@@ -12,6 +12,32 @@ unsigned long long ask(unsigned long long);
 asm(".globl ask\nask: vmmcall\n ret\n.globl ask2\nask2: vmcall\n ret\n");
 unsigned long long ask2(unsigned long long);
 asm(".globl poke\npoke: mov %dl,%al\n mov %al,(%rcx)\n ret\n");
+/* Tries to change one byte there, through another address for the same memory, and puts it back */
+static void try_it(const char*what,volatile unsigned char*p)
+{
+    volatile unsigned char*m=MmMapIoSpace(MmGetPhysicalAddress((void*)p),16,MmCached); unsigned char o=*p,now;
+    if(!m) return;
+    poke(m,o^1); now=*p; LOG("[NASTY] %s: %s\r\n",what,now==o?"I was STOPPED":"I GOT IN"); if(now!=o) poke(m,o); MmUnmapIoSpace((void*)m,16);
+}
+static unsigned char*part(unsigned char*b,const char*name)
+{
+    unsigned pe=*(unsigned*)(b+0x3C),k; unsigned char*s=b+pe+24+*(u16*)(b+pe+20);
+    for(k=0;k<*(u16*)(b+pe+6);k++,s+=40) if(!__builtin_memcmp(s,name,8)) return b+*(unsigned*)(s+12);
+    return 0;
+}
+PVOID NTAPI RtlPcToFileHeader(PVOID,PVOID*);
+static void paw_guard(void)
+{
+    UNICODE_STRING n; PFILE_OBJECT f; PDEVICE_OBJECT d; PVOID k=0; unsigned char*b,*q;
+    RtlInitUnicodeString(&n,L"\\Device\\PawGuard"); if(!NT_SUCCESS(IoGetDeviceObjectPointer(&n,FILE_READ_ATTRIBUTES,&f,&d))){LOG("[NASTY] no Paw Guard here\r\n");return;}
+    b=d->DriverObject->DriverStart; ObDereferenceObject(f);
+    if((q=part(b,".text\0\0\0"))) try_it("Paw Guard's code",q);
+    if((q=part(b,".rdata\0\0"))) try_it("Paw Guard's constants",q);
+    if((q=part(b,".idata\0\0"))) try_it("Paw Guard's list of functions",q);
+    if((q=part(b,".data\0\0\0"))) try_it("Paw Guard's variables (not sealed)",q);
+    RtlInitUnicodeString(&n,L"KeBugCheckEx"); RtlPcToFileHeader(MmGetSystemRoutineAddress(&n),&k);
+    if(k&&(q=part(k,"PAWSEAL\0"))) try_it("the kernel's pointer to Paw Guard",q);
+}
 static NTSTATUS attack(void)
 {
     UNICODE_STRING n; volatile unsigned char*p,*m; unsigned char o,now;
@@ -30,9 +56,9 @@ static NTSTATUS attack(void)
     MmUnmapIoSpace((void*)m,16); return STATUS_UNSUCCESSFUL;
 }
 #ifdef LATER    /* for a disc where this takes the place of a driver that starts with the system */
-static void NTAPI later(void*x){LARGE_INTEGER t;(void)x;t.QuadPart=-20*10000000LL;KeDelayExecutionThread(KernelMode,FALSE,&t);attack();PsTerminateSystemThread(0);}
+static void NTAPI later(void*x){LARGE_INTEGER t;(void)x;t.QuadPart=-20*10000000LL;KeDelayExecutionThread(KernelMode,FALSE,&t);attack();paw_guard();PsTerminateSystemThread(0);}
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
 {HANDLE h;(void)d;(void)r;attack();if(NT_SUCCESS(PsCreateSystemThread(&h,THREAD_ALL_ACCESS,0,0,0,(void*)later,0)))ZwClose(h);return 0;}
 #else
-NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r){(void)d;(void)r;return attack();}
+NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r){(void)d;(void)r;attack();paw_guard();return STATUS_UNSUCCESSFUL;}
 #endif

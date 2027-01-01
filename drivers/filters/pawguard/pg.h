@@ -8,6 +8,7 @@
 
 #include <ntifs.h>
 #include <drivers/pawguard/pawgate.h>
+#include <drivers/pawguard/pawseal.h>
 #include <drivers/pawguard/pawwatch.h>
 #include <drivers/pawguard/pawguard.h>
 

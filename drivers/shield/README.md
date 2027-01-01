@@ -24,9 +24,12 @@ change them together.
 
 **When a processor gets stuck on the way in,** another one notices after 10 seconds and restarts the PC, which then starts without the Shield.
 
+**Drivers can ask to be sealed** (`sdk/include/reactos/drivers/pawguard/pawseal.h`), Paw Guard's does. They may ask before the Shield is up.
+Only for drivers that never unload.
+
 What it is NOT yet, so nobody takes it for more than it is:
 - It starts after FreeLoader and the kernel, so whatever changes those two comes before it.
-- Only the kernel's own code is sealed, not its data, nor drivers.
+- Only code is sealed: the kernel's, and Paw Guard's driver with what it's made of and the kernel's two pointers to it. Not their changing data, nor other drivers.
 - Nothing stops devices that write to memory by themselves (needs the IOMMU).
 - After a real sleep (S3) it is down until the next start.
 - Programs like VirtualBox can't use VT-x or AMD-V while it's up.

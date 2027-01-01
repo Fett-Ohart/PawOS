@@ -13,6 +13,8 @@
  */
 #include <ntddk.h>
 #include "shield.h"
+#include <drivers/pawguard/pawseal.h>
+PVOID NTAPI RtlPcToFileHeader(PVOID,PVOID*);
 
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 #define INSIDE static
@@ -351,6 +353,51 @@ no: if(zero) MmFreeContiguousMemory(zero);
     if(Arena) MmFreeContiguousMemory(Arena);
     return 0;
 }
+
+/* Who wants to be sealed: see pawseal.h. Kept in a list, because drivers ask before the Shield is up */
+static struct { u8*Base; u32 Gates; } Ask[16]; static volatile LONG Asked;
+static u32 seal_part(u8*b,int gates,int*ok)        /* KB that got sealed */
+{
+    u32 pe=*(u32*)(b+0x3C),k,f,p,kb=0; u16 cnt=*(u16*)(b+pe+6); u8*s=b+pe+24+*(u16*)(b+pe+20),*q,*end;
+    for(k=0;k<cnt;k++,s+=40){
+        f=*(u32*)(s+36);                                            /* 0x02000000 thrown away, 0x80000000 writable */
+        if(gates){ if(__builtin_memcmp(s,PAWSEAL_SECTION,8)) continue; }
+        else if((f&0x02000000)||!__builtin_memcmp(s,"PAGE",4)||!__builtin_memcmp(s,"INIT",4)||
+                ((f&0x80000000)&&__builtin_memcmp(s,".idata\0",8))) continue;
+        q=b+*(u32*)(s+12); end=q+*(u32*)(s+8);
+        for(;q<end;q+=4096){ p=MmIsAddressValid(q)&&(u32)question(CALL_SEAL,pa(q)&~0xFFFULL,1); if(p) kb+=4; else *ok=0; }
+    }
+    return kb;
+}
+static void flush_all(void)
+{
+    u32 c; for(c=0;c<MAXCPU&&(KeQueryActiveProcessors()>>c);c++){KeSetSystemAffinityThread((KAFFINITY)1<<c);question(CALL_FLUSH,0,0);}
+    KeRevertToUserAffinityThread();
+}
+static void seal_asked(void)                       /* twice does no harm */
+{
+    LONG k,n=Asked; u32 kb=0; int ok=1; PVOID kernel; UNICODE_STRING name;
+    if(!Up||n<=0) return;
+    RtlInitUnicodeString(&name,L"KeBugCheckEx"); RtlPcToFileHeader(MmGetSystemRoutineAddress(&name),&kernel);
+    for(k=0;k<n&&k<16;k++) if(Ask[k].Base){ kb+=seal_part(Ask[k].Base,0,&ok); if(Ask[k].Gates&&kernel) kb+=seal_part(kernel,1,&ok); }
+    flush_all();
+    DbgPrint("[SHIELD] sealed %lu KB for drivers that asked%s\n",kb,ok?"":", but not everything");
+}
+static VOID NTAPI asked(PVOID x,PVOID who,PVOID what)
+{
+    PVOID base=0; LONG k; (void)x;
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL||!RtlPcToFileHeader(who,&base)||!base) return;      /* not inside a driver */
+    k=InterlockedIncrement(&Asked)-1; if(k>=16){InterlockedDecrement(&Asked);return;}
+    Ask[k].Gates=what==(PVOID)PAWSEAL_ME_AND_GATES; __sync_synchronize(); Ask[k].Base=base;
+    seal_asked();
+}
+static void listen(void)
+{
+    UNICODE_STRING n; OBJECT_ATTRIBUTES o; PCALLBACK_OBJECT c;
+    RtlInitUnicodeString(&n,PAWSEAL_CALLBACK_NAME); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE|OBJ_PERMANENT,0,0);
+    if(NT_SUCCESS(ExCreateCallback(&c,&o,TRUE,TRUE))) ExRegisterCallback(c,asked,0);
+}
+
 static void NTAPI work(void*x)
 {
     (void)x; Up=(BOOLEAN)raise_all(); KeSetEvent(&Ready,0,FALSE); PsTerminateSystemThread(0);
@@ -394,7 +441,7 @@ static VOID NTAPI later(PDRIVER_OBJECT d,PVOID x,ULONG count)
     if(!Early&&!x){
         if(failed||Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
         else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
-        else { Mark.Trying=1; mark(1); go(); if(!Up){Mark.Trying=0; mark(1);} }
+        else { Mark.Trying=1; mark(1); go(); seal_asked(); if(!Up){Mark.Trying=0; mark(1);} }
     }
     if(Up){
         Mark.Trying=1;             /* early: FreeLoader has written it down already */
@@ -415,7 +462,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
     for(k=0;k<sizeof(par)/2;k++)KeyName[n+k]=par[k];
     for(k=0;k<sizeof(now)/2;k++)NowName[n+k]=now[k];
     /* From here on always "success": PawOS starts with or without the Shield. And no unload routine: a shield that can be unloaded isn't one */
-    out=left_out();
+    out=left_out(); listen();
     if(!out&&started_with(L"SHIELDEARLY",11)){ Early=TRUE; go(); }
     write_report(Up);
     IoRegisterDriverReinitialization(d,later,out?(PVOID)1:0);
