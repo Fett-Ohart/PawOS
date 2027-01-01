@@ -878,6 +878,29 @@ AccRewriteSetHandleRights(HANDLE handle,
             Ret = (DWORD)RegSetKeySecurity((HKEY)handle,
                                            SecurityInfo,
                                            pSecurityDescriptor);
+            if (Ret == ERROR_ACCESS_DENIED)
+            {
+                /* The handle may lack the rights for this, e.g. KEY_WRITE only.
+                   Windows opens the key again with them. Chrome's updater
+                   relies on that. The caller's own rights still decide. */
+                REGSAM DesiredAccess = 0;
+                HKEY hKey;
+
+                if (SecurityInfo & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION))
+                    DesiredAccess |= WRITE_OWNER;
+                if (SecurityInfo & DACL_SECURITY_INFORMATION)
+                    DesiredAccess |= WRITE_DAC;
+                if (SecurityInfo & SACL_SECURITY_INFORMATION)
+                    DesiredAccess |= ACCESS_SYSTEM_SECURITY;
+
+                if (RegOpenKeyExW((HKEY)handle, NULL, 0, DesiredAccess, &hKey) == ERROR_SUCCESS)
+                {
+                    Ret = (DWORD)RegSetKeySecurity(hKey,
+                                                   SecurityInfo,
+                                                   pSecurityDescriptor);
+                    RegCloseKey(hKey);
+                }
+            }
             break;
         }
 
