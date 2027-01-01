@@ -1616,13 +1616,22 @@ static void disable_children( MSIFEATURE *feature, int level )
     }
 }
 
+static BOOL is_admin_install( MSIPACKAGE *package )
+{
+    WCHAR *action = msi_dup_property( package->db, L"ACTION" );
+    BOOL ret = (action && !wcscmp( action, L"ADMIN" ));
+    free( action );
+    return ret;
+}
+
 static void follow_parent( MSIFEATURE *feature )
 {
     FeatureList *fl;
 
     LIST_FOR_EACH_ENTRY( fl, &feature->Children, FeatureList, entry )
     {
-        if (fl->feature->Attributes & msidbFeatureAttributesFollowParent)
+        /* a feature that the package switched off (level 0) stays off */
+        if (fl->feature->Attributes & msidbFeatureAttributesFollowParent && fl->feature->Level > 0)
         {
             TRACE("child %s (level %d request %d) follows parent %s (level %d request %d)\n",
                   debugstr_w(fl->feature->Feature), fl->feature->Level, fl->feature->ActionRequest,
@@ -1642,6 +1651,17 @@ UINT MSI_SetFeatureStates(MSIPACKAGE *package)
     MSIFEATURE *feature;
 
     TRACE("Checking Install Level\n");
+
+    if (is_admin_install( package ))
+    {
+        /* an administrative installation unpacks everything, whatever this PC has or needs */
+        LIST_FOR_EACH_ENTRY( component, &package->components, MSICOMPONENT, entry )
+        {
+            component->Action = INSTALLSTATE_LOCAL;
+            component->ActionRequest = INSTALLSTATE_LOCAL;
+        }
+        return ERROR_SUCCESS;
+    }
 
     level = msi_get_property_int(package->db, L"INSTALLLEVEL", 1);
 
@@ -1925,6 +1945,13 @@ static UINT ITERATE_CostFinalizeConditions(MSIRECORD *row, LPVOID param)
     return ERROR_SUCCESS;
 }
 
+/* level 0 takes a feature out altogether, also when the caller names the features it wants */
+static UINT ITERATE_DisableFeatures( MSIRECORD *row, void *param )
+{
+    if (MSI_RecordGetInteger( row, 2 )) return ERROR_SUCCESS;
+    return ITERATE_CostFinalizeConditions( row, param );
+}
+
 int msi_compare_file_versions( VS_FIXEDFILEINFO *fi, const WCHAR *version )
 {
     DWORD ms, ls;
@@ -2172,14 +2199,6 @@ static WCHAR *get_install_location( MSIPACKAGE *package )
     return path;
 }
 
-static BOOL is_admin_install( MSIPACKAGE *package )
-{
-    WCHAR *action = msi_dup_property( package->db, L"ACTION" );
-    BOOL ret = (action && !wcscmp( action, L"ADMIN" ));
-    free( action );
-    return ret;
-}
-
 void msi_resolve_target_folder( MSIPACKAGE *package, const WCHAR *name, BOOL load_prop )
 {
     FolderList *fl;
@@ -2250,7 +2269,8 @@ static UINT ACTION_CostFinalize(MSIPACKAGE *package)
     TRACE("Evaluating component conditions\n");
     LIST_FOR_EACH_ENTRY( comp, &package->components, MSICOMPONENT, entry )
     {
-        if (MSI_EvaluateConditionW( package, comp->Condition ) == MSICONDITION_FALSE)
+        if (!is_admin_install( package ) &&
+            MSI_EvaluateConditionW( package, comp->Condition ) == MSICONDITION_FALSE)
         {
             TRACE("Disabling component %s\n", debugstr_w(comp->Component));
             comp->Enabled = FALSE;
@@ -2263,6 +2283,14 @@ static UINT ACTION_CostFinalize(MSIPACKAGE *package)
     /* read components states from the registry */
     ACTION_GetComponentInstallStates(package);
     ACTION_GetFeatureInstallStates(package);
+
+    if (!MSI_DatabaseOpenViewW( package->db, L"SELECT * FROM `Condition`", &view ))
+    {
+        rc = MSI_IterateRecords( view, NULL, ITERATE_DisableFeatures, package );
+        msiobj_release( &view->hdr );
+        if (rc != ERROR_SUCCESS)
+            return rc;
+    }
 
     if (!process_overrides( package, msi_get_property_int( package->db, L"INSTALLLEVEL", 1 ) ))
     {
@@ -5464,6 +5492,7 @@ static UINT ACTION_ExecuteAction(MSIPACKAGE *package)
         /* Perform the installation. Always use the ExecuteSequence. */
         package->InWhatSequence |= SEQUENCE_EXEC;
         rc = ACTION_ProcessExecSequence(package, exec_sequence);
+        if (rc == ERROR_SUCCESS && !wcscmp(action, L"INSTALL")) rc = msi_run_embedded_chainer(package);
 
         /* Send return value and INSTALLEND. */
         ui_actioninfo(package, action, FALSE, !rc);
@@ -7737,7 +7766,7 @@ StandardActions[] =
     { L"InstallValidate", IDS_DESC_INSTALLVALIDATE, 0, ACTION_InstallValidate, NULL },
     { L"IsolateComponents", 0, 0, ACTION_IsolateComponents, NULL },
     { L"LaunchConditions", IDS_DESC_LAUNCHCONDITIONS, 0, ACTION_LaunchConditions, NULL },
-    { L"MigrateFeutureStates", IDS_DESC_MIGRATEFEATURESTATES, IDS_TEMP_MIGRATEFEATURESTATES, ACTION_MigrateFeatureStates, NULL },
+    { L"MigrateFeatureStates", IDS_DESC_MIGRATEFEATURESTATES, IDS_TEMP_MIGRATEFEATURESTATES, ACTION_MigrateFeatureStates, NULL },
     { L"MoveFiles", IDS_DESC_MOVEFILES, IDS_TEMP_MOVEFILES, ACTION_MoveFiles, NULL },
     { L"MsiPublishAssemblies", IDS_DESC_MSIPUBLISHASSEMBLIES, IDS_TEMP_MSIPUBLISHASSEMBLIES, ACTION_MsiPublishAssemblies, L"MsiUnpublishAssemblies" },
     { L"MsiUnpublishAssemblies", IDS_DESC_MSIUNPUBLISHASSEMBLIES, IDS_TEMP_MSIUNPUBLISHASSEMBLIES, ACTION_MsiUnpublishAssemblies, L"MsiPublishAssemblies" },
