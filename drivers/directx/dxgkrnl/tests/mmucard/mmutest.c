@@ -1363,6 +1363,8 @@ static int Card(const char *What, UINT Seed)
     Ok(D.BadMemory == 0, "no entry led out of memory", D.BadMemory);
     Ok(D.BadCalls == 0, "the graphics core kept the rules", D.BadCalls);
     Ok(D.PagingFaults == 0, "paging never missed", D.PagingFaults);
+    if (D.Presents != 0)
+        Say("pictures drawn for the desktop: %u\n", D.Presents);
     Say("jobs %u, paging %u, faults %u, flushes %u, entries %u, resets %u + %u\n", D.Jobs, D.PagingJobs,
         D.Faults, D.Flushes, D.EntriesWritten, D.EngineResets, D.CardResets);
     return 0;

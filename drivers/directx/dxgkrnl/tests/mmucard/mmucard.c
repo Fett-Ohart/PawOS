@@ -16,7 +16,12 @@
  * The slot the card sits in says what kind of card it is, see Configs:
  * "-device edu,addr=0x10" is the first one.
  *
- * Without outputs: a compute card, the desktop stays where it is.
+ * On edu: a compute card without outputs, the desktop stays where it is.
+ *
+ * On QEMU's standard VGA card ("-device VGA,addr=0x10", docs/specs/
+ * standard-vga.rst) it has a screen, too, and draws the desktop. That card's
+ * memory is then ours, the kinds by slot are the same. It can't raise an
+ * interrupt, so the engine's thread reports by itself what is done.
  */
 
 #include <ntddk.h>
@@ -33,6 +38,22 @@
 #define EDU_STATUS          0x24
 #define EDU_RAISE           0x60
 #define EDU_ACK             0x64
+
+/* QEMU's docs/specs/standard-vga.rst: registers in BAR 2, EDID at its start. */
+#define VGA_EDID_SIZE       0x400
+#define VGA_DISPI           0x500           /* 16 bits each */
+#define DISPI_XRES          1
+#define DISPI_YRES          2
+#define DISPI_BPP           3
+#define DISPI_ENABLE        4
+#define DISPI_VIRT_WIDTH    6
+#define DISPI_X_OFFSET      8
+#define DISPI_Y_OFFSET      9
+#define DISPI_ON            0x41            /* enabled, linear */
+#define DISPI_KEEP          0x80            /* don't clear the memory */
+
+#define MAX_VIDEO           (64u << 20)
+#define MAX_LINES           64              /* in one command, so that one picture takes several buffers */
 
 /* Our page table entry. */
 #define HW_VALID            0x001ULL
@@ -77,6 +98,7 @@ typedef struct _CARD_PROCESS
 {
     HANDLE              hDxgkProcess;
     BOOLEAN             System;
+    BOOLEAN             Gdi;
 } CARD_PROCESS, *PCARD_PROCESS;
 
 typedef struct _CARD_DEVICE
@@ -89,9 +111,17 @@ typedef struct _CARD_CONTEXT
 {
     PCARD_DEVICE            Device;
     BOOLEAN                 System;
+    BOOLEAN                 Gdi;            /* the graphics core's own drawing */
     D3DGPU_PHYSICAL_ADDRESS Root;
     UINT                    RootEntries;
 } CARD_CONTEXT, *PCARD_CONTEXT;
+
+/* An allocation as one device sees it. */
+typedef struct _CARD_OPENING
+{
+    UINT64              Size;
+    UINT                Pitch;
+} CARD_OPENING, *PCARD_OPENING;
 
 typedef struct _CARD_JOB
 {
@@ -118,6 +148,8 @@ typedef struct _CARD
     PUCHAR              Video;
     PHYSICAL_ADDRESS    VideoPhysical;
     SIZE_T              VideoSize;
+    BOOLEAN             Screen;         /* it's the standard VGA card */
+    UINT                Width, Height;
 
     KSPIN_LOCK          Lock;
     CARD_JOB            Queue[QUEUE_SIZE];
@@ -393,7 +425,7 @@ CardRun(_In_ PCARD Card, _In_ const CARD_JOB *Job)
             DbgPrint("MMUCARD: no command at 0x%I64x\n", Address);
             return FALSE;
         }
-        if (Command->Op >= CMD_SETPTE && !Context->System)
+        if (Command->Op >= CMD_SETPTE && Command->Op <= CMD_FLUSH && !Context->System)
             return FALSE;
 
         switch (Command->Op)
@@ -424,6 +456,27 @@ CardRun(_In_ PCARD Card, _In_ const CARD_JOB *Job)
                 }
                 break;
 
+            case CMD_BLIT:
+            {
+                UINT64 Line, LineSize = (UINT32)Command->C;
+
+                for (Line = 0; Line < Command->C >> 32 && !Card->Abort; ++Line)
+                {
+                    for (Done = 0; Done < LineSize; Done += Part)
+                    {
+                        Part = (SIZE_T)min(PAGE_SIZE, LineSize - Done);
+                        if (!CardAccess(Card, Context, Command->B + Line * (Command->D >> 32) + Done,
+                                        Card->Bounce, Part, FALSE) ||
+                            !CardAccess(Card, Context, Command->A + Line * (UINT32)Command->D + Done,
+                                        Card->Bounce, Part, TRUE))
+                        {
+                            return FALSE;
+                        }
+                    }
+                }
+                break;
+            }
+
             case CMD_SLEEP:
             case CMD_HANG:
                 Nap.QuadPart = -10000LL;
@@ -451,6 +504,31 @@ CardRun(_In_ PCARD Card, _In_ const CARD_JOB *Job)
         Address += Command->Size;
     }
     return TRUE;
+}
+
+/* Tells the graphics core what's done. From the interrupt, or on the same terms. */
+static VOID
+CardReport(_In_ PCARD Card)
+{
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+    LONG Completed = Card->Completed;
+
+    if (Completed != Card->Reported)
+    {
+        Card->Reported = Completed;
+        RtlZeroMemory(&Data, sizeof(Data));
+        Data.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
+        Data.DmaCompleted.SubmissionFenceId = (UINT)Completed;
+        Card->Dxgk.DxgkCbNotifyInterrupt(Card->Dxgk.DeviceHandle, &Data);
+    }
+    if (InterlockedExchange(&Card->FaultPending, 0))
+    {
+        RtlZeroMemory(&Data, sizeof(Data));
+        Data.InterruptType = DXGK_INTERRUPT_DMA_PAGE_FAULTED;
+        Data.DmaPageFaulted.FaultedFenceId = Card->FaultFence;
+        Card->Dxgk.DxgkCbNotifyInterrupt(Card->Dxgk.DeviceHandle, &Data);
+    }
+    Card->Dxgk.DxgkCbQueueDpc(Card->Dxgk.DeviceHandle);
 }
 
 static VOID NTAPI
@@ -501,7 +579,10 @@ CardThread(_In_ PVOID Argument)
                     Card->FaultFence = Job.Fence;
                     InterlockedExchange(&Card->FaultPending, 1);
                 }
-                WRITE_REGISTER_ULONG((PULONG)(Card->Registers + EDU_RAISE), 1);
+                if (Card->Screen)
+                    CardReport(Card);
+                else
+                    WRITE_REGISTER_ULONG((PULONG)(Card->Registers + EDU_RAISE), 1);
             }
             Card->Busy = FALSE;
             KeReleaseSpinLock(&Card->Lock, OldIrql);
@@ -575,7 +656,9 @@ MmuCardStopDevice(_In_ PVOID MiniportDeviceContext)
     if (Card->Registers != NULL)
         Card->Dxgk.DxgkCbUnmapMemory(Card->Dxgk.DeviceHandle, Card->Registers);
     Card->Registers = NULL;
-    if (Card->Video != NULL)
+    if (Card->Video != NULL && Card->Screen)
+        MmUnmapIoSpace(Card->Video, Card->VideoSize);
+    else if (Card->Video != NULL)
         MmFreeContiguousMemorySpecifyCache(Card->Video, Card->VideoSize, MmCached);
     Card->Video = NULL;
     return STATUS_SUCCESS;
@@ -595,9 +678,13 @@ MmuCardStartDevice(
     DXGK_DEVICE_INFO Info;
     HANDLE ThreadHandle;
     ULONG Address, Size, i;
+    USHORT Id[2] = { 0, 0 };
     NTSTATUS Status;
 
     Card->Dxgk = *DxgkInterface;
+    Status = Card->Dxgk.DxgkCbReadDeviceSpace(Card->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG,
+                                              Id, 0, sizeof(Id), &Size);
+    Card->Screen = NT_SUCCESS(Status) && Id[1] == 0x1111;
     *NumberOfVideoPresentSources = 0;
     *NumberOfChildren = 0;
 
@@ -622,6 +709,12 @@ MmuCardStartDevice(
     {
         if (List->PartialDescriptors[i].Type == CmResourceTypeMemory)
         {
+            if (Card->Screen && List->PartialDescriptors[i].u.Memory.Length > (1 << 20))
+            {
+                Card->VideoPhysical = List->PartialDescriptors[i].u.Memory.Start;
+                Card->VideoSize = min(List->PartialDescriptors[i].u.Memory.Length, MAX_VIDEO);
+                continue;
+            }
             Card->Dxgk.DxgkCbMapMemory(Card->Dxgk.DeviceHandle, List->PartialDescriptors[i].u.Memory.Start,
                                        PAGE_SIZE, FALSE, FALSE, MmNonCached, (PVOID *)&Card->Registers);
         }
@@ -629,15 +722,35 @@ MmuCardStartDevice(
 
     Zero.QuadPart = 0;
     Highest.QuadPart = MAXULONG;
-    Card->VideoSize = (SIZE_T)Card->Config->MegaBytes << 20;
-    Card->Video = MmAllocateContiguousMemorySpecifyCache(Card->VideoSize, Zero, Highest, Zero, MmCached);
+    if (Card->Screen)
+    {
+        if (Card->VideoSize != 0)
+            Card->Video = MmMapIoSpace(Card->VideoPhysical, Card->VideoSize, MmWriteCombined);
+    }
+    else
+    {
+        Card->VideoSize = (SIZE_T)Card->Config->MegaBytes << 20;
+        Card->Video = MmAllocateContiguousMemorySpecifyCache(Card->VideoSize, Zero, Highest, Zero, MmCached);
+    }
     if (Card->Registers == NULL || Card->Video == NULL)
     {
         DbgPrint("MMUCARD: registers %p, memory %p\n", Card->Registers, Card->Video);
         MmuCardStopDevice(Card);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    Card->VideoPhysical = MmGetPhysicalAddress(Card->Video);
+    if (Card->Screen)
+    {
+        /* The size of this structure came with later versions than the callback. */
+        struct { UINT Width, Height, Pitch; D3DDDIFORMAT Format; PHYSICAL_ADDRESS Address; UINT Target, Acpi; } Post;
+
+        Card->Dxgk.DxgkCbAcquirePostDisplayOwnership(Card->Dxgk.DeviceHandle, &Post);
+        *NumberOfVideoPresentSources = 1;
+        *NumberOfChildren = 1;
+    }
+    else
+    {
+        Card->VideoPhysical = MmGetPhysicalAddress(Card->Video);
+    }
     Card->Diary.VideoMemory = Card->VideoSize;
     RtlFillMemory(Card->Video, Card->VideoSize, 0xDD);
 
@@ -650,7 +763,7 @@ MmuCardStartDevice(
     }
     ObReferenceObjectByHandle(ThreadHandle, THREAD_ALL_ACCESS, NULL, KernelMode, (PVOID *)&Card->Thread, NULL);
     ZwClose(ThreadHandle);
-    DbgPrint("MMUCARD: kind %lu: %u levels, tables written by %s, %lu MB\n", Card->Diary.Config, Card->Config->Levels,
+    DbgPrint("MMUCARD: kind %lu%s: %u levels, tables written by %s, %lu MB\n", Card->Diary.Config, Card->Screen ? " with a screen" : "", Card->Config->Levels,
              Card->Config->Mode == DXGK_PAGETABLEUPDATE_CPU_VIRTUAL ? "the CPU" :
              Card->Config->Mode == DXGK_PAGETABLEUPDATE_GPU_VIRTUAL ? "GPU address" : "physical address",
              (ULONG)(Card->VideoSize >> 20));
@@ -697,34 +810,16 @@ static BOOLEAN APIENTRY
 MmuCardInterrupt(_In_ PVOID MiniportDeviceContext, _In_ ULONG MessageNumber)
 {
     PCARD Card = MiniportDeviceContext;
-    DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
     ULONG Reason;
-    LONG Completed;
 
-    if (Card->Registers == NULL)
+    if (Card->Registers == NULL || Card->Screen)
         return FALSE;
     Reason = READ_REGISTER_ULONG((PULONG)(Card->Registers + EDU_STATUS));
     if (Reason == 0)
         return FALSE;
     WRITE_REGISTER_ULONG((PULONG)(Card->Registers + EDU_ACK), Reason);
 
-    Completed = Card->Completed;
-    if (Completed != Card->Reported)
-    {
-        Card->Reported = Completed;
-        RtlZeroMemory(&Data, sizeof(Data));
-        Data.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
-        Data.DmaCompleted.SubmissionFenceId = (UINT)Completed;
-        Card->Dxgk.DxgkCbNotifyInterrupt(Card->Dxgk.DeviceHandle, &Data);
-    }
-    if (InterlockedExchange(&Card->FaultPending, 0))
-    {
-        RtlZeroMemory(&Data, sizeof(Data));
-        Data.InterruptType = DXGK_INTERRUPT_DMA_PAGE_FAULTED;
-        Data.DmaPageFaulted.FaultedFenceId = Card->FaultFence;
-        Card->Dxgk.DxgkCbNotifyInterrupt(Card->Dxgk.DeviceHandle, &Data);
-    }
-    Card->Dxgk.DxgkCbQueueDpc(Card->Dxgk.DeviceHandle);
+    CardReport(Card);
     return TRUE;
 }
 
@@ -773,7 +868,7 @@ MmuCardQueryAdapterInfo(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_QUE
             Caps->GpuEngineTopology.NbAsymetricProcessingNodes = 1;
             Caps->WDDMVersion = DXGKDDI_WDDMv2_0;
             Caps->SupportNonVGA = TRUE;
-            Caps->MiscCaps.ComputeOnly = 1;
+            Caps->MiscCaps.ComputeOnly = !Card->Screen;
             return STATUS_SUCCESS;
         }
 
@@ -856,6 +951,7 @@ MmuCardCreateProcess(_In_ HANDLE hAdapter, _Inout_ DXGKARG_CREATEPROCESS *Argume
         return STATUS_INSUFFICIENT_RESOURCES;
     Process->hDxgkProcess = Arguments->hDxgkProcess;
     Process->System = Arguments->Flags.SystemProcess;
+    Process->Gdi = Arguments->Flags.GdiProcess;
 
     /* Some addresses for ourselves, one leaf table's worth. */
     *(PVOID *)&Reserve = Card->Dxgk.DxgkCbReserveGpuVirtualAddressRange;
@@ -865,7 +961,7 @@ MmuCardCreateProcess(_In_ HANDLE hAdapter, _Inout_ DXGKARG_CREATEPROCESS *Argume
     Status = Reserve(Card->Dxgk.DeviceHandle, &Range);
     if (!NT_SUCCESS(Status) || Range.StartVirtualAddress == 0)
         BAD_CALL(Card, "no addresses for the driver: 0x%08lx\n", Status);
-    if (!Process->System)
+    if (!Process->System && !Process->Gdi)
     {
         Card->Diary.DriverRange = Range.StartVirtualAddress;
         Card->Diary.DriverRangeSize = Range.SizeInBytes;
@@ -902,8 +998,11 @@ MmuCardCreateDevice(_In_ PVOID MiniportDeviceContext, _Inout_ PDXGKARG_CREATEDEV
         return STATUS_INSUFFICIENT_RESOURCES;
     Device->Card = Card;
     Device->Process = Arguments->hKmdProcess;
-    if (Device->Process->System != Arguments->Flags.SystemDevice)
-        BAD_CALL(Card, "system device and process don't match\n");
+    if (Device->Process->System != Arguments->Flags.SystemDevice ||
+        Device->Process->Gdi != Arguments->Flags.GdiDevice)
+    {
+        BAD_CALL(Card, "device and process don't match\n");
+    }
     Arguments->hDevice = Device;
     return STATUS_SUCCESS;
 }
@@ -932,9 +1031,18 @@ MmuCardCreateContext(_In_ PVOID hDevice, _Inout_ PDXGKARG_CREATECONTEXT Argument
     RtlZeroMemory(Context, sizeof(*Context));
     Context->Device = Device;
     Context->System = Arguments->Flags.SystemContext;
+    Context->Gdi = Arguments->Flags.GdiContext;
+    if (Context->Gdi != Device->Process->Gdi)
+        BAD_CALL(Device->Card, "context and process don't match\n");
     Arguments->hContext = Context;
     RtlZeroMemory(&Arguments->ContextInfo, sizeof(Arguments->ContextInfo));
     Arguments->ContextInfo.DmaBufferPrivateDataSize = sizeof(CARD_JOB_DATA);
+    if (Context->Gdi)
+    {
+        /* Small on purpose. The list has the documented size. */
+        Arguments->ContextInfo.DmaBufferSize = 5 * sizeof(CARD_COMMAND);
+        Arguments->ContextInfo.AllocationListSize = DXGK_ALLOCATION_LIST_SIZE_GDICONTEXT;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -980,6 +1088,7 @@ MmuCardCreateAllocation(_In_ PVOID MiniportDeviceContext, _Inout_ PDXGKARG_CREAT
         Info->Alignment = PAGE_SIZE;
         Info->Flags.Value = 0;
         Info->Flags.CpuVisible = (Data->Flags & ALLOC_VISIBLE) != 0;
+        Info->Flags.AccessedPhysically = (Data->Flags & ALLOC_SCREEN) != 0;
         /* Bit 0 is segment 1, the card's memory; the bit after the last one is the PC's. */
         Info->SupportedReadSegmentSet = (Data->Flags & ALLOC_SYSTEM) ? 2 : 1;
         Info->SupportedWriteSegmentSet = Info->SupportedReadSegmentSet;
@@ -1004,16 +1113,37 @@ MmuCardDestroyAllocation(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_DE
 static NTSTATUS APIENTRY
 MmuCardOpenAllocation(_In_ PVOID hDevice, _In_ CONST DXGKARG_OPENALLOCATION *Arguments)
 {
+    PCARD Card = ((PCARD_DEVICE)hDevice)->Card;
     UINT i;
 
     for (i = 0; i < Arguments->NumAllocations; ++i)
-        Arguments->pOpenAllocation[i].hDeviceSpecificAllocation = hDevice;
+    {
+        DXGK_OPENALLOCATIONINFO *Info = &Arguments->pOpenAllocation[i];
+        const CARD_ALLOC_DATA *Data = Info->pPrivateDriverData;
+        PCARD_OPENING Opening;
+
+        if (Data == NULL || Info->PrivateDriverDataSize < sizeof(*Data))
+        {
+            BAD_CALL(Card, "an allocation opened without its data\n");
+            return STATUS_INVALID_PARAMETER;
+        }
+        Opening = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Opening), TAG_CARD);
+        if (Opening == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        Opening->Size = Data->Size;
+        Opening->Pitch = Data->Pitch;
+        Info->hDeviceSpecificAllocation = Opening;
+    }
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS APIENTRY
 MmuCardCloseAllocation(_In_ PVOID hDevice, _In_ CONST DXGKARG_CLOSEALLOCATION *Arguments)
 {
+    UINT i;
+
+    for (i = 0; i < Arguments->NumAllocations; ++i)
+        ExFreePoolWithTag(Arguments->pOpenHandleList[i], TAG_CARD);
     return STATUS_SUCCESS;
 }
 
@@ -1210,8 +1340,15 @@ MmuCardSubmitCommandVirtual(_In_ HANDLE hAdapter, _In_ CONST DXGKARG_SUBMITCOMMA
         BAD_CALL(Card, "job %u of context %p\n", Arguments->SubmissionFenceId, Context);
         return STATUS_INVALID_PARAMETER;
     }
+    /* What Present left for us. */
+    if (Context->Gdi && (Arguments->DmaBufferPrivateDataSize < sizeof(*Data) || Data->Magic != JOB_MAGIC ||
+                         !Arguments->Flags.Present))
+    {
+        BAD_CALL(Card, "job %u isn't one of ours\n", Arguments->SubmissionFenceId);
+        return STATUS_INVALID_PARAMETER;
+    }
     /* Checked before it runs: a program's own data. */
-    if (!Context->System &&
+    if (!Context->System && !Context->Gdi &&
         (Arguments->DmaBufferUmdPrivateDataSize < sizeof(*Data) || Data->Magic != JOB_MAGIC))
     {
         return STATUS_INVALID_PARAMETER;
@@ -1287,6 +1424,235 @@ MmuCardResetEngineMaybe(_In_ HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE *Argum
     return MmuCardResetEngine(hAdapter, Arguments);
 }
 
+/* THE SCREEN *****************************************************************/
+
+static VOID
+CardSetMode(_In_ PCARD Card, _In_ USHORT Index, _In_ USHORT Value)
+{
+    WRITE_REGISTER_USHORT((PUSHORT)(Card->Registers + VGA_DISPI) + Index, Value);
+}
+
+static NTSTATUS APIENTRY
+MmuCardQueryChildRelations(_In_ PVOID MiniportDeviceContext, _Out_ PDXGK_CHILD_DESCRIPTOR Relations, _In_ ULONG Size)
+{
+    PCARD Card = MiniportDeviceContext;
+
+    if (!Card->Screen)
+        return STATUS_SUCCESS;
+    /* The last one stays zero. */
+    if (Size < 2 * sizeof(*Relations))
+        return STATUS_BUFFER_TOO_SMALL;
+    Relations->ChildDeviceType = TypeVideoOutput;
+    Relations->ChildCapabilities.HpdAwareness = HpdAwarenessAlwaysConnected;
+    Relations->ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_OTHER;
+    Relations->ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
+    Relations->AcpiUid = 0;
+    Relations->ChildUid = 0;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardQueryChildStatus(_In_ PVOID MiniportDeviceContext, _Inout_ PDXGK_CHILD_STATUS Status, _In_ BOOLEAN NonDestructiveOnly)
+{
+    if (Status->Type != StatusConnection)
+        return STATUS_NOT_SUPPORTED;
+    Status->HotPlug.Connected = TRUE;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardQueryDeviceDescriptor(_In_ PVOID MiniportDeviceContext, _In_ ULONG ChildUid, _Inout_ PDXGK_DEVICE_DESCRIPTOR Descriptor)
+{
+    PCARD Card = MiniportDeviceContext;
+    PUCHAR Buffer = Descriptor->DescriptorBuffer;
+    ULONG Blocks, i;
+
+    if (!Card->Screen || READ_REGISTER_UCHAR(Card->Registers + 1) != 0xFF)
+        return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
+    Blocks = 1 + READ_REGISTER_UCHAR(Card->Registers + 126);
+    if (Descriptor->DescriptorOffset >= min(Blocks * 128, VGA_EDID_SIZE))
+        return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+    Descriptor->DescriptorLength = min(Descriptor->DescriptorLength,
+                                       min(Blocks * 128, VGA_EDID_SIZE) - Descriptor->DescriptorOffset);
+    for (i = 0; i < Descriptor->DescriptorLength; ++i)
+        Buffer[i] = READ_REGISTER_UCHAR(Card->Registers + Descriptor->DescriptorOffset + i);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardGetStandardAllocationDriverData(_In_ PVOID MiniportDeviceContext, _Inout_ PDXGKARG_GETSTANDARDALLOCATIONDRIVERDATA Arguments)
+{
+    CARD_ALLOC_DATA *Data = Arguments->pAllocationPrivateDriverData;
+    UINT Width, Height, Flags;
+
+    switch (Arguments->StandardAllocationType)
+    {
+        case D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE:
+            Width = Arguments->pCreateSharedPrimarySurfaceData->Width;
+            Height = Arguments->pCreateSharedPrimarySurfaceData->Height;
+            Flags = ALLOC_SCREEN;
+            break;
+        case D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE:
+            Width = Arguments->pCreateShadowSurfaceData->Width;
+            Height = Arguments->pCreateShadowSurfaceData->Height;
+            Flags = ALLOC_SYSTEM | ALLOC_VISIBLE;
+            Arguments->pCreateShadowSurfaceData->Pitch = Width * sizeof(ULONG);
+            break;
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+    if (Data != NULL)
+    {
+        if (Arguments->AllocationPrivateDriverDataSize < sizeof(*Data))
+            return STATUS_BUFFER_TOO_SMALL;
+        Data->Pitch = Width * sizeof(ULONG);
+        Data->Size = (UINT64)Data->Pitch * Height;
+        Data->Flags = Flags;
+    }
+    Arguments->AllocationPrivateDriverDataSize = sizeof(*Data);
+    Arguments->ResourcePrivateDriverDataSize = 0;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardIsSupportedVidPn(_In_ PVOID MiniportDeviceContext, _Inout_ PDXGKARG_ISSUPPORTEDVIDPN Arguments)
+{
+    Arguments->IsVidPnSupported = TRUE;
+    return STATUS_SUCCESS;
+}
+
+/* Any size will do: the card shows what it's told. */
+static NTSTATUS APIENTRY
+MmuCardEnumVidPnCofuncModality(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_ENUMVIDPNCOFUNCMODALITY *Arguments)
+{
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardCommitVidPn(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_COMMITVIDPN *Arguments)
+{
+    PCARD Card = MiniportDeviceContext;
+    CONST DXGK_VIDPN_INTERFACE *VidPn;
+    CONST DXGK_VIDPNSOURCEMODESET_INTERFACE *Modes;
+    CONST D3DKMDT_VIDPN_SOURCE_MODE *Mode = NULL;
+    D3DKMDT_HVIDPNSOURCEMODESET ModeSet;
+    NTSTATUS Status;
+
+    Status = Card->Dxgk.DxgkCbQueryVidPnInterface(Arguments->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &VidPn);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = VidPn->pfnAcquireSourceModeSet(Arguments->hFunctionalVidPn, 0, &ModeSet, &Modes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = Modes->pfnAcquirePinnedModeInfo(ModeSet, &Mode);
+    if (NT_SUCCESS(Status) && Mode != NULL)
+    {
+        Card->Width = Mode->Format.Graphics.PrimSurfSize.cx;
+        Card->Height = Mode->Format.Graphics.PrimSurfSize.cy;
+        CardSetMode(Card, DISPI_ENABLE, 0);
+        CardSetMode(Card, DISPI_XRES, (USHORT)Card->Width);
+        CardSetMode(Card, DISPI_YRES, (USHORT)Card->Height);
+        CardSetMode(Card, DISPI_BPP, 32);
+        CardSetMode(Card, DISPI_ENABLE, DISPI_ON | DISPI_KEEP);
+        CardSetMode(Card, DISPI_VIRT_WIDTH, (USHORT)Card->Width);
+        DbgPrint("MMUCARD: the screen has %ux%u\n", Card->Width, Card->Height);
+        Modes->pfnReleaseModeInfo(ModeSet, Mode);
+    }
+    VidPn->pfnReleaseSourceModeSet(Arguments->hFunctionalVidPn, ModeSet);
+    return Status;
+}
+
+static NTSTATUS APIENTRY
+MmuCardSetVidPnSourceAddress(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS *Arguments)
+{
+    PCARD Card = MiniportDeviceContext;
+    UINT64 Pixel = Arguments->PrimaryAddress.QuadPart / sizeof(ULONG);
+
+    if (!Card->Screen || Card->Width == 0)
+        return STATUS_DEVICE_NOT_READY;
+    if (Arguments->PrimarySegment != 1 ||
+        (Pixel + (UINT64)Card->Width * Card->Height) * sizeof(ULONG) > Card->VideoSize)
+    {
+        BAD_CALL(Card, "a screen in segment %u at 0x%I64x?\n", Arguments->PrimarySegment, Arguments->PrimaryAddress.QuadPart);
+        return STATUS_INVALID_PARAMETER;
+    }
+    CardSetMode(Card, DISPI_X_OFFSET, (USHORT)(Pixel % Card->Width));
+    CardSetMode(Card, DISPI_Y_OFFSET, (USHORT)(Pixel / Card->Width));
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS APIENTRY
+MmuCardSetVidPnSourceVisibility(_In_ PVOID MiniportDeviceContext, _In_ CONST DXGKARG_SETVIDPNSOURCEVISIBILITY *Arguments)
+{
+    return STATUS_SUCCESS;
+}
+
+/* Copies pictures. MultipassOffset: how many commands are behind us. */
+static NTSTATUS APIENTRY
+MmuCardPresent(_In_ PVOID hContext, _Inout_ PDXGKARG_PRESENT Arguments)
+{
+    PCARD_CONTEXT Context = hContext;
+    PCARD Card = Context->Device->Card;
+    const DXGK_ALLOCATIONLIST *From = &Arguments->pAllocationList[DXGK_PRESENT_SOURCE_INDEX];
+    const DXGK_ALLOCATIONLIST *To = &Arguments->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
+    const CARD_OPENING *Source = From->hDeviceSpecificAllocation, *Target = To->hDeviceSpecificAllocation;
+    CARD_JOB_DATA *Data = Arguments->pDmaBufferPrivateData;
+    UINT Room = Arguments->DmaSize / sizeof(CARD_COMMAND), Skip = 0, Lines, i;
+    CARD_COMMAND *Command = Arguments->pDmaBuffer;
+    LONG Top, FromX, FromY;
+
+    if (!Context->Gdi || Arguments->DmaBufferGpuVirtualAddress == 0 || !To->WriteOperation)
+    {
+        BAD_CALL(Card, "Present with context %p, buffer at 0x%I64x\n", Context, Arguments->DmaBufferGpuVirtualAddress);
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!Arguments->Flags.Blt || Source == NULL || Target == NULL)
+        return STATUS_NOT_SUPPORTED;
+    if (Source->Pitch == 0 || Target->Pitch == 0 ||
+        Arguments->SrcRect.right - Arguments->SrcRect.left != Arguments->DstRect.right - Arguments->DstRect.left ||
+        Arguments->SrcRect.bottom - Arguments->SrcRect.top != Arguments->DstRect.bottom - Arguments->DstRect.top)
+    {
+        return STATUS_NOT_SUPPORTED;    /* it can't stretch */
+    }
+    if (From->VirtualAddress == 0 || To->VirtualAddress == 0)
+    {
+        BAD_CALL(Card, "Present without addresses\n");
+        return STATUS_INVALID_PARAMETER;
+    }
+    Data->Magic = JOB_MAGIC;
+    Arguments->pDmaBufferPrivateData = Data + 1;
+
+    FromX = Arguments->SrcRect.left - Arguments->DstRect.left;
+    FromY = Arguments->SrcRect.top - Arguments->DstRect.top;
+    for (i = 0; i < Arguments->SubRectCnt; ++i)
+    {
+        const RECT *Rect = &Arguments->pDstSubRects[i];
+
+        for (Top = Rect->top; Top < Rect->bottom; Top += Lines)
+        {
+            Lines = min(MAX_LINES, Rect->bottom - Top);
+            if (Skip++ < Arguments->MultipassOffset)
+                continue;
+            if (Room-- == 0)
+            {
+                Arguments->MultipassOffset = Skip - 1;
+                Arguments->pDmaBuffer = Command;
+                return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+            }
+            Command->Op = CMD_BLIT;
+            Command->Size = sizeof(*Command);
+            Command->A = To->VirtualAddress + (UINT64)Top * Target->Pitch + Rect->left * sizeof(ULONG);
+            Command->B = From->VirtualAddress + (UINT64)(Top + FromY) * Source->Pitch + (Rect->left + FromX) * sizeof(ULONG);
+            Command->C = (Rect->right - Rect->left) * sizeof(ULONG) | (UINT64)Lines << 32;
+            Command->D = Target->Pitch | (UINT64)Source->Pitch << 32;
+            ++Command;
+        }
+    }
+    Arguments->pDmaBuffer = Command;
+    Card->Diary.Presents++;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NTAPI
 DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
 {
@@ -1324,6 +1690,16 @@ DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
     Data.DxgkDdiGetRootPageTableSize = (PVOID)MmuCardGetRootPageTableSize;
     Data.DxgkDdiCreateProcess = (PVOID)MmuCardCreateProcess;
     Data.DxgkDdiDestroyProcess = (PVOID)MmuCardDestroyProcess;
+    Data.DxgkDdiQueryChildRelations = (PVOID)MmuCardQueryChildRelations;
+    Data.DxgkDdiQueryChildStatus = (PVOID)MmuCardQueryChildStatus;
+    Data.DxgkDdiQueryDeviceDescriptor = (PVOID)MmuCardQueryDeviceDescriptor;
+    Data.DxgkDdiGetStandardAllocationDriverData = MmuCardGetStandardAllocationDriverData;
+    Data.DxgkDdiIsSupportedVidPn = MmuCardIsSupportedVidPn;
+    Data.DxgkDdiEnumVidPnCofuncModality = MmuCardEnumVidPnCofuncModality;
+    Data.DxgkDdiCommitVidPn = MmuCardCommitVidPn;
+    Data.DxgkDdiSetVidPnSourceAddress = MmuCardSetVidPnSourceAddress;
+    Data.DxgkDdiSetVidPnSourceVisibility = MmuCardSetVidPnSourceVisibility;
+    Data.DxgkDdiPresent = MmuCardPresent;
     return DxgkInitialize(DriverObject, RegistryPath, &Data);
 }
 

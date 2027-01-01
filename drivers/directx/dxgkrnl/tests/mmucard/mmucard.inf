@@ -1,5 +1,5 @@
 ; A pretend graphics card with its own page tables (WDDM 2) on QEMU's "edu"
-; device, for tests
+; or standard VGA device, for tests
 
 [Version]
 Signature  = "$Windows NT$"
@@ -16,6 +16,7 @@ DefaultDestDir = 12
 
 [Cards.NTamd64]
 "Pretend graphics card (WDDM 2)" = Card,PCI\VEN_1234&DEV_11E8
+"Pretend graphics card with a screen (WDDM 2)" = Card,PCI\VEN_1234&DEV_1111
 
 [Card.NT]
 CopyFiles = Card.Files

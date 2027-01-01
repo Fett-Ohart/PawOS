@@ -31,6 +31,9 @@
  *     own tables are first written by the CPU, without a paging buffer.
  *   - An allocation that isn't in place has invalid entries. The memory manager
  *     says when it moves (DxgkMmuShow, DxgkMmuHide).
+ *   - The desktop: what we draw ourselves (DxgkSchedPresent) has a process of its
+ *     own, too, the GDI process. Its command buffers are mapped there, and every
+ *     allocation it ever drew from or to.
  *
  * Two levels: the documentation lets the root table grow. Ours is made in its
  * final size at once, enough for 64 GB of addresses.
@@ -593,7 +596,6 @@ MmupApply(
         Flags.Valid = 1;
         Flags.NoExecute = Mmu->Caps.NoExecuteMemorySupported;
         Flags.CacheCoherent = Mmu->Caps.CacheCoherentMemorySupported;
-        Flags.PageAddress = Range->Offset;
     }
     else if (Range != NULL && Range->Kind == GpuRangeAllocation)
     {
@@ -642,6 +644,15 @@ MmupApply(
                 Mmu->Entries[i].PageAddress = Allocation->InSystem
                     ? (UINT64)MmGetPhysicalAddress((PUCHAR)Allocation->SystemMemory + Offset).QuadPart
                     : Allocation->SegmentOffset + Offset;
+            }
+        }
+        else if (Range != NULL && Range->Kind == GpuRangeSystemPage)
+        {
+            Write.Count = min(Write.Count, MMU_BATCH);
+            for (i = 0; i < Write.Count; ++i)
+            {
+                Mmu->Entries[i] = Flags;
+                Mmu->Entries[i].PageAddress = Range->Offset + (Address - Range->Base) + ((UINT64)i << PAGE_SHIFT);
             }
         }
         else
@@ -974,15 +985,17 @@ MmupCreateRoot(_In_ PDXGKRNL_GPUSPACE Space)
     return MmupClearTable(Space, Space->Root, 0, TRUE);
 }
 
-/* Mutex held. Process NULL: the paging process. */
+/* Mutex held. Process NULL: the paging process or, with Gdi, the one we draw in. */
 static NTSTATUS
 MmupCreateSpace(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_opt_ PEPROCESS Process,
+    _In_ BOOLEAN Gdi,
     _Out_ PDXGKRNL_GPUSPACE *OutSpace)
 {
     PDXGKRNL_MMU Mmu = Adapter->Sched->Mmu;
     DXGKARG_CREATEPROCESS Create;
+    BOOLEAN Paging = (Process == NULL && !Gdi);
     PDXGKRNL_GPUSPACE Space;
     NTSTATUS Status;
 
@@ -994,14 +1007,15 @@ MmupCreateSpace(
     Space->Process = Process;
     Space->Generation = Adapter->Sched->Generation;
     InitializeListHead(&Space->Ranges);
-    if (Process == NULL)
+    if (Paging)
         Mmu->System = Space;
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiCreateProcess) != NULL)
     {
         RtlZeroMemory(&Create, sizeof(Create));
         Create.hDxgkProcess = Space;
-        Create.Flags.SystemProcess = (Process == NULL);
+        Create.Flags.SystemProcess = Paging;
+        Create.Flags.GdiProcess = Gdi;
         Space->Creating = TRUE;
         DxgkSchedEnterDdi(Adapter);
         Status = DXGK_CB_FULL(Adapter, DxgkDdiCreateProcess)(Adapter->MiniportDeviceContext, &Create);
@@ -1016,7 +1030,7 @@ MmupCreateSpace(
         Space->HasKmdProcess = TRUE;
     }
 
-    if (Process != NULL)
+    if (!Paging)
     {
         Status = MmupCreateRoot(Space);
         if (NT_SUCCESS(Status))
@@ -1029,7 +1043,7 @@ MmupCreateSpace(
     return STATUS_SUCCESS;
 
 Fail:
-    if (Process == NULL)
+    if (Paging)
         Mmu->System = NULL;
     MmupDestroySpace(Space);
     return Status;
@@ -1094,6 +1108,7 @@ NTSTATUS
 DxgkMmuOpenProcess(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_opt_ PEPROCESS Process,
+    _In_ BOOLEAN Gdi,
     _Out_ PHANDLE KmdProcess)
 {
     PDXGKRNL_MMU Mmu = Adapter->Sched != NULL ? Adapter->Sched->Mmu : NULL;
@@ -1105,12 +1120,14 @@ DxgkMmuOpenProcess(
         return STATUS_SUCCESS;
 
     DxgkSchedLockMemory(Adapter);
-    Space = Process == NULL ? Mmu->System : MmupFindSpace(Mmu, Process);
+    Space = Gdi ? Mmu->Gdi : Process == NULL ? Mmu->System : MmupFindSpace(Mmu, Process);
     if (Space == NULL)
     {
-        Status = Process == NULL ? STATUS_NOT_SUPPORTED : DxgkMmuRepair(Adapter);
+        Status = (Process == NULL && !Gdi) ? STATUS_NOT_SUPPORTED : DxgkMmuRepair(Adapter);
         if (NT_SUCCESS(Status))
-            Status = MmupCreateSpace(Adapter, Process, &Space);
+            Status = MmupCreateSpace(Adapter, Process, Gdi, &Space);
+        if (NT_SUCCESS(Status) && Gdi)
+            Mmu->Gdi = Space;
     }
     if (NT_SUCCESS(Status))
         *KmdProcess = Space->hKmdProcess;
@@ -1179,7 +1196,10 @@ DxgkMmuAttachContext(_In_ PDXGKRNL_CONTEXT Context)
     NTSTATUS Status;
 
     DxgkSchedLockMemory(Adapter);
-    Space = Context->Device->Process == NULL ? Mmu->System : MmupFindSpace(Mmu, Context->Device->Process);
+    if (Context->Device->Process != NULL)
+        Space = MmupFindSpace(Mmu, Context->Device->Process);
+    else
+        Space = Context->Device == Mmu->Device ? Mmu->System : Mmu->Gdi;
     Status = Space == NULL ? STATUS_INVALID_PARAMETER : DxgkMmuRepair(Adapter);
     if (NT_SUCCESS(Status))
         MmupSetRoot(Context, Space);
@@ -1424,6 +1444,102 @@ DxgkMmuUnmapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PEPROCESS Process, _I
     DxgkSchedUnlockMemory(Adapter);
 }
 
+/* FOR OUR OWN DRAWING ********************************************************/
+
+/* Physically contiguous memory of ours, for the jobs of the GDI process. */
+NTSTATUS
+DxgkMmuMapKernelBuffer(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PHYSICAL_ADDRESS Memory,
+    _In_ UINT64 Size,
+    _Out_ UINT64 *Address)
+{
+    PDXGKRNL_MMU Mmu = Adapter->Sched->Mmu;
+    DXGKRNL_GPURANGE Range;
+    NTSTATUS Status;
+
+    *Address = 0;
+    RtlZeroMemory(&Range, sizeof(Range));
+    Range.Size = ROUND_TO_PAGES(Size);
+    Range.Kind = GpuRangeSystemPage;
+    Range.Offset = Memory.QuadPart;
+
+    DxgkSchedLockMemory(Adapter);
+    Status = DxgkMmuRepair(Adapter);
+    if (NT_SUCCESS(Status))
+        Status = MmupFindHole(Mmu->Gdi, 0, 0, Range.Size, MMU_ALIGNMENT, &Range.Base);
+    if (NT_SUCCESS(Status))
+        Status = MmupPlace(Mmu->Gdi, &Range);
+    if (NT_SUCCESS(Status))
+        *Address = Range.Base;
+    DxgkSchedUnlockMemory(Adapter);
+    return Status;
+}
+
+/* No job uses it any more. */
+VOID
+DxgkMmuUnmapKernelBuffer(_In_ PDXGKRNL_ADAPTER Adapter, _In_ UINT64 Address, _In_ UINT64 Size)
+{
+    PDXGKRNL_MMU Mmu = Adapter->Sched->Mmu;
+    PDXGKRNL_GPURANGE Spare = NULL;
+
+    DxgkSchedLockMemory(Adapter);
+    DxgkMmuRepair(Adapter);
+    /* Exactly one range, so nothing falls in two. */
+    MmupCarve(Mmu->Gdi, Address, Address + ROUND_TO_PAGES(Size), &Spare);
+    if (!NT_SUCCESS(MmupRefresh(Mmu->Gdi, Address, ROUND_TO_PAGES(Size))))
+        DXGKRNL_WARN("DxgkMmuUnmapKernelBuffer: 0x%I64x stays in the card's tables\n", Address);
+    DxgkSchedUnlockMemory(Adapter);
+}
+
+/*
+ * Where a whole allocation lies in the GDI process. The first time it gets
+ * its place, which it keeps until it is destroyed. Whether it is in memory is
+ * the memory manager's business, as with every other mapping.
+ */
+NTSTATUS
+DxgkMmuMapForKernel(_In_ PDXGKVMM_ALLOCATION Allocation, _Out_ UINT64 *Address)
+{
+    PDXGKRNL_ADAPTER Adapter = Allocation->Adapter;
+    PDXGKRNL_MMU Mmu = Adapter->Sched->Mmu;
+    DXGKRNL_GPURANGE Range;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status;
+
+    *Address = 0;
+    DxgkSchedLockMemory(Adapter);
+    Status = DxgkMmuRepair(Adapter);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+
+    for (Entry = Allocation->GpuRanges.Flink; Entry != &Allocation->GpuRanges; Entry = Entry->Flink)
+    {
+        PDXGKRNL_GPURANGE Known = CONTAINING_RECORD(Entry, DXGKRNL_GPURANGE, AllocationEntry);
+
+        /* Nobody else maps allocations in there, so it is the whole of it. */
+        if (Known->Space == Mmu->Gdi)
+        {
+            *Address = Known->Base;
+            goto Done;
+        }
+    }
+
+    RtlZeroMemory(&Range, sizeof(Range));
+    Range.Size = ROUND_TO_PAGES(Allocation->Size);
+    Range.Kind = GpuRangeAllocation;
+    Range.Allocation = Allocation;
+    Range.Protection.Write = 1;
+    Status = MmupFindHole(Mmu->Gdi, 0, 0, Range.Size, MMU_ALIGNMENT, &Range.Base);
+    if (NT_SUCCESS(Status))
+        Status = MmupPlace(Mmu->Gdi, &Range);
+    if (NT_SUCCESS(Status))
+        *Address = Range.Base;
+
+Done:
+    DxgkSchedUnlockMemory(Adapter);
+    return Status;
+}
+
 /* Copies what's mapped at Source to Target, page for page. Both taken, not overlapping. */
 static NTSTATUS
 MmupCopyRanges(_In_ PDXGKRNL_ADAPTER Adapter, _In_ UINT64 Source, _In_ UINT64 Target, _In_ UINT64 Size)
@@ -1623,6 +1739,29 @@ MmupRewriteTable(_In_ PDXGKRNL_GPUSPACE Space, _In_ PDXGKRNL_PAGETABLE Table, _I
     return Status;
 }
 
+/* Its tables are new and empty: everything in the list goes in once more. */
+static NTSTATUS
+MmupReapply(_In_ PDXGKRNL_GPUSPACE Space)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PLIST_ENTRY Entry;
+
+    for (Entry = Space->Ranges.Flink; Entry != &Space->Ranges && NT_SUCCESS(Status); Entry = Entry->Flink)
+    {
+        PDXGKRNL_GPURANGE Range = CONTAINING_RECORD(Entry, DXGKRNL_GPURANGE, Entry);
+
+        /* What was in video memory stays hidden until it is brought in again. */
+        if (Range->Allocation != NULL && !Range->Allocation->InSystem)
+            Range->Allocation->GpuVisible = FALSE;
+        Status = MmupApply(Space, Range, Range->Base, Range->Size);
+    }
+    if (NT_SUCCESS(Status))
+        Status = MmupFlushTlb(Space, 0, 0);
+    if (NT_SUCCESS(Status))
+        Status = DxgkSchedPagingFlush(Space->Adapter);
+    return Status;
+}
+
 static NTSTATUS MmupMapPagingBuffers(_In_ PDXGKRNL_ADAPTER Adapter);
 
 NTSTATUS
@@ -1632,7 +1771,7 @@ DxgkMmuRepair(_In_ PDXGKRNL_ADAPTER Adapter)
     PDXGKRNL_MMU Mmu = Sched->Mmu;
     LONG Generation = Sched->Generation;
     NTSTATUS Status;
-    PLIST_ENTRY Entry, RangeEntry;
+    PLIST_ENTRY Entry;
 
     if (Mmu->System->Generation == Generation || Mmu->Repairing)
         return STATUS_SUCCESS;
@@ -1659,21 +1798,8 @@ DxgkMmuRepair(_In_ PDXGKRNL_ADAPTER Adapter)
         PDXGKRNL_GPUSPACE Space = CONTAINING_RECORD(Entry, DXGKRNL_GPUSPACE, Entry);
 
         Status = MmupRewriteTable(Space, Space->Root, 0);
-        for (RangeEntry = Space->Ranges.Flink;
-             RangeEntry != &Space->Ranges && NT_SUCCESS(Status);
-             RangeEntry = RangeEntry->Flink)
-        {
-            PDXGKRNL_GPURANGE Range = CONTAINING_RECORD(RangeEntry, DXGKRNL_GPURANGE, Entry);
-
-            /* What was in video memory stays hidden until it is brought in again. */
-            if (Range->Allocation != NULL && !Range->Allocation->InSystem)
-                Range->Allocation->GpuVisible = FALSE;
-            Status = MmupApply(Space, Range, Range->Base, Range->Size);
-        }
         if (NT_SUCCESS(Status))
-            Status = MmupFlushTlb(Space, 0, 0);
-        if (NT_SUCCESS(Status))
-            Status = DxgkSchedPagingFlush(Adapter);
+            Status = MmupReapply(Space);
         if (NT_SUCCESS(Status))
             Space->Generation = Generation;
     }
@@ -1872,7 +1998,7 @@ DxgkMmuStart(_In_ PDXGKRNL_ADAPTER Adapter)
     Mmu->Immediate = TRUE;
 
     /* The documented order: process, device, page tables, context. */
-    Status = MmupCreateSpace(Adapter, NULL, &Space);
+    Status = MmupCreateSpace(Adapter, NULL, FALSE, &Space);
     if (NT_SUCCESS(Status))
         Status = DxgkCreateSystemDevice(Adapter, &Mmu->Device);
     if (NT_SUCCESS(Status))
@@ -1905,6 +2031,7 @@ DxgkMmuStop(_In_ PDXGKRNL_ADAPTER Adapter)
     DxgkSchedLockMemory(Adapter);
     while (Mmu->Spaces.Flink != NULL && !IsListEmpty(&Mmu->Spaces))
         MmupDestroySpace(CONTAINING_RECORD(Mmu->Spaces.Flink, DXGKRNL_GPUSPACE, Entry));
+    Mmu->Gdi = NULL;
     DxgkSchedUnlockMemory(Adapter);
 
     if (Mmu->Device != NULL)

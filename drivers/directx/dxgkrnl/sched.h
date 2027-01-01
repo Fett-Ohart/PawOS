@@ -27,6 +27,7 @@ typedef struct _DXGKRNL_DMA
     PVOID                       Buffer;         /* NULL: the commands are in the program's memory */
     PHYSICAL_ADDRESS            Address;        /* where the GPU finds it */
     D3DGPU_VIRTUAL_ADDRESS      VirtualAddress; /* the same for cards with their own addresses */
+    BOOLEAN                     Mapped;         /* ours, mapped there in the GDI process */
     ULONG                       Size;
     UINT                        SegmentId;      /* 0: contiguous system memory */
     PDXGKVMM_ALLOCATION         Backing;        /* its place in an aperture segment */

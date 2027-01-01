@@ -684,7 +684,7 @@ DxgkpCreateDevice(
      * business: its flags only tell system and GDI devices apart. */
     CreateDeviceArg.Flags.Value         = MiniportFlags;
     CreateDeviceArg.pInfo               = &Device->Info;
-    Status = DxgkMmuOpenProcess(Adapter, Process, &CreateDeviceArg.hKmdProcess);
+    Status = DxgkMmuOpenProcess(Adapter, Process, CreateDeviceArg.Flags.GdiDevice, &CreateDeviceArg.hKmdProcess);
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_ERR("DxgkCreateDevice: no address space: 0x%08lX\n", Status);
@@ -1127,6 +1127,7 @@ DxgkCreateKernelContext(
 
     MiniportFlags.Value = 0;
     MiniportFlags.GdiContext = 1;
+    MiniportFlags.VirtualAddressing = (Device->Adapter->Sched != NULL && Device->Adapter->Sched->Mmu != NULL);
     return DxgkpCreateContext(Device, NodeOrdinal, 1, MiniportFlags.Value, NULL, 0, OutContext);
 }
 
