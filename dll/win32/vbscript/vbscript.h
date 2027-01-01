@@ -232,6 +232,10 @@ typedef enum {
     ARG_DATE
 } instr_arg_type_t;
 
+/* What kind of literal a comparison has, argument of OP_cmpliteral */
+#define CMP_STRING_LITERAL 1
+#define CMP_NUMBER_LITERAL 2
+
 #define OP_LIST                                   \
     X(add,            1, 0,           0)          \
     X(and,            1, 0,           0)          \
@@ -240,6 +244,7 @@ typedef enum {
     X(bool,           1, ARG_INT,     0)          \
     X(catch,          1, ARG_ADDR,    ARG_UINT)   \
     X(case,           0, ARG_ADDR,    0)          \
+    X(cmpliteral,     1, ARG_UINT,    0)          \
     X(concat,         1, 0,           0)          \
     X(const,          1, ARG_BSTR,    0)          \
     X(date,           1, ARG_DATE,    0)          \

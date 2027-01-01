@@ -1864,6 +1864,66 @@ InitializeProgramFilesDir(VOID)
 }
 
 
+/* Many installers look for C:\Windows by name instead of asking where the system is
+ * (AMD's run C:\Windows\System32\pnputil.exe). Where the system folder has another name,
+ * a hidden junction leads from there to it. On drives without junctions (FAT) there is none. */
+static VOID
+CreateWindowsJunction(VOID)
+{
+    struct
+    {
+        DWORD ReparseTag;
+        WORD ReparseDataLength;
+        WORD Reserved;
+        WORD SubstituteNameOffset;
+        WORD SubstituteNameLength;
+        WORD PrintNameOffset;
+        WORD PrintNameLength;
+        WCHAR PathBuffer[2 * MAX_PATH + 8];
+    } Data;
+    WCHAR SystemRoot[MAX_PATH], Link[] = L"?:\\Windows";
+    HANDLE Folder;
+    DWORD Length, Bytes;
+    BOOL Done;
+
+    Length = GetWindowsDirectoryW(SystemRoot, _countof(SystemRoot));
+    if (Length < 4 || Length >= _countof(SystemRoot) || SystemRoot[1] != L':')
+        return;
+    Link[0] = SystemRoot[0];
+
+    /* Somebody else's Windows, or our own folder: leave it alone */
+    if (!_wcsicmp(SystemRoot, Link) || !CreateDirectoryW(Link, NULL))
+        return;
+
+    ZeroMemory(&Data, sizeof(Data));
+    Data.ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
+    StringCchPrintfW(Data.PathBuffer, MAX_PATH + 4, L"\\??\\%s", SystemRoot);
+    Data.SubstituteNameLength = (WORD)((Length + 4) * sizeof(WCHAR));
+    Data.PrintNameOffset = Data.SubstituteNameLength + sizeof(WCHAR);
+    Data.PrintNameLength = (WORD)(Length * sizeof(WCHAR));
+    StringCchCopyW(Data.PathBuffer + Data.PrintNameOffset / sizeof(WCHAR), MAX_PATH, SystemRoot);
+    Data.ReparseDataLength = 4 * sizeof(WORD) + Data.PrintNameOffset +
+                             Data.PrintNameLength + sizeof(WCHAR);
+
+    Folder = CreateFileW(Link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (Folder == INVALID_HANDLE_VALUE)
+    {
+        RemoveDirectoryW(Link);
+        return;
+    }
+    Done = DeviceIoControl(Folder, FSCTL_SET_REPARSE_POINT, &Data,
+                           2 * sizeof(DWORD) + Data.ReparseDataLength,
+                           NULL, 0, &Bytes, NULL);
+    CloseHandle(Folder);
+
+    /* An empty C:\Windows would be worse than none */
+    if (!Done || !SetFileAttributesW(Link, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+        DPRINT1("C:\\Windows: error %lu\n", GetLastError());
+    if (!Done)
+        RemoveDirectoryW(Link);
+}
+
 static
 VOID
 InitializeDefaultUserLocale(VOID)
@@ -2099,6 +2159,8 @@ InstallReactOS(VOID)
         FatalError("InitializeProgramFilesDir() failed");
         goto Quit;
     }
+
+    CreateWindowsJunction();
 
     if (!InitializeProfiles())
     {
