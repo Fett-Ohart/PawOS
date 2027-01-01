@@ -192,6 +192,60 @@ UacpiNtCountArguments(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Whether a package argument holds packed arguments or plain bytes. The ACPI
+ * specification wants a package as the last argument of _DSM, so drivers label
+ * it as one, but graphics drivers put their plain bytes behind that label and
+ * the laptops' firmware reads fields out of a buffer there.
+ */
+static
+BOOLEAN
+NTAPI
+UacpiNtHoldsPackedArguments(
+    _In_reads_bytes_(Length) PACPI_METHOD_ARGUMENT First,
+    _In_ ULONG Length)
+{
+    PACPI_METHOD_ARGUMENT Argument = First;
+    ULONG ArgumentLength;
+    BOOLEAN Known;
+
+    while (Length >= sizeof(ACPI_METHOD_ARGUMENT))
+    {
+        ArgumentLength = ACPI_METHOD_ARGUMENT_LENGTH(Argument->DataLength);
+        if (ArgumentLength > Length)
+            return FALSE;
+
+        switch (Argument->Type)
+        {
+            case ACPI_METHOD_ARGUMENT_INTEGER:
+                Known = Argument->DataLength == sizeof(ULONG) ||
+                        Argument->DataLength == sizeof(ULONG64);
+                break;
+
+            case ACPI_METHOD_ARGUMENT_STRING:
+                Known = Argument->DataLength != 0 &&
+                        Argument->Data[Argument->DataLength - 1] == ANSI_NULL;
+                break;
+
+            case ACPI_METHOD_ARGUMENT_BUFFER:
+            case ACPI_METHOD_ARGUMENT_PACKAGE:
+                Known = TRUE;
+                break;
+
+            default:
+                Known = FALSE;
+                break;
+        }
+        if (!Known)
+            return FALSE;
+
+        Length -= ArgumentLength;
+        Argument = ACPI_METHOD_NEXT_ARGUMENT(Argument);
+    }
+
+    return Length == 0;
+}
+
 /* One wire argument to one uACPI object, Consumed is its wire size */
 static
 NTSTATUS
@@ -253,6 +307,15 @@ UacpiNtArgumentToObject(
         case ACPI_METHOD_ARGUMENT_PACKAGE:
             if (Depth >= UACPINT_EVAL_MAX_DEPTH)
                 return STATUS_INVALID_PARAMETER;
+
+            if (!UacpiNtHoldsPackedArguments((PACPI_METHOD_ARGUMENT)Argument->Data,
+                                             Argument->DataLength))
+            {
+                View.bytes = (uacpi_u8 *)Argument->Data;
+                View.length = Argument->DataLength;
+                *Object = uacpi_object_create_buffer(View);
+                break;
+            }
 
             Status = UacpiNtCountArguments((PACPI_METHOD_ARGUMENT)Argument->Data,
                                            Argument->DataLength,
