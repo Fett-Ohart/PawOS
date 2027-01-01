@@ -455,16 +455,16 @@ static HRESULT create_local_service(REFCLSID rclsid)
          * FIXME: I'm not really sure how to deal with the service parameters.
          *        I suspect that the string returned from RegQueryValueExW
          *        should be split into a number of arguments by spaces.
-         *        It would make more sense if ServiceParams contained a
+         *        It would make more sense if ServiceParameters contained a
          *        REG_MULTI_SZ here, but it's a REG_SZ for the services
          *        that I'm interested in for the moment.
          */
-        r = RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, NULL, &sz);
+        r = RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, NULL, &sz);
         if (r == ERROR_SUCCESS && type == REG_SZ && sz)
         {
             args[0] = calloc(1, sz);
             num_args++;
-            RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, (LPBYTE)args[0], &sz);
+            RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, (LPBYTE)args[0], &sz);
         }
         r = start_local_service(buf, num_args, (LPCWSTR *)args);
         if (r != ERROR_SUCCESS)
