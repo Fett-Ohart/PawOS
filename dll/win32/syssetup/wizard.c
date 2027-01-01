@@ -2004,10 +2004,6 @@ static struct ThemeInfo
     { MAKEINTRESOURCE(IDB_RAINYWINDOW), IDS_RAINYWINDOW, L"themes\\rainywindow\\rainywindow.msstyles" },
     { MAKEINTRESOURCE(IDB_COPPERCOAT), IDS_COPPERCOAT, L"themes\\coppercoat\\coppercoat.msstyles" },
     { MAKEINTRESOURCE(IDB_FRESHTRACKS), IDS_FRESHTRACKS, L"themes\\freshtracks\\freshtracks.msstyles" },
-    { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
-    { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
-    { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },
-    { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
 
 /* One look in the list. The chosen one gets a ring instead of a veil over its picture */
@@ -2097,15 +2093,16 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(110, 69, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(PawStrip_Scale(110), PawStrip_Scale(69), ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
             {
                 WCHAR DisplayName[100] = {0};
                 /* Load the bitmap */
-                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(180), PawStrip_Scale(163));
+                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(110), PawStrip_Scale(69));
                 ImageList_AddMasked(himl, image, RGB(255,0,255));
+                DeleteObject(image);
 
                 /* Load the string */
                 LoadStringW(hDllInstance, Themes[n].DisplayName, DisplayName, ARRAYSIZE(DisplayName));
@@ -2127,7 +2124,7 @@ ThemePageDlgProc(HWND hwndDlg,
             GetClientRect(hListView, &rcList);
             ListView_SetIconSpacing(hListView,
                                     (rcList.right - GetSystemMetrics(SM_CXVSCROLL)) / 4,
-                                    69 + 28);
+                                    PawStrip_Scale(69 + 28));
 
             RegisterPictureReader();
 
