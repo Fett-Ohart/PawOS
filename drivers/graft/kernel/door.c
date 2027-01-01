@@ -400,3 +400,126 @@ BORDER int kpi_file_map(void *file, h_u64 offset, h_u64 size, h_u32 pid, const c
 	return map_file(file, offset, size, pid, name, out);
 }
 BORDER void kpi_door_unmap(struct kpi_map *map) { view_free(map->cookie); }
+
+/* ---- What the card says about itself: temperatures, fan, clocks, power limit ----
+ * Linux shows these as small text files (sysfs). Here they are found by name, for Overpaw: "gpu_busy_percent" belongs to the
+ * card, "hwmon/temp1_input" to its sensors. The driver's own show and store functions answer. */
+
+struct card_files { struct list_head entry; struct device *dev; const struct attribute *one; const struct attribute_group *group; bool hwmon; };
+static LIST_HEAD(card_files);
+static DEFINE_MUTEX(card_files_lock);
+
+void graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon)
+{
+	struct card_files *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return;
+	f->dev = d; f->one = one; f->group = g; f->hwmon = hwmon;
+	mutex_lock(&card_files_lock);
+	list_add_tail(&f->entry, &card_files);
+	mutex_unlock(&card_files_lock);
+}
+/* one NULL: everything of this device */
+void graft_card_files_gone(struct device *d, const struct attribute *one)
+{
+	struct card_files *f, *n;
+	mutex_lock(&card_files_lock);
+	list_for_each_entry_safe(f, n, &card_files, entry)
+		if (f->dev == d && (!one || f->one == one)) { list_del(&f->entry); kfree(f); }
+	mutex_unlock(&card_files_lock);
+}
+
+/* Settings that Linux has no file for. A driver's own half in kernel/amd/ answers; text NULL: read into buf */
+ssize_t __weak graft_card_extra(struct drm_device *drm, const char *name, char *buf, const char *text) { return -ENOENT; }
+
+static const struct attribute *file_find(struct device *card, const char *name, struct device **dev, umode_t *mode)
+{
+	bool hwmon = !strncmp(name, "hwmon/", 6);
+	struct card_files *f;
+	int i;
+
+	if (hwmon) name += 6;
+	list_for_each_entry(f, &card_files, entry) {
+		if (f->hwmon != hwmon || (hwmon ? f->dev->parent : f->dev) != card) continue;
+		*dev = f->dev;
+		if (f->one) {
+			if (strcmp(f->one->name, name)) continue;
+			*mode = f->one->mode;
+			return f->one;
+		}
+		if (f->group->name || !f->group->attrs) continue;
+		for (i = 0; f->group->attrs[i]; i++) {
+			struct attribute *a = f->group->attrs[i];
+			if (strcmp(a->name, name)) continue;
+			*mode = f->group->is_visible ? f->group->is_visible(&f->dev->kobj, a, i) : a->mode;
+			return *mode ? a : NULL;
+		}
+	}
+	return NULL;
+}
+
+/* text NULL: read up to size - 1 letters into buf and say how many. Otherwise hand text to the driver, 0 is good */
+static int card_file(int card, const char *name, char *buf, int size, const char *text)
+{
+	struct drm_minor *m = minor_of(card, true);
+	const struct attribute *a;
+	const struct device_attribute *da;
+	struct device *dev;
+	umode_t mode = 0;
+	char *page;
+	ssize_t r;
+
+	if (!m) return -ENODEV;
+	page = (char *)__get_free_page(GFP_KERNEL | __GFP_ZERO); /* the drivers count on a whole page that starts at a page */
+	if (!page) return -ENOMEM;
+	r = graft_card_extra(m->dev, name, page, text);
+	if (r == -ENOENT) {
+		mutex_lock(&card_files_lock); /* so that the file can't go while it is asked */
+		a = file_find(m->dev->dev, name, &dev, &mode);
+		da = container_of(a, struct device_attribute, attr);
+		if (!a) r = -ENOENT;
+		else if (text) r = (mode & 0222) && da->store ? da->store(dev, (struct device_attribute *)da, text, strlen(text)) : -EACCES;
+		else r = (mode & 0444) && da->show ? da->show(dev, (struct device_attribute *)da, page) : -EACCES;
+		mutex_unlock(&card_files_lock);
+	}
+	if (r >= 0) {
+		if (text) r = 0;
+		else {
+			r = min_t(ssize_t, r, size - 1);
+			memcpy(buf, page, r);
+			buf[r] = 0;
+		}
+	}
+	free_page((unsigned long)page);
+	return r;
+}
+
+BORDER int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program)
+{
+	int r;
+	graft_program_enter(pid, program);
+	r = card_file(card, name, buf, size, NULL);
+	graft_program_leave();
+	return r;
+}
+
+/* Only these can be changed. at_start: from StartValues, before anybody uses the card, and only to make it do less */
+BORDER int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program)
+{
+	static const char *const may[] = { "hwmon/power1_cap", "paw_idle_sleep", "paw_pcie_gen", "pp_od_clk_voltage",
+		"power_dpm_force_performance_level", "hwmon/pwm1", "hwmon/pwm1_enable" };
+	char now[32];
+	long long want, top;
+	int i, r, n = at_start ? 3 : ARRAY_SIZE(may);
+
+	for (i = 0; i < n && strcmp(name, may[i]); i++) ;
+	if (i == n) return -EACCES;
+	graft_program_enter(pid, program);
+	r = 0;
+	if (at_start && !i) {
+		r = card_file(card, "hwmon/power1_cap_default", now, sizeof(now), NULL);
+		if (r > 0) r = kstrtoll(strim(now), 10, &top) || kstrtoll(text, 10, &want) ? -EINVAL : want > 0 && want <= top ? 0 : -ERANGE;
+	}
+	if (!r) r = card_file(card, name, NULL, 0, text);
+	graft_program_leave();
+	return r;
+}

@@ -254,7 +254,7 @@ StepIn(
             break;
     }
 
-    if (Changed && ReadInstalledDriver(Data->hDevInfo, &Data->devInfoData, &Ours, NULL) && Ours)
+    if (Changed && !Data->bQuiet && ReadInstalledDriver(Data->hDevInfo, &Data->devInfoData, &Ours, NULL) && Ours)
         ShowStepInNotice(Data);
 }
 
@@ -409,6 +409,7 @@ PawUseDriver(
     else
     {
         RemoveFilters(&Data);
+        Data.bQuiet = TRUE;
         Ok = InstallCurrentDriver(&Data);
         if (!Ok)
             Error = GetLastError();

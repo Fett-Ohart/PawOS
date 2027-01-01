@@ -99,7 +99,7 @@ UpdateDriverForPlugAndPlayDevicesW(
     IN DWORD InstallFlags,
     OUT PBOOL bRebootRequired OPTIONAL)
 {
-    DEVINSTDATA DevInstData;
+    DEVINSTDATA DevInstData = { 0 };
     SP_DEVINSTALL_PARAMS InstallParams;
     DWORD i;
     LPWSTR Buffer = NULL;

@@ -30,6 +30,7 @@ typedef struct _DEVINSTDATA
 {
 	HFONT hTitleFont;
 	BOOL bUpdate;
+	BOOL bQuiet; /* The caller tells the user itself */
 	PBYTE buffer;
 	DWORD requiredSize;
 	DWORD regDataType;
