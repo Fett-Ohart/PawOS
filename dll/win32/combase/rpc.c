@@ -646,8 +646,8 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
 
     while (tries++ < MAXTRIES)
     {
-        DWORD index, start_ticks;
-        HANDLE process = 0;
+        DWORD index, start_ticks, elapsed;
+        HANDLE process = 0, handle;
 
         if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
             break;
@@ -659,19 +659,25 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
                 return hr;
         }
 
+        /* A service has no process handle to wait for. CoWaitForMultipleHandles() refuses an empty
+         * list at once, and a busy loop keeps the server itself from starting: wait for an event
+         * that never comes, so that messages still get handled. */
+        if (!(handle = process) && !(handle = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            return E_OUTOFMEMORY;
+
         /* Wait for one second, even if messages arrive. */
         start_ticks = GetTickCount();
-        do
+        while ((elapsed = GetTickCount() - start_ticks) < 1000)
         {
-            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
+            if (CoWaitForMultipleHandles(0, 1000 - elapsed, 1, &handle, &index) == S_OK && process && !index)
             {
                 WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
-                CloseHandle(process);
+                CloseHandle(handle);
                 return E_NOINTERFACE;
             }
-        } while (GetTickCount() - start_ticks < 1000);
+        }
 
-        if (process) CloseHandle(process);
+        CloseHandle(handle);
     }
 
     if (!objref || tries >= MAXTRIES)
