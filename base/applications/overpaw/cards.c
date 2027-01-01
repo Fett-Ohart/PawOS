@@ -104,6 +104,13 @@ static void add(CARD *c)
     CardCount++;
 }
 
+static BOOL knows_something(const FILES *f)
+{
+    READING r;
+    card_read(f, &r);
+    return HAVE(r.edge) || HAVE(r.hotspot) || HAVE(r.core) || HAVE(r.busy) || HAVE(r.power) || HAVE(r.fan_rpm) || HAVE(r.vram_used);
+}
+
 void cards_start(BOOL pretend)
 {
     static const char *const names[] = {"Pretend Radeon RX 6800", "Pretend GeForce (GTX kind)", "Pretend GeForce (RTX kind)"};
@@ -134,9 +141,9 @@ void cards_start(BOOL pretend)
         if (!c->name[0])
             lstrcpyA(c->name, "Graphics card");
         card_section(c->section, &c->files, i);
-        if (!card_vendor(&c->files))
+        if (!knows_something(&c->files))
         {
-            /* This driver passes on no files at all. An open door costs it memory on the card, so close it. */
+            /* This driver can't say how its card is doing. An open door may cost it memory on the card, so close it. */
             CloseHandle(c->device);
             c->device = INVALID_HANDLE_VALUE;
             c->files.read = no_read;
