@@ -17,7 +17,7 @@ switcher. The older Linux version (Rust) lives in Rune Paw's own tools; this one
 | Tuning, Stress test | Everything, on a **pretend card** (Home, "Try a pretend card", or `overpaw /pretend`) |
 | Graphics | Choices are saved, but **nothing acts on them yet** |
 | Display | Resolution and refresh rate, with a 15 second way back |
-| Capture | Screenshots (Ctrl+Shift+S) and the strip with the numbers (Ctrl+Shift+O) |
+| Capture | Screenshots (Ctrl+Shift+S), the strip with the numbers (Ctrl+Shift+O), and buttons that start Pawparazzi for recording and drawing |
 | Settings | Staying next to the clock, keys, what is in this PC |
 
 It opens with **Graphics** in Control Panel (`dll/cpl/graphics`), from the search in the Start menu, or as `overpaw`.

@@ -1211,8 +1211,14 @@ static void capture(void)
     }
     Ui.y += 10;
     ui_heading("Video");
-    ui_note("Recording, instant replay and streaming aren't in yet",
-            "The card has a part that turns pictures into video without slowing the game down. PawOS can use it once its graphics driver runs.", Skin.warn);
+    ui_words("Pawparazzi records the screen with the PC's sound, and draws on pictures. Win+Shift+R starts and stops it at any time.", Skin.dim);
+    Ui.y += 10;
+    if (ui_button(Ui.left, Ui.y, 170, "Record the screen", MAIN) && (INT_PTR)ShellExecuteW(Window, NULL, L"pawsnap.exe", L"/record", NULL, SW_SHOWNORMAL) <= 32)
+        say("Pawparazzi isn't on this PC.");
+    if (ui_button(Ui.left + 178, Ui.y, 190, "A picture to draw on", PLAIN) && (INT_PTR)ShellExecuteW(Window, NULL, L"pawsnap.exe", L"/shot", NULL, SW_SHOWNORMAL) <= 32)
+        say("Pawparazzi isn't on this PC.");
+    Ui.y += 54;
+    ui_words("Instant replay and streaming aren't in yet. They need the part of the card that turns pictures into video without slowing the game down.", Skin.dim);
 }
 
 /* ---- Settings ---- */
