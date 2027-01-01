@@ -7,3 +7,4 @@ void Clip_Toggle();
 void Shot_Init();
 void Shot_Start();
 void Toast(LPCWSTR title, LPCWSTR line, LPCWSTR path);
+BOOL Snap_Run(LPCWSTR params);

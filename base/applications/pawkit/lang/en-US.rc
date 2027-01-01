@@ -84,7 +84,7 @@ BEGIN
     IDS_SHOT_NAME "Screenshot %04u-%02u-%02u %02u.%02u.%02u.png"
     IDS_SHOT_COPIED "Screenshot copied"
     IDS_SHOT_ONLYSAVED "Screenshot saved"
-    IDS_SHOT_SAVED "Also in My Pictures, Screenshots. Click to see it."
+    IDS_SHOT_SAVED "Also in My Pictures, Screenshots. Click to draw on it."
     IDS_SHOT_NOTSAVED "It couldn't be saved as a file."
     IDS_SHOT_FAILED "The screenshot didn't work"
 END
