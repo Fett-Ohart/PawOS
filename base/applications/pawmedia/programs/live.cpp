@@ -117,7 +117,7 @@ static BOOL LoadPicture(LPCWSTR path, CBitmap &to, INT &cxPicture, INT &cyPictur
     cyPicture = picture.GetHeight();
 
     CBitmap whole;
-    if (!whole.Make(cxPicture, cyPicture))
+    if (!whole.Make(cxPicture, cyPicture + 1))  /* FFmpeg reads a little past the last row */
         return FALSE;
     Gdiplus::BitmapData data;
     Gdiplus::Rect all(0, 0, cxPicture, cyPicture);
