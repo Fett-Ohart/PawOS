@@ -12,6 +12,7 @@
  *   /page     opens a page, counted from 0
  */
 #include "overpaw.h"
+#include "maker.h"
 #include <math.h>
 #include <windowsx.h>
 
@@ -136,7 +137,7 @@ static void draw(void)
     if (h > 74 + PAGE_COUNT * step + 40)
     {
         const char *where = c ? card_place(c) : "";
-        draw_text(&Canvas, 24, h - (where[0] ? 48 : 32), 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+        draw_text(&Canvas, 24, h - (where[0] ? 48 : 32), 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : drivers_waking() && FoundCount ? "Waking up..." : "No card driver yet");
         if (where[0])
             draw_text(&Canvas, 24, h - 30, 13, Skin.dim, LEFT, SIDE - 30, where);
     }
@@ -331,7 +332,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_TIMER:
             second++;
-            if (second % 10 == 0 && cards_again())
+            /* While drivers are starting, each one shows up at once. */
+            if (second % (drivers_waking() ? 2 : 10) == 0 && cards_again())
                 aside_or_not();
             if (Aside)
             {

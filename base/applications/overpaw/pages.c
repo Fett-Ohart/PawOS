@@ -252,6 +252,12 @@ static void other_facts(const CARD *c)
 static void no_card(void)
 {
     float w = ui_button_width("Try a pretend card");
+    if (FoundCount && drivers_waking())
+    {
+        ui_note(FoundCount > 1 ? "Your graphics cards are still waking up" : "Your graphics card is still waking up",
+            "PawOS starts graphics drivers a moment after the desktop. This takes up to a minute, and the page fills up by itself.", Skin.info);
+        return;
+    }
     if (!silent_cards())
         ui_note("No graphics card's own driver is running yet",
             "PawOS is still learning to run them. Everything about this PC and its screen works today; the card's own pages fill up "

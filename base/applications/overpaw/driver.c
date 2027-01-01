@@ -217,15 +217,53 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
         }
         d->fresh = d->driver == DRIVER_ASLEEP && since_start(inf);
     }
-    for (i = 0; i < MAX_DOORS && d->driver == DRIVER_NONE; i++)
+    /* An open door means the open driver runs the card, also where the maker's own is installed and didn't start. */
+    for (i = 0; i < MAX_DOORS && (d->driver == DRIVER_NONE || d->driver == DRIVER_ASLEEP); i++)
         if ((int)Doors[i].vendor == d->vendor && (int)Doors[i].device == d->device && (d->bus < 0 || (int)Doors[i].bus == d->bus))
+        {
             d->driver = DRIVER_OURS;
+            d->problem = 0;
+            d->fresh = FALSE;
+            d->version[0] = d->date[0] = 0;
+            d->service[0] = 0;
+        }
 
     /* A maker's driver brings the exact name. Without one, the list only knows "VGA-compatible". */
     title = card_title(d->vendor, d->device, d->revision, d->bus, &d->inside);
     if (!d->name[0] || d->driver == DRIVER_NONE || d->driver == DRIVER_OURS)
         lstrcpynA(d->name, title, sizeof(d->name));
     return TRUE;
+}
+
+/* The service PawGrafts starts the open drivers after the desktop, one after the other, and stays for some minutes more.
+ * A minute after it was first seen, whatever hasn't come won't come. */
+#define WAKING_MS 75000
+BOOL drivers_waking(void)
+{
+    static ULONGLONG looked, since;
+    static BOOL running;
+    ULONGLONG now = GetTickCount64();
+    SERVICE_STATUS st;
+    SC_HANDLE m, s;
+
+    if (!looked || now - looked >= 1000)
+    {
+        looked = now;
+        running = FALSE;
+        m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        s = m ? OpenServiceW(m, L"PawGrafts", SERVICE_QUERY_STATUS) : NULL;
+        if (s && QueryServiceStatus(s, &st))
+            running = st.dwCurrentState == SERVICE_RUNNING || st.dwCurrentState == SERVICE_START_PENDING;
+        if (s)
+            CloseServiceHandle(s);
+        if (m)
+            CloseServiceHandle(m);
+        if (!running)
+            since = 0;
+        else if (!since)
+            since = now;
+    }
+    return running && now - since < WAKING_MS;
 }
 
 BOOL drivers_look(void)

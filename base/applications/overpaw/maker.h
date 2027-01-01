@@ -31,6 +31,7 @@ extern FOUND Found[MAX_FOUND];
 extern int FoundCount;
 
 BOOL drivers_look(void);               /* TRUE when something has changed since the last look */
+BOOL drivers_waking(void);             /* PawOS is still starting the open drivers, so nothing is wrong yet */
 const char *maker_name(int vendor);    /* "AMD", "NVIDIA", "Intel" */
 /* The name people know, and whether it sits in the processor. Never empty. */
 const char *card_title(int vendor, int device, int revision, int bus, BOOL *inside);

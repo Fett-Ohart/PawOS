@@ -62,7 +62,9 @@ from `names.h`, made by `res/make_names.py` out of the public list https://pci-i
 
 A card can also run on the driver from AMD's or NVIDIA's website. Overpaw finds out by itself (`driver.c`): it looks at
 every graphics card on the PCI bus, whose driver it has, and whether that driver runs. It looks again every 10 seconds,
-so nothing has to be restarted. Then it asks the libraries that the driver itself installed (`maker.c`), and shows what
+so nothing has to be restarted. The open drivers start after the desktop, by the service `PawGrafts`; while that one is
+at work (at most 75 seconds), Overpaw looks every 2 seconds and says "still waking up" instead of warning. An open
+driver's door counts more than a maker's driver that didn't start. Then it asks the libraries that the driver itself installed (`maker.c`), and shows what
 they tell: the graphs, and everything else in a list below them on the page Live.
 
 | Maker | Library | What it tells |
