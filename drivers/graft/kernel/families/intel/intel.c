@@ -38,6 +38,12 @@
 #include <drm/intel/pciids.h>
 #include <graft/host.h>
 
+/*
+ * Two power savers show an old copy of the picture until Linux says that it has drawn something new: the compressed copy (FBC) and the one inside
+ * a laptop's screen (PSR, Panel Replay). NT draws into the picture without telling anybody, so the screen would stand still.
+ */
+const char graft_family_options[] = "enable_fbc=0 enable_psr=0 enable_panel_replay=0";
+
 /* ---- Memory that the BIOS set aside for a graphics chip inside the processor ---- */
 
 /* On chips before Meteor Lake Linux reads this very early at boot (arch/x86/kernel/early-quirks.c), newer ones say it in a window of the card.

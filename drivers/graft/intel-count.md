@@ -55,6 +55,12 @@ What the newer one showed the same day:
   in a fresh VM, before the driver starts, `qom-set /machine/peripheral/intel bios FILE` lights the panel from stolen memory (coloured bands). i915 finds that picture and keeps it.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
 
+**The first real chip, December 31, 2026, 9 PM Chicago:** a laptop with an i5-10300H (8086:9bc4), started by hand from the live stick behind the running picture
+(`graft.picture=0`). `lxi915` started completely, its log has no error. Right after that the picture stood still. Likeliest cause, not proven yet: Linux switched on
+the compressed copy of the picture (FBC). That copy, and the one inside a laptop's panel (PSR), are only refreshed when Linux draws; NT draws without telling it.
+In the pretend laptop the log does say "Enabling FBC". `families/intel/intel.c` now switches these off by itself (`graft_family_options`), and `tests/careful.c`
+writes every five seconds that the PC is alive, which tells a still picture from a frozen PC.
+
 **Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.

@@ -270,7 +270,7 @@ static void submitted(PawIntel *g, const Engine *e, uint32_t v) /* four words: s
     say(g, e, 1, 0);                            /* idle to active */
     run(g, e, q[3], q[2]);
     if (q[1] & 1) {
-        say(g, e, 2 | 4 << 0, q[2]);
+        say(g, e, 0x10 | 4, q[2]);              /* the first is done, on to the second. Not 2: that means "interrupted" */
         run(g, e, q[1], q[0]);
         say(g, e, 0x10 | 8, q[0]);
     } else {
