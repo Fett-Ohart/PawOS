@@ -37,13 +37,22 @@ CSideTreeView::CSideTreeView()
 }
 
 HTREEITEM
-CSideTreeView::AddItem(HTREEITEM hParent, CStringW &Text, INT Image, INT SelectedImage, LPARAM lParam)
+CSideTreeView::AddItem(HTREEITEM hParent, CStringW &Text, INT Image, INT SelectedImage, LPARAM lParam, HTREEITEM hAfter)
 {
-    return CUiWindow<CTreeView>::AddItem(hParent, const_cast<LPWSTR>(Text.GetString()), Image, SelectedImage, lParam);
+    TVINSERTSTRUCTW Insert = {};
+
+    Insert.hParent = hParent;
+    Insert.hInsertAfter = hAfter;
+    Insert.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+    Insert.item.pszText = const_cast<LPWSTR>(Text.GetString());
+    Insert.item.iImage = Image;
+    Insert.item.iSelectedImage = SelectedImage;
+    Insert.item.lParam = lParam;
+    return InsertItem(&Insert);
 }
 
 HTREEITEM
-CSideTreeView::AddCategory(HTREEITEM hRootItem, UINT TextIndex, UINT IconIndex)
+CSideTreeView::AddCategory(HTREEITEM hRootItem, UINT TextIndex, UINT IconIndex, HTREEITEM hAfter)
 {
     CStringW szText;
     INT Index = 0;
@@ -58,7 +67,7 @@ CSideTreeView::AddCategory(HTREEITEM hRootItem, UINT TextIndex, UINT IconIndex)
     }
 
     szText.LoadStringW(TextIndex);
-    return AddItem(hRootItem, szText, Index, Index, TextIndex);
+    return AddItem(hRootItem, szText, Index, Index, TextIndex, hAfter);
 }
 
 HIMAGELIST
@@ -93,11 +102,70 @@ CMainWindow::~CMainWindow()
     LayoutCleanup();
 }
 
+// Shows only categories that have programs in them
+VOID
+CMainWindow::UpdateCategoriesList()
+{
+    static const struct { AppsCategories Type; UINT Text, Icon; } Categories[] =
+    {
+        { ENUM_CAT_AUDIO, IDS_CAT_AUDIO, IDI_CAT_AUDIO },
+        { ENUM_CAT_VIDEO, IDS_CAT_VIDEO, IDI_CAT_VIDEO },
+        { ENUM_CAT_GRAPHICS, IDS_CAT_GRAPHICS, IDI_CAT_GRAPHICS },
+        { ENUM_CAT_GAMES, IDS_CAT_GAMES, IDI_CAT_GAMES },
+        { ENUM_CAT_INTERNET, IDS_CAT_INTERNET, IDI_CAT_INTERNET },
+        { ENUM_CAT_OFFICE, IDS_CAT_OFFICE, IDI_CAT_OFFICE },
+        { ENUM_CAT_DEVEL, IDS_CAT_DEVEL, IDI_CAT_DEVEL },
+        { ENUM_CAT_EDU, IDS_CAT_EDU, IDI_CAT_EDU },
+        { ENUM_CAT_ENGINEER, IDS_CAT_ENGINEER, IDI_CAT_ENGINEER },
+        { ENUM_CAT_FINANCE, IDS_CAT_FINANCE, IDI_CAT_FINANCE },
+        { ENUM_CAT_SCIENCE, IDS_CAT_SCIENCE, IDI_CAT_SCIENCE },
+        { ENUM_CAT_TOOLS, IDS_CAT_TOOLS, IDI_CAT_TOOLS },
+        { ENUM_CAT_DRIVERS, IDS_CAT_DRIVERS, IDI_CAT_DRIVERS },
+        { ENUM_CAT_LIBS, IDS_CAT_LIBS, IDI_CAT_LIBS },
+        { ENUM_CAT_THEMES, IDS_CAT_THEMES, IDI_CAT_THEMES },
+        { ENUM_CAT_OTHER, IDS_CAT_OTHER, IDI_CAT_OTHER },
+    };
+    C_ASSERT(_countof(Categories) == _countof(m_hCategories));
+    HTREEITEM hAfter = TVI_FIRST;
+    BOOL bFirst = TRUE;
+
+    if (!hRootItemAvailable)
+        return;
+
+    for (SIZE_T i = 0; i < _countof(Categories); i++)
+    {
+        if (m_hCategories[i])
+            bFirst = FALSE;
+    }
+
+    for (SIZE_T i = 0; i < _countof(Categories); i++)
+    {
+        CAtlList<CAppInfo *> List;
+        m_Db->GetApps(List, Categories[i].Type);
+
+        // The category somebody is looking at stays, even if it became empty
+        if (List.IsEmpty() && m_hCategories[i] && SelectedEnumType != Categories[i].Type)
+        {
+            TreeView_DeleteItem(m_TreeView->m_hWnd, m_hCategories[i]);
+            m_hCategories[i] = NULL;
+        }
+        else if (!List.IsEmpty() && !m_hCategories[i])
+        {
+            m_hCategories[i] = m_TreeView->AddCategory(hRootItemAvailable, Categories[i].Text, Categories[i].Icon, hAfter);
+        }
+
+        if (m_hCategories[i])
+            hAfter = m_hCategories[i];
+    }
+
+    // An item without children can't be expanded, so it happens when the first ones arrive
+    if (bFirst)
+        m_TreeView->Expand(hRootItemAvailable, TVE_EXPAND);
+}
+
 VOID
 CMainWindow::InitCategoriesList()
 {
-    HTREEITEM hRootItemAvailable;
-
     hRootItemInstalled = m_TreeView->AddCategory(TVI_ROOT, IDS_INSTALLED, IDI_CATEGORY);
     m_TreeView->AddCategory(hRootItemInstalled, IDS_APPLICATIONS, IDI_APPS);
     m_TreeView->AddCategory(hRootItemInstalled, IDS_UPDATES, IDI_APPUPD);
@@ -109,22 +177,7 @@ CMainWindow::InitCategoriesList()
     m_TreeView->AddCategory(TVI_ROOT, IDS_SELECTEDFORINST, IDI_SELECTEDFORINST);
 
     hRootItemAvailable = m_TreeView->AddCategory(TVI_ROOT, IDS_AVAILABLEFORINST, IDI_CATEGORY);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_AUDIO, IDI_CAT_AUDIO);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_VIDEO, IDI_CAT_VIDEO);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_GRAPHICS, IDI_CAT_GRAPHICS);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_GAMES, IDI_CAT_GAMES);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_INTERNET, IDI_CAT_INTERNET);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_OFFICE, IDI_CAT_OFFICE);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_DEVEL, IDI_CAT_DEVEL);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_EDU, IDI_CAT_EDU);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_ENGINEER, IDI_CAT_ENGINEER);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_FINANCE, IDI_CAT_FINANCE);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_SCIENCE, IDI_CAT_SCIENCE);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_TOOLS, IDI_CAT_TOOLS);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_DRIVERS, IDI_CAT_DRIVERS);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_LIBS, IDI_CAT_LIBS);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_THEMES, IDI_CAT_THEMES);
-    m_TreeView->AddCategory(hRootItemAvailable, IDS_CAT_OTHER, IDI_CAT_OTHER);
+    // The categories below it come with the list, see UpdateCategoriesList
 
 Finish:
     m_TreeView->SetImageList();
@@ -742,6 +795,7 @@ CMainWindow::UpdateApplicationsList(AppsCategories EnumType, BOOL bReload, BOOL 
 
         if (bReload)
             m_Db->UpdateAvailable();
+        UpdateCategoriesList();
 
         // set the display type of application-view. this will remove all the item in application-view too.
         m_ApplicationView->SetDisplayAppType(AppViewTypeAvailableApps);

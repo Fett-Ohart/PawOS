@@ -29,10 +29,10 @@ class CSideTreeView : public CUiWindow<CTreeView>
     CSideTreeView();
 
     HTREEITEM
-    AddItem(HTREEITEM hParent, CStringW &Text, INT Image, INT SelectedImage, LPARAM lParam);
+    AddItem(HTREEITEM hParent, CStringW &Text, INT Image, INT SelectedImage, LPARAM lParam, HTREEITEM hAfter = TVI_LAST);
 
     HTREEITEM
-    AddCategory(HTREEITEM hRootItem, UINT TextIndex, UINT IconIndex);
+    AddCategory(HTREEITEM hRootItem, UINT TextIndex, UINT IconIndex, HTREEITEM hAfter = TVI_LAST);
 
     HIMAGELIST
     SetImageList();
@@ -60,6 +60,8 @@ class CMainWindow : public CWindowImpl<CMainWindow, CWindow, CFrameWinTraits>
     BOOL bUpdating = FALSE;
     BOOL m_bAppwizMode;
     HTREEITEM hRootItemInstalled;
+    HTREEITEM hRootItemAvailable = NULL;
+    HTREEITEM m_hCategories[16] = {};
 
     CStringW szSearchPattern;
     AppsCategories SelectedEnumType;
@@ -75,6 +77,8 @@ class CMainWindow : public CWindowImpl<CMainWindow, CWindow, CFrameWinTraits>
   private:
     VOID
     InitCategoriesList();
+    VOID
+    UpdateCategoriesList();
 
     BOOL
     CreateStatusBar();
