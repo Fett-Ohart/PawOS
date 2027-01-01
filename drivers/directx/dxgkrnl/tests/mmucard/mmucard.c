@@ -64,7 +64,7 @@
 
 #define QUEUE_SIZE          16
 #define TLB_SIZE            512
-#define MAP_SIZE            256
+#define MAP_SIZE            4096            /* pages; a whole screen and more: mapping is slow */
 
 typedef struct _CARD_CONFIG
 {
@@ -310,6 +310,14 @@ CardTranslate(
     return *Memory != NULL;
 }
 
+/* Eight bytes at a time: in QEMU that is the difference between a slow and a usable desktop. */
+static VOID
+CardCopy(_Out_ PVOID Target, _In_ CONST VOID *Source, _In_ SIZE_T Size)
+{
+    __movsq(Target, Source, Size / 8);
+    __movsb((PUCHAR)Target + (Size & ~(SIZE_T)7), (PUCHAR)Source + (Size & ~(SIZE_T)7), Size & 7);
+}
+
 /* Between the card's addresses and our own buffer. */
 static BOOLEAN
 CardAccess(
@@ -330,9 +338,9 @@ CardAccess(
         if (!CardTranslate(Card, Context, Address, Write, &Memory))
             return FALSE;
         if (Write && Memory != NULL)
-            RtlCopyMemory(Memory, Ours, Part);
+            CardCopy(Memory, Ours, Part);
         else if (!Write && Memory != NULL)
-            RtlCopyMemory(Ours, Memory, Part);
+            CardCopy(Ours, Memory, Part);
         else if (!Write)
             RtlZeroMemory(Ours, Part);
         Address += Part;

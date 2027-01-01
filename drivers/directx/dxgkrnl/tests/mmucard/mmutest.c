@@ -1036,7 +1036,7 @@ static void TestFence(void)
 /* More than fits. */
 static void TestFull(void)
 {
-    enum { MANY = 60 };
+    enum { MANY = 120 };
     D3DKMT_HANDLE H[MANY];
     VA Va[MANY];
     CARD_DIARY D;
