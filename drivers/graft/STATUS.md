@@ -345,6 +345,7 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
 - Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results. And once more with the cache repair (8a4cbbc0) and monitors that come and go: the same. Since then also as on a laptop: behind a bridge, its BIOS from ACPI's `_ROM`, from the real USB stick (nvidia-count.md).
 - **Orders and a monitor** (`work=on,screen=on`, January 1, 2027, UTC): work and copies 139 of 139, Vulkan and DirectX cubes run (black, it can't draw), and PawOS's desktop runs on
   `lxnouveauv` in full HD, one, two and four processors, cable out and in. All screen sizes twice, too, since a mistake in the kernel's stack growing is repaired. Only the older way without NVIDIA's GSP firmware. AMD's and Intel's drivers weren't joined again for this.
+- NVIDIA's temperature, clock, load and power can be read, through a file of our own; only with a pretend firmware so far. The repair of `sysfs_emit` that came with it concerns every driver (nvidia-count.md).
 - Trap: Nouveau's settings switch on `IOMMU_API`, which nobody here has. The common `settings.txt` switches it off for every family.
 
 ## Intel's drivers, xe and i915 (December 31, 2026)

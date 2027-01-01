@@ -94,7 +94,7 @@ notices no difference. `include/graft/pawdoor.h` is the whole manual.
 A program that only wants to know how the card is doing (Overpaw) opens `\\.\PawCard0\files` and asks for Linux's small text files by name:
 `hwmon/temp1_input`, `gpu_busy_percent` ([pawcard.h](include/graft/pawcard.h)). Nothing can be drawn through that entrance. Only PawOS itself can write, a few
 names only, and the fan goes back to automatic when it lets go. Drivers of both kinds are covered: those that bring their own files (`amdgpu`) and those
-that only name their sensors (`nouveau`, `i915`, `xe`). `tests/sensors.c` reads everything a card has.
+that only name their sensors (`nouveau`, `i915`, `xe`). `tests/cardfiles.c` reads everything a card has.
 
 Two things differ from Linux. All pages of a mapping come at once, not when they are first touched, and the driver can't move that memory
 away while a program sees it. And nobody but PawOS itself may change the screen.

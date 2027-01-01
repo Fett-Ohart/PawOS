@@ -26,7 +26,36 @@ For the socket the BIOS must say so: `rom.py card.rom screen`, then `-device paw
 `qom-set /machine/peripheral/nv cable off` pulls its cable, `trace=FILE` writes down every register (lines with `S` are orders to the screen part, lines with `#` are remarks).
 
 **It takes orders only the older way:** start Nouveau with `nouveau.config=NvGspRm=0` and have the `acr`, `gr`, `sec2` and `nvdec` firmware files in place. The way through NVIDIA's own
-firmware (GSP), which a real card normally takes, can't be tried on it.
+firmware (GSP), which a real card normally takes, goes up to starting that firmware, no further.
+
+`asleep=on` makes it a card that can sleep: `qom-set /machine/peripheral/nv nap on` before the driver starts, and it answers nothing until somebody wakes it.
+
+## The first real card (December 31, 2026, 8:52 PM Chicago)
+
+A laptop's GTX 1650 (10de:1f99, TU117, next to an Intel chip), from the live stick, by hand: no freeze. The driver knew the chip, got its BIOS from `_ROM` (61440 bytes), loaded all
+GSP files and stopped with -2 at `nvidia/tu117/acr/bl.bin`. **The GSP way needs that one file of the older kind, too.** The kits up to paw-nvidia-3 didn't have it. So take every file
+`firmware.tsv` lists for a chip, never a selection. `tools/check-firmware.py tu117 FOLDER` checks that.
+The pretend card hadn't shown it, because its BIOS had no start-up program for the GSP in it. Now it has an empty one of the right shape: without the file it stops exactly like the real
+card, with all files it goes on through both signed starts and ends, cleanly, where NVIDIA's firmware itself would have to run (-5).
+
+**Second try, 10:14 PM the same evening, all 26 files there: IT RUNS.** NVIDIA's own firmware started on the real GTX 1650 and the driver took the chip, started by `pawgrafts.exe` from the
+live stick, no freeze. Seen on photos; the log and the first cube on it are still to come.
+
+## Temperature, clock, load and power (January 1, 2027, UTC)
+
+Linux 7.4's Nouveau can't ask a card that runs NVIDIA's firmware for any of this. `kernel/nvidia/sensors.c`, a file of our own, does:
+it gives the firmware one page of memory and has it write there every half second, as NVIDIA's own open driver does, and as patches for
+Nouveau from July 2026 do that aren't in Linux yet. Programs read it at the card's door (`IOCTL_PAWCARD_READ`, `include/graft/pawcard.h`):
+`hwmon/temp1_input`, `hwmon/freq1_input`, `hwmon/freq2_input` (memory), `gpu_busy_percent`, `mem_busy_percent`, `hwmon/power1_input`.
+What the card doesn't have is "not found". The fan isn't in firmware 570's list. Without the firmware only the temperature is there.
+Nothing is asked before somebody reads; ten seconds after the last reading it stops. The first reading takes up to 1.5 seconds.
+
+- Tried in QEMU only, with a pretend firmware (`tests/pretend/nvsensors.h`): all numbers right, rest and second start, driver stopped while
+  it was being read, four processors. Without firmware: the pretend card's 47 degrees, two processors. `tests/sensors.c` is the reader.
+- **Not tried: NVIDIA's real firmware.** Whether it takes these two questions from us, and which numbers a GTX 1650 in a laptop fills in, only a
+  real card can say. If it says no, one line goes to the log and it isn't asked again.
+- Found on the way: Linux's `sysfs_emit` writes nothing when its folder of small files is switched off, as it is here. So every such file of every
+  grafted driver was read as empty text. `kernel/include/linux/sysfs.h` and `kernel/misc.c` repair it; AMD's and Intel's drivers need to be joined again.
 
 ## What it showed with orders and a monitor (January 1, 2027, UTC)
 
@@ -38,7 +67,8 @@ firmware (GSP), which a real card normally takes, can't be tried on it.
 - **All eleven screen sizes, twice over** (`tests/setmode.c 2`): right with one, two and four processors. The first tries ended in a blue screen (C2), and that was PawOS's core, not the driver:
   opening a file on a FAT drive could take the end mark of a thread's stack back up (`ntoskrnl/mm/ARM3/procsup.c`, `ke/amd64/stubs.c`; `tests/deep.c` shows the difference).
 - Found on the way: Nouveau keeps a record of its own with the card, not Linux's. `kernel/drm.c` took it for Linux's and found no screen (-95). Now a family can say where Linux's is (`graft_drm_of`).
-- **Not tried:** a real card, DisplayPort and a laptop's built-in screen on this chip, two screens, a PC where this is the only card, sleep. The mouse pointer is drawn by NT.
+- With the repair "one thread, one Linux task" (1606b01a6) joined in: 139 of 139 and all three cubes again, one and four processors. Before it, a 3D program could stop in the middle with -14.
+- **Not tried:** DisplayPort and a laptop's built-in screen on this chip, two screens, a PC where this is the only card, sleep. The mouse pointer is drawn by NT.
 
 ## What it showed before that, without orders
 
