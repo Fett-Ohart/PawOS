@@ -15,10 +15,12 @@ typedef struct { const char *name, *title, *vendor, *sys, *options, *only; } GRA
 static const GRAFT grafts[] = {
     { "nvidia", "NVIDIA graphics", "VEN_10DE", "lxnouveau", "firmware_class.path=HERE/nvidia/firmware nouveau.modeset=2 nouveau.runpm=0 nouveau.debug=info,bios=debug,gsp=debug", NULL },
     { "amd",    "AMD graphics",    "VEN_1002", "lxamdgpu",  "firmware_class.path=HERE/amd/firmware virtual_display=all runpm=0 aspm=0 gpu_recovery=0 ppfeaturemask=0xfff73fff vis_vramlimit=256 ip_block_mask=0xff", "DEV_15D8 DEV_15DD" },
-    { "intel",  "Intel graphics",  "VEN_8086", "lxi915",    "firmware_class.path=HERE/intel/firmware graft.picture=0", NULL },
+    { "intel",  "Intel graphics",  "VEN_8086", "lxi915",    "graft.picture=0 enable_fbc=0 enable_psr=0 enable_panel_replay=0", NULL },
 };
 #define COUNT (sizeof grafts / sizeof *grafts)
 static char here[MAX_PATH], slashed[MAX_PATH];
+static const char *last; /* the graft that started last and runs */
+static int seconds_left = 180;
 static SC_HANDLE manager;
 
 static const char *at(const char *format, const char *a)
@@ -170,13 +172,48 @@ static void start(const GRAFT *g)
         Sleep(10000); /* most freezes come right after the start: the note stays until the PC has lived on for a while */
         if (e) say("%s: didn't start (%lu). The picture goes on as before. Its log: logs\\%s.txt", g->title, e, g->name);
         else if (log_has(log, " 0 for this driver")) say("%s: started, but it didn't take the chip. Its log: logs\\%s.txt", g->title, g->name);
-        else say("%s: RUNS.", g->title);
+        else { say("%s: RUNS.", g->title); last = g->name; }
     }
     if (w) { ControlService(w, SERVICE_CONTROL_STOP, &st); CloseServiceHandle(w); }
     CloseHandle(h);
     CloseServiceHandle(s);
+    if (last) put(at("%s", "starting.txt"), last, 0); else DeleteFileA(at("%s", "starting.txt"));
+    sync_drive();
+}
+static void all_well(const char *why)
+{
+    if (!last) return;
+    last = NULL;
     DeleteFileA(at("%s", "starting.txt"));
     sync_drive();
+    say("%s", why);
+}
+/* A driver can also make the picture stand still while the PC goes on. Whoever sits in front of that holds the power button.
+ * So the last graft's note stays for three more minutes, or until PawOS is shut down the normal way. The lines in the log tell the two apart. */
+static LRESULT CALLBACK watch(HWND w, UINT m, WPARAM a, LPARAM b)
+{
+    if (m == WM_TIMER)
+    {
+        seconds_left -= 10;
+        if (seconds_left <= 0) { all_well("Three minutes later: all well."); PostQuitMessage(0); }
+        else { put(at("logs\\%s", "grafts.txt"), "   PawOS is alive\r\n", 1); sync_drive(); }
+        return 0;
+    }
+    if (m == WM_ENDSESSION && a) { all_well("PawOS is shut down the normal way."); return 0; }
+    return DefWindowProcA(w, m, a, b);
+}
+static void stay(void)
+{
+    WNDCLASSA c = { 0 };
+    MSG m;
+    HWND w;
+    c.lpfnWndProc = watch;
+    c.hInstance = GetModuleHandleA(NULL);
+    c.lpszClassName = "PawGrafts";
+    RegisterClassA(&c);
+    w = CreateWindowA("PawGrafts", "PawOS grafts", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, c.hInstance, NULL);
+    SetTimer(w, 1, 10000, NULL);
+    while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
 }
 /* Wi-Fi and cable grafts are started by PawOS itself. One that sat out leaves a file NAME.satout */
 static void network(void)
@@ -211,7 +248,7 @@ int main(void)
         for (i = 0; i < COUNT; i++) if (!strcmp(t, grafts[i].name)) put(at("off-%s.txt", grafts[i].name), "PawOS stopped while it was starting.\r\n", 0);
         DeleteFileA(at("%s", "starting.txt"));
         sync_drive();
-        say("PawOS stopped last time while a graft was starting: %s.", t);
+        say("PawOS stopped last time while a graft was starting or had just started: %s.", t);
     }
     if (asked_for_none()) { say("PawOS was started without grafts."); key(" ", 8); return 0; }
     network();
@@ -245,6 +282,10 @@ int main(void)
     }
     if (!found) say("No graphics chip here that the grafts know.");
     printf("\n Everything is written down in %s\\logs\n This window closes by itself.\n", here);
-    key(" ", off ? 40 : 20);
+    if (!last) { key(" ", off ? 40 : 20); return 0; }
+    printf(" Please leave PawOS on for three minutes. Switched off before that with the power button, the last graft counts as frozen.\n");
+    key(" ", 15);
+    FreeConsole();
+    stay();
     return 0;
 }
