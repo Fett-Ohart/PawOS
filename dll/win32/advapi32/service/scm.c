@@ -1696,7 +1696,7 @@ I_ScSendPnPMessage(
 
     RpcTryExcept
     {
-        bResult = RI_ScSendPnPMessage((RPC_SERVICE_STATUS_HANDLE)hServiceStatus,
+        bResult = RI_ScSendPnPMessage((RPC_SERVICE_STATUS_HANDLE)(ULONG_PTR)hServiceStatus,
                                        dwControlCode,
                                        dwEventType,
                                        ((PDEV_BROADCAST_HDR)pEventData)->dbch_size,
@@ -2008,7 +2008,7 @@ I_ScValidatePnpService(
     _Out_ SERVICE_STATUS_HANDLE *phServiceStatus)
 {
     SC_RPC_HANDLE hSCManager = NULL;
-    SERVICE_STATUS_HANDLE hServiceStatus = NULL;
+    RPC_SERVICE_STATUS_HANDLE hRpcServiceStatus = 0;
     DWORD dwError;
 
     TRACE("I_ScValidatePnpService(%S %S %p)\n",
@@ -2027,7 +2027,7 @@ I_ScValidatePnpService(
     {
         dwError = RI_ScValidatePnPService(hSCManager,
                                           (LPWSTR)pszServiceName,
-                                          (RPC_SERVICE_STATUS_HANDLE *)&hServiceStatus);
+                                          &hRpcServiceStatus);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2035,7 +2035,7 @@ I_ScValidatePnpService(
     }
     RpcEndExcept
 
-    *phServiceStatus = hServiceStatus;
+    *phServiceStatus = (SERVICE_STATUS_HANDLE)(ULONG_PTR)hRpcServiceStatus;
 
 done:
     if (hSCManager != NULL)
