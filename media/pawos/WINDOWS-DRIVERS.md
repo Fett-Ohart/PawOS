@@ -47,10 +47,12 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 
 "Disable" in Device Manager, and any setup program that asks for the same,
 turns a device off until it is enabled again, also after a restart. A device
-that is in use goes off at the next restart. Three kinds can't be turned off:
+that is in use goes off at the next restart. These can't be turned off:
 the drive PawOS starts from or keeps its page file on, everything that drive
-hangs on, and the graphics card the firmware shows its picture on. A "disabled"
-mark left on one of them in the registry is ignored. On a PC started by its
+hangs on, the graphics card the firmware shows its picture on, the plain
+picture of a PC without a graphics driver (`uefifb`), and a PS/2 keyboard, which
+is what laptops have. A "disabled" mark left on a drive or graphics card of this
+kind is ignored. On a PC started by its
 BIOS, every graphics card the BIOS set up counts as that card.
 
 ## What makers' setup programs look at

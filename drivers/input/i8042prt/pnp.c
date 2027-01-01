@@ -790,6 +790,13 @@ i8042Pnp(
         case IRP_MN_QUERY_PNP_DEVICE_STATE: /* (optional) 0x14 */
         {
             TRACE_(I8042PRT, "IRP_MJ_PNP / IRP_MN_QUERY_PNP_DEVICE_STATE\n");
+
+            /* Without it, a laptop could no longer be typed on */
+            if (((PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Type == Keyboard)
+            {
+                Irp->IoStatus.Information |= PNP_DEVICE_NOT_DISABLEABLE;
+                Irp->IoStatus.Status = STATUS_SUCCESS;
+            }
             return ForwardIrpAndForget(DeviceObject, Irp);
         }
         case IRP_MN_QUERY_REMOVE_DEVICE:
