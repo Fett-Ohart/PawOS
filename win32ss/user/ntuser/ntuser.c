@@ -20,6 +20,9 @@ ATOM AtomMessage;       // Window Message atom.
 ATOM AtomWndObj;        // Window Object atom.
 ATOM AtomLayer;         // Window Layer atom.
 ATOM AtomGlass;         // See-through popup atom (PawOS).
+ATOM AtomLive;          // Desktop with moving wallpaper (PawOS), see live.c.
+ATOM AtomLiveIcons;     // What the shell calls it: where the icons are,
+ATOM AtomLiveBack;      // and the window behind them.
 ATOM AtomFlashWndState; // Window Flash State atom.
 ATOM AtomDDETrack;      // Window DDE Tracking atom.
 ATOM AtomQOS;           // Window DDE Quality of Service atom.
@@ -68,6 +71,9 @@ InitUserAtoms(VOID)
 
     AtomLayer = IntAddGlobalAtom(L"SysLayer", TRUE);
     AtomGlass = IntAddGlobalAtom(L"SysGlass", TRUE);
+    AtomLive = IntAddGlobalAtom(L"SysLive", TRUE);
+    NtAddAtom(L"PawLiveIcons", 24, &AtomLiveIcons); /* the table that SetProp uses */
+    NtAddAtom(L"PawLiveBack", 22, &AtomLiveBack);
     AtomFlashWndState = IntAddGlobalAtom(L"FlashWState", TRUE);
 
     return STATUS_SUCCESS;
