@@ -106,6 +106,7 @@ extern HRESULT get_runtime_info(LPCWSTR exefile, LPCWSTR version, LPCWSTR config
     IStream *config_stream, DWORD startup_flags, DWORD runtimeinfo_flags, BOOL legacy,
     ICLRRuntimeInfo **result);
 
+extern BOOL paw_signer_init(const WCHAR *mono_path, char *library, int size);
 extern BOOL get_mono_path(LPWSTR path, BOOL skip_local);
 #ifdef __REACTOS__
 extern BOOL offer_wine_mono(void);

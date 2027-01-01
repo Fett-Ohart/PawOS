@@ -1044,6 +1044,112 @@ LdrpSetProtection(PVOID ViewBase,
     return STATUS_SUCCESS;
 }
 
+#ifdef _WIN64
+/*
+ * .NET files for "any processor" have the headers of a 32-bit file. In a 64-bit program .NET
+ * expects to find those of a 64-bit one in memory, without the 32-bit entry point and imports.
+ */
+static
+BOOLEAN
+LdrpConvertDotNetImage(
+    _In_ PVOID ViewBase)
+{
+    static const UCHAR Directories[] =
+    {
+        IMAGE_DIRECTORY_ENTRY_RESOURCE,
+        IMAGE_DIRECTORY_ENTRY_SECURITY,
+        IMAGE_DIRECTORY_ENTRY_DEBUG,
+        IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR
+    };
+    PIMAGE_NT_HEADERS32 NtHeaders32 = (PIMAGE_NT_HEADERS32)RtlImageNtHeader(ViewBase);
+    PIMAGE_NT_HEADERS64 NtHeaders64 = (PIMAGE_NT_HEADERS64)NtHeaders32;
+    PIMAGE_SECTION_HEADER OldSections, NewSections;
+    IMAGE_OPTIONAL_HEADER32 Old;
+    IMAGE_OPTIONAL_HEADER64 New;
+    PIMAGE_COR20_HEADER CorHeader;
+    ULONG Size, SectionsSize, OldProtect, i;
+    SIZE_T ProtectSize;
+    PVOID ProtectBase = ViewBase;
+
+    CorHeader = RtlImageDirectoryEntryToData(ViewBase,
+                                             TRUE,
+                                             IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
+                                             &Size);
+    if (!CorHeader || Size < sizeof(*CorHeader) ||
+        NtHeaders32->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        NtHeaders32->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        NtHeaders32->FileHeader.SizeOfOptionalHeader < sizeof(Old) ||
+        (CorHeader->Flags & (COMIMAGE_FLAGS_ILONLY | COMIMAGE_FLAGS_32BITREQUIRED)) != COMIMAGE_FLAGS_ILONLY)
+    {
+        return FALSE;
+    }
+
+    /* The headers grow a little, the list of sections behind them has to move */
+    Old = NtHeaders32->OptionalHeader;
+    OldSections = IMAGE_FIRST_SECTION(NtHeaders32);
+    NewSections = (PIMAGE_SECTION_HEADER)((PUCHAR)&NtHeaders64->OptionalHeader + sizeof(New));
+    SectionsSize = NtHeaders32->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+    ProtectSize = max((PUCHAR)NewSections, (PUCHAR)OldSections) + SectionsSize - (PUCHAR)ViewBase;
+    if (ProtectSize > Old.SizeOfHeaders)
+        return FALSE;
+
+    RtlZeroMemory(&New, sizeof(New));
+    New.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    New.MajorLinkerVersion = Old.MajorLinkerVersion;
+    New.MinorLinkerVersion = Old.MinorLinkerVersion;
+    New.SizeOfCode = Old.SizeOfCode;
+    New.SizeOfInitializedData = Old.SizeOfInitializedData;
+    New.SizeOfUninitializedData = Old.SizeOfUninitializedData;
+    New.BaseOfCode = Old.BaseOfCode;
+    New.ImageBase = (ULONG_PTR)ViewBase;
+    New.SectionAlignment = Old.SectionAlignment;
+    New.FileAlignment = Old.FileAlignment;
+    New.MajorOperatingSystemVersion = Old.MajorOperatingSystemVersion;
+    New.MinorOperatingSystemVersion = Old.MinorOperatingSystemVersion;
+    New.MajorImageVersion = Old.MajorImageVersion;
+    New.MinorImageVersion = Old.MinorImageVersion;
+    New.MajorSubsystemVersion = Old.MajorSubsystemVersion;
+    New.MinorSubsystemVersion = Old.MinorSubsystemVersion;
+    New.Win32VersionValue = Old.Win32VersionValue;
+    New.SizeOfImage = Old.SizeOfImage;
+    New.SizeOfHeaders = Old.SizeOfHeaders;
+    New.CheckSum = Old.CheckSum;
+    New.Subsystem = Old.Subsystem;
+    New.DllCharacteristics = Old.DllCharacteristics;
+    New.SizeOfStackReserve = Old.SizeOfStackReserve;
+    New.SizeOfStackCommit = Old.SizeOfStackCommit;
+    New.SizeOfHeapReserve = Old.SizeOfHeapReserve;
+    New.SizeOfHeapCommit = Old.SizeOfHeapCommit;
+    New.LoaderFlags = Old.LoaderFlags;
+    New.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    for (i = 0; i < RTL_NUMBER_OF(Directories); i++)
+    {
+        if (Directories[i] < Old.NumberOfRvaAndSizes)
+            New.DataDirectory[Directories[i]] = Old.DataDirectory[Directories[i]];
+    }
+
+    if (!NT_SUCCESS(NtProtectVirtualMemory(NtCurrentProcess(),
+                                           &ProtectBase,
+                                           &ProtectSize,
+                                           PAGE_READWRITE,
+                                           &OldProtect)))
+    {
+        return FALSE;
+    }
+
+    RtlMoveMemory(NewSections, OldSections, SectionsSize);
+    NtHeaders64->OptionalHeader = New;
+    NtHeaders64->FileHeader.SizeOfOptionalHeader = sizeof(New);
+
+    NtProtectVirtualMemory(NtCurrentProcess(),
+                           &ProtectBase,
+                           &ProtectSize,
+                           OldProtect,
+                           &OldProtect);
+    return TRUE;
+}
+#endif
+
 /* NOTE: Not yet reviewed */
 NTSTATUS
 NTAPI
@@ -1261,16 +1367,13 @@ SkipCheck:
     /*
      * A DLL for the other kind of processor (32-bit code in a 64-bit program, or the other
      * way around) can't run here. Callers such as rundll32 go by the error and try the other
-     * kind of process. A .NET file holds no processor's code, so it stays welcome.
+     * kind of process. A .NET file without any processor's code is welcome in 64-bit programs.
      */
     if (NtHeaders->FileHeader.Machine != IMAGE_FILE_MACHINE_NATIVE)
     {
-        ULONG CorSize;
-
-        if (!RtlImageDirectoryEntryToData(ViewBase,
-                                          TRUE,
-                                          IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
-                                          &CorSize))
+#ifdef _WIN64
+        if (!LdrpConvertDotNetImage(ViewBase))
+#endif
         {
             DPRINT1("LDR: %wZ is for another kind of processor (0x%x)\n",
                     &FullDllName, NtHeaders->FileHeader.Machine);
@@ -1278,9 +1381,10 @@ SkipCheck:
             NtClose(SectionHandle);
             return STATUS_INVALID_IMAGE_FORMAT;
         }
-    }
 
-    // FIXME: .NET support is missing
+        /* Only the 32-bit way in would need to be told about another address */
+        Status = STATUS_SUCCESS;
+    }
 
     /* Allocate an entry */
     if (!(LdrEntry = LdrpAllocateDataTableEntry(ViewBase)))

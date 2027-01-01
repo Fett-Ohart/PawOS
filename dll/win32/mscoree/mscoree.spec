@@ -117,3 +117,6 @@
 @ stdcall _CorExeMain()
 @ stdcall _CorImageUnloading(ptr)
 @ stdcall _CorValidateImage(ptr wstr)
+
+# PawOS: called by Mono, see paw_signer.c
+@ stdcall PawX509FromData(ptr long long)
