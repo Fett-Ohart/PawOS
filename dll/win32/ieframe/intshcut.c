@@ -53,6 +53,11 @@ typedef struct
     LONG refCount;
 
     IPropertySetStorage *property_set_storage;
+#ifdef __REACTOS__
+    /* Everybody gets this one object, like on Windows. Opened a second time, our ole32
+     * says "access denied" while a program still holds it, e.g. during Save. */
+    IPropertyStorage *shortcut_properties;
+#endif
     WCHAR *url;
     BOOLEAN isDirty;
     LPOLESTR currentFile;
@@ -190,6 +195,9 @@ static ULONG Unknown_Release(InternetShortcut *This)
     {
         CoTaskMemFree(This->url);
         CoTaskMemFree(This->currentFile);
+#ifdef __REACTOS__
+        IPropertyStorage_Release(This->shortcut_properties);
+#endif
         IPropertySetStorage_Release(This->property_set_storage);
         free(This);
         unlock_module();
@@ -481,8 +489,12 @@ static HRESULT WINAPI PersistFile_Load(IPersistFile *pFile, LPCOLESTR pszFileNam
         return hr;
     }
 
+#ifdef __REACTOS__
+    hr = IPropertySetStorage_Open(&This->IPropertySetStorage_iface, &FMTID_Intshcut, STGM_READWRITE, &pPropStg);
+#else
     hr = IPropertySetStorage_Open(This->property_set_storage, &FMTID_Intshcut,
                 STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &pPropStg);
+#endif
     if (FAILED(hr))
     {
         CoTaskMemFree(filename);
@@ -591,7 +603,11 @@ static HRESULT WINAPI PersistFile_Save(IPersistFile *pFile, LPCOLESTR pszFileNam
             WriteFile(file, url, lstrlenA(url), &bytesWritten, NULL);
             WriteFile(file, str_eol, ARRAY_SIZE(str_eol) - 1, &bytesWritten, NULL);
 
+#ifdef __REACTOS__
+            hr = IPropertySetStorage_Open(&This->IPropertySetStorage_iface, &FMTID_Intshcut, STGM_READ, &pPropStgRead);
+#else
             hr = IPropertySetStorage_Open(This->property_set_storage, &FMTID_Intshcut, STGM_READ|STGM_SHARE_EXCLUSIVE, &pPropStgRead);
+#endif
             if (SUCCEEDED(hr))
             {
                 hr = IPropertyStorage_ReadMultiple(pPropStgRead, 2, ps, pvread);
@@ -720,6 +736,15 @@ static HRESULT WINAPI PropertySetStorage_Open(
     InternetShortcut *This = impl_from_IPropertySetStorage(iface);
     TRACE("(%s, 0x%lx, %p)\n", debugstr_guid(rfmtid), grfMode, ppprstg);
 
+#ifdef __REACTOS__
+    if (IsEqualGUID(rfmtid, &FMTID_Intshcut))
+    {
+        *ppprstg = This->shortcut_properties;
+        IPropertyStorage_AddRef(*ppprstg);
+        return S_OK;
+    }
+#endif
+
     /* ole32 doesn't like STGM_WRITE */
     if ((grfMode & STGM_ACCESS_MASK) == STGM_WRITE)
         grfMode = (grfMode & ~STGM_ACCESS_MASK) | STGM_READWRITE;
@@ -819,7 +844,11 @@ static InternetShortcut *create_shortcut(void)
             free(newshortcut);
             return NULL;
         }
+#ifdef __REACTOS__
+        newshortcut->shortcut_properties = dummy;
+#else
         IPropertyStorage_Release(dummy);
+#endif
     }
 
     return newshortcut;
