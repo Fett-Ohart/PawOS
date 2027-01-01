@@ -656,6 +656,47 @@ AddMakerPrinter(PCWSTR pwszDriver, PCWSTR pwszPort, PCWSTR pwszName)
     return MAKER_OK;
 }
 
+/** An INF that setupapi has put into the Inf folder as oemN.inf: its files are next to the copy in the driver store. */
+static VOID
+FindInStore(PWSTR pwszInf)
+{
+    HANDLE hFind;
+    UINT cch;
+    WCHAR wszPath[MAX_PATH * 3], wszDir[MAX_PATH], wszOem[32];
+    WIN32_FIND_DATAW Find;
+
+    cch = GetWindowsDirectoryW(wszPath, MAX_PATH);
+    if (!cch || cch >= MAX_PATH)
+        return;
+    wcscat(wszPath, L"\\inf\\oem");
+    cch = wcslen(wszPath);
+    if (_wcsnicmp(pwszInf, wszPath, cch) || wcslen(&pwszInf[cch - 3]) >= ARRAYSIZE(wszOem))
+        return;
+    wcscpy(wszOem, &pwszInf[cch - 3]);
+    if (wcschr(wszOem, L'.'))
+        *wcschr(wszOem, L'.') = 0;
+
+    GetSystemDirectoryW(wszDir, ARRAYSIZE(wszDir));
+    _snwprintf(wszPath, ARRAYSIZE(wszPath) - 1, L"%s\\DriverStore\\FileRepository\\*_%s", wszDir, wszOem);
+    hFind = FindFirstFileW(wszPath, &Find);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return;
+    FindClose(hFind);
+    *wcsrchr(wszPath, L'\\') = 0;
+    _snwprintf(&wszPath[wcslen(wszPath)], MAX_PATH, L"\\%s\\", Find.cFileName);
+    cch = wcslen(wszPath);
+    wcscpy(&wszPath[cch], L"*.inf");
+    hFind = FindFirstFileW(wszPath, &Find);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return;
+    FindClose(hFind);
+    if (cch + wcslen(Find.cFileName) < MAX_PATH)
+    {
+        wcscpy(&wszPath[cch], Find.cFileName);
+        wcscpy(pwszInf, wszPath);
+    }
+}
+
 /**
  * Installs the driver from an INF. Without a model it takes the one on the cable, or the only one.
  * @param pwszPort where the printer is. Without one it is looked for on the cable, with "-" only the driver is installed
@@ -671,6 +712,7 @@ InstallFromInf(PCWSTR pwszInf, PCWSTR pwszModel, PCWSTR pwszHardwareId, PCWSTR p
 
     if (!GetFullPathNameW(pwszInf, ARRAYSIZE(wszInf), wszInf, NULL))
         return MAKER_FAILED;
+    FindInStore(wszInf);
     hInf = SetupOpenInfFileW(wszInf, L"Printer", INF_STYLE_WIN4, NULL);
     if (hInf == INVALID_HANDLE_VALUE)
     {

@@ -116,6 +116,10 @@ struct DriverInfoElement /* Element of DeviceInfoSet.DriverListHead and DeviceIn
     SP_DRVINFO_DETAIL_DATA_W Details;
     GUID ClassGuid;
     LPWSTR MatchingId;
+    /* The IDs of the INF's line for this driver: the hardware ID (may be empty), then the
+     * compatible IDs, each ended by a NULL, and one more NULL. Or NULL if they aren't known */
+    LPWSTR InfIds;
+    DWORD cchInfIds;
     struct InfFileDetails *InfFileDetails;
 };
 

@@ -13,6 +13,7 @@
 #include "services.h"
 
 #include <wincon.h>
+#include <userenv.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -244,6 +245,50 @@ ShutdownHandlerRoutine(DWORD dwCtrlType)
 }
 
 
+/*
+ * LocalService and NetworkService have a place for their settings in the list of
+ * profiles. Programs that go through that list, such as the installers of printer
+ * drivers, give up when they can't load one of them, so make sure it's there.
+ */
+static VOID
+ScmCreateServiceProfiles(VOID)
+{
+    static const PCWSTR Names[] = { L"LocalService", L"NetworkService" };
+    WCHAR szSource[MAX_PATH], szPath[MAX_PATH];
+    DWORD dwLength;
+    UINT i, Length;
+
+    Length = GetSystemWindowsDirectoryW(szPath, MAX_PATH);
+    if (Length == 0 || Length > MAX_PATH - 50)
+        return;
+    wcscat(szPath, L"\\ServiceProfiles");
+    Length = wcslen(szPath);
+
+    dwLength = MAX_PATH - 12;
+    if (!GetDefaultUserProfileDirectoryW(szSource, &dwLength))
+        return;
+    wcscat(szSource, L"\\ntuser.dat");
+
+    for (i = 0; i < _countof(Names); i++)
+    {
+        swprintf(&szPath[Length], MAX_PATH - Length, L"\\%s\\ntuser.dat", Names[i]);
+        if (GetFileAttributesW(szPath) != INVALID_FILE_ATTRIBUTES)
+            continue;
+
+        /* Not there yet while Setup is still running */
+        if (GetFileAttributesW(szSource) == INVALID_FILE_ATTRIBUTES)
+            return;
+
+        szPath[Length] = UNICODE_NULL;
+        CreateDirectoryW(szPath, NULL);
+        swprintf(&szPath[Length], MAX_PATH - Length, L"\\%s", Names[i]);
+        CreateDirectoryW(szPath, NULL);
+        wcscat(szPath, L"\\ntuser.dat");
+        if (!CopyFileW(szSource, szPath, TRUE))
+            DPRINT1("No settings for %S (Error %lu)\n", Names[i], GetLastError());
+    }
+}
+
 int WINAPI
 wWinMain(HINSTANCE hInstance,
          HINSTANCE hPrevInstance,
@@ -322,6 +367,8 @@ wWinMain(HINSTANCE hInstance,
         DPRINT1("SERVICES: Failed to create SCM database (Error %lu)\n", dwError);
         goto done;
     }
+
+    ScmCreateServiceProfiles();
 
     /* Update the services database */
     ScmGetBootAndSystemDriverState();

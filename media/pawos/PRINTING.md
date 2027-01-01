@@ -61,6 +61,10 @@ cable goes away. Nobody but `makerprn.exe` ever loads the maker's code, so if th
   with `/if` and `/ia` in printui); those run `makerprn install driver.inf`. Without a setup program there is the button
   "Maker's Driver..." in Add a Printer. `install.c` copies what the INF lists, tells the spooler, and looks for the
   printer by its IEEE 1284 ID. If it isn't plugged in yet, ippmon runs `makerprn attach` when it is.
+- **The makers' Setup programs** ask setupapi a lot before they do anything, and give up without a word if an answer is
+  odd. It mattered that the driver store unpacks files that the package keeps in cabinets, that sections such as
+  `NTamd64.10.0...16299` are understood and the best one is picked, and that service accounts have a profile folder.
+  Tried from start to end with Canon's TS3300 package. To see what such a program asks: `set DEBUGCHANNEL=+setupapi`.
 - **Printing.** Programs draw as always. For a printer with such a driver, winprint (`maker.c`) hands the finished pages
   to `makerprn print`. That shows them to the driver as one big picture, band by band, and the driver turns them into
   the printer's language. `eng.c` has the drawing functions of Windows that drivers call for it.
@@ -71,7 +75,7 @@ cable goes away. Nobody but `makerprn.exe` ever loads the maker's code, so if th
   interface. They get a second port; while a document goes there, `usbprint.sys` keeps the IPP side waiting.
 
 Limits: drivers that are only an addition to Microsoft's UNIDRV or PSCRIPT5 can't work, because those are Microsoft's;
-the installer says so. Extras that the maker does outside the driver (several pages on one sheet, posters, booklets)
+the installer says so. The makers' extra programs may want .NET, which PawOS doesn't have; the drivers go in without. Extras that the maker does outside the driver (several pages on one sheet, posters, booklets)
 have no effect. `makerprn -v ...` tells what goes on; so does the debug log.
 
 ## Trying it without a printer
