@@ -87,7 +87,6 @@ DriverEntry(
 
     /* --- Seed D3DKMT handle cookie (context.c) ------------------------- */
 
-    DxgkSyncInitialize();
     Status = DxgkContextInit();
     if (!NT_SUCCESS(Status))
     {

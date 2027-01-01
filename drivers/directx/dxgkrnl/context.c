@@ -523,6 +523,7 @@ DxgkContextInit(VOID)
     PAGED_CODE();
 
     DXGKRNL_TRACE("DxgkContextInit: enter\n");
+    DxgkSyncInitialize();
 
     Counter = KeQueryPerformanceCounter(NULL);
 
