@@ -186,6 +186,77 @@ FinishStreamingDevices(VOID)
 }
 
 
+/* One number for all INF files here: it changes when one comes, goes or is replaced */
+static ULONGLONG
+GetInfFilesMark(VOID)
+{
+    WIN32_FIND_DATAW FindData;
+    WCHAR Pattern[MAX_PATH];
+    HANDLE hFind;
+    ULONGLONG Sum = 0;
+    UINT Length;
+
+    Length = GetSystemWindowsDirectoryW(Pattern, ARRAYSIZE(Pattern));
+    if (Length == 0 || Length + ARRAYSIZE(L"\\inf\\*.inf") > ARRAYSIZE(Pattern))
+        return 0;
+    wcscat(Pattern, L"\\inf\\*.inf");
+
+    hFind = FindFirstFileW(Pattern, &FindData);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return 0;
+    do
+    {
+        ULONGLONG Hash = 0xCBF29CE484222325ULL;
+        PCWSTR Char;
+
+        for (Char = FindData.cFileName; *Char; Char++)
+            Hash = (Hash ^ towlower(*Char)) * 0x100000001B3ULL;
+        Hash = (Hash ^ FindData.nFileSizeLow) * 0x100000001B3ULL;
+        Hash = (Hash ^ FindData.ftLastWriteTime.dwLowDateTime) * 0x100000001B3ULL;
+        Hash = (Hash ^ FindData.ftLastWriteTime.dwHighDateTime) * 0x100000001B3ULL;
+        Sum += Hash ^ (Hash >> 32); /* the order doesn't matter */
+    } while (FindNextFileW(hFind, &FindData));
+    FindClose(hFind);
+
+    return Sum;
+}
+
+/*
+ * No driver was found for this device once. Is it worth another look?
+ * Yes if other INF files are here than at the last look: PawOS got an update,
+ * or somebody brought a driver. The device then looks like a new one.
+ */
+static BOOL
+LookAgain(
+    _In_ PCWSTR DeviceInstance,
+    _In_ DWORD ConfigFlags)
+{
+    ULONGLONG Mark, Seen = 0;
+    DWORD Size = sizeof(Seen);
+    BOOL Again = FALSE;
+    HKEY DeviceKey;
+
+    if (ConfigFlags & CONFIGFLAG_DISABLED)
+        return FALSE;
+    Mark = GetInfFilesMark();
+    if (Mark == 0)
+        return FALSE;
+    if (RegOpenKeyExW(hEnumKey, DeviceInstance, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &DeviceKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    if (RegQueryValueExW(DeviceKey, L"PawInfFilesSeen", NULL, NULL, (PBYTE)&Seen, &Size) != ERROR_SUCCESS || Seen != Mark)
+    {
+        ConfigFlags &= ~CONFIGFLAG_FAILEDINSTALL;
+        Again = RegSetValueExW(DeviceKey, L"PawInfFilesSeen", 0, REG_QWORD, (PBYTE)&Mark, sizeof(Mark)) == ERROR_SUCCESS &&
+                RegSetValueExW(DeviceKey, L"ConfigFlags", 0, REG_DWORD, (PBYTE)&ConfigFlags, sizeof(ConfigFlags)) == ERROR_SUCCESS;
+        /* "Unknown", from the time it failed. Without a class it counts as new, also if the PC goes off now. */
+        if (Again)
+            RegDeleteValueW(DeviceKey, L"Class");
+    }
+    RegCloseKey(DeviceKey);
+    return Again;
+}
+
 static BOOL
 InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
 {
@@ -225,6 +296,23 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
                       KEY_QUERY_VALUE,
                       &DeviceKey) == ERROR_SUCCESS)
     {
+        /* A device that failed has a class too ("Unknown"), so this comes first */
+        BytesWritten = sizeof(DWORD);
+        if (RegQueryValueExW(DeviceKey,
+                             L"ConfigFlags",
+                             NULL,
+                             NULL,
+                             (PBYTE)&Value,
+                             &BytesWritten) == ERROR_SUCCESS)
+        {
+            if ((Value & CONFIGFLAG_FAILEDINSTALL) && !LookAgain(DeviceInstance, Value))
+            {
+                DPRINT("No need to install: %S\n", DeviceInstance);
+                RegCloseKey(DeviceKey);
+                return TRUE;
+            }
+        }
+
         if (RegQueryValueExW(DeviceKey,
                              L"Class",
                              NULL,
@@ -235,22 +323,6 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
             DPRINT("No need to install: %S\n", DeviceInstance);
             RegCloseKey(DeviceKey);
             return TRUE;
-        }
-
-        BytesWritten = sizeof(DWORD);
-        if (RegQueryValueExW(DeviceKey,
-                             L"ConfigFlags",
-                             NULL,
-                             NULL,
-                             (PBYTE)&Value,
-                             &BytesWritten) == ERROR_SUCCESS)
-        {
-            if (Value & CONFIGFLAG_FAILEDINSTALL)
-            {
-                DPRINT("No need to install: %S\n", DeviceInstance);
-                RegCloseKey(DeviceKey);
-                return TRUE;
-            }
         }
 
         RegCloseKey(DeviceKey);
