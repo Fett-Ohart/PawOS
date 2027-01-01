@@ -1,5 +1,10 @@
 
 add_executable(pawvpn
+    cert.c
+    ikev2.c
+    ikelink.c
+    ikesystem.c
+    mschap.c
     secret.c
     service.c
     sstp.c

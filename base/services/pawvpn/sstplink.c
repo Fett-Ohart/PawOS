@@ -48,25 +48,6 @@ typedef struct _SSTPLINK
 
 /* WHAT THE PROTOCOL ASKS FOR *************************************************/
 
-void sst_md4(uint8_t out[16], const void *data, size_t size)
-{
-    SymCryptMd4(data, size, out);
-}
-
-void sst_sha1(uint8_t out[20], const void *data, size_t size)
-{
-    SymCryptSha1(data, size, out);
-}
-
-void sst_des(uint8_t out[8], const uint8_t key[8], const uint8_t in[8])
-{
-    SYMCRYPT_DES_EXPANDED_KEY Key;
-
-    SymCryptDesExpandKey(&Key, key, 8);
-    SymCryptDesEncrypt(&Key, in, out);
-    SymCryptWipeKnownSize(&Key, sizeof(Key));
-}
-
 void sst_hmac256(uint8_t out[32], const void *key, size_t keysize, const void *data, size_t size)
 {
     SYMCRYPT_HMAC_SHA256_EXPANDED_KEY Key;
@@ -74,16 +55,6 @@ void sst_hmac256(uint8_t out[32], const void *key, size_t keysize, const void *d
     SymCryptHmacSha256ExpandKey(&Key, key, keysize);
     SymCryptHmacSha256(&Key, data, size, out);
     SymCryptWipeKnownSize(&Key, sizeof(Key));
-}
-
-void sst_random(void *out, size_t size)
-{
-    wg_random(out, size);
-}
-
-void sst_wipe(void *data, size_t size)
-{
-    SymCryptWipe(data, size);
 }
 
 static uint64_t SstNow(void *Arg)
@@ -232,50 +203,17 @@ static BOOL WaitLine(PLINK Link, PSSTPLINK Sl, DWORD Began)
 
 /* TLS ************************************************************************/
 
-/* Is it the server that it says it is? The password only goes out after that */
+/* The password only goes out after that */
 static DWORD CheckServer(PSSTPLINK Sl)
 {
     PCCERT_CONTEXT Cert = NULL;
-    PCCERT_CHAIN_CONTEXT Chain = NULL;
-    CERT_CHAIN_ENGINE_CONFIG Config = { sizeof(Config) };
-    HCERTCHAINENGINE Engine = NULL;
-    CERT_CHAIN_PARA Para = { sizeof(Para) };
-    SSL_EXTRA_CERT_CHAIN_POLICY_PARA Ssl = { { sizeof(Ssl) } };
-    CERT_CHAIN_POLICY_PARA Policy = { sizeof(Policy) };
-    CERT_CHAIN_POLICY_STATUS Result = { sizeof(Result) };
-    LPSTR Usage[] = { (LPSTR)szOID_PKIX_KP_SERVER_AUTH };
-    WCHAR Host[PAWVPN_MAX_NAME + 1];
-    DWORD Error;
+    DWORD Error = QueryContextAttributesW(&Sl->Context, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &Cert);
 
-    Error = QueryContextAttributesW(&Sl->Context, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &Cert);
     if (Error != SEC_E_OK || !Cert)
         return ERROR_VALIDATING_SERVER_CERT;
     SymCryptSha256(Cert->pbCertEncoded, Cert->cbCertEncoded, Sl->Sst.cert_hash);
-    MultiByteToWideChar(CP_UTF8, 0, Sl->Host, -1, Host, _countof(Host));
-    Para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
-    Para.RequestedUsage.Usage.cUsageIdentifier = 1;
-    Para.RequestedUsage.Usage.rgpszUsageIdentifier = Usage;
-    /* An engine of its own reads the trusted certificates afresh: one may just have been installed */
-    if (!CertCreateCertificateChainEngine(&Config, &Engine))
-        Engine = NULL;
-    if (!CertGetCertificateChain(Engine, Cert, NULL, Cert->hCertStore, &Para, 0, NULL, &Chain))
-        Error = GetLastError();
-    else
-    {
-        Ssl.dwAuthType = AUTHTYPE_SERVER;
-        Ssl.pwszServerName = Host;
-        Policy.pvExtraPolicyPara = &Ssl;
-        if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, Chain, &Policy, &Result))
-            Error = GetLastError();
-        else
-            Error = Result.dwError;
-        CertFreeCertificateChain(Chain);
-    }
+    Error = CertIsServer(Cert, Sl->Host);
     CertFreeCertificateContext(Cert);
-    if (Engine)
-        CertFreeCertificateChainEngine(Engine);
-    if (Error != ERROR_SUCCESS)
-        Say(L"the server's certificate: %08lx", Error);
     return Error;
 }
 
@@ -462,14 +400,6 @@ static BOOL Turn(PLINK Link, PSSTPLINK Sl)
     return !Sl->Error && !Sl->Closed && Sl->Sst.state != SST_DOWN;
 }
 
-/* What an address belonged to before there were masks. Windows does it the same way */
-static DWORD OldMask(DWORD Address)
-{
-    BYTE First = *(BYTE *)&Address;
-
-    return htonl(First < 128 ? 0xFF000000 : First < 192 ? 0xFFFF0000 : 0xFFFFFF00);
-}
-
 DWORD SstpRun(PLINK Link)
 {
     PPAWVPN_LOGIN Login = (PPAWVPN_LOGIN)Link->Secret;
@@ -505,7 +435,7 @@ DWORD SstpRun(PLINK Link)
     _snwprintf(User, _countof(User), L"%ls%ls%ls", Login->Domain, Login->Domain[0] ? L"\\" : L"", Login->User);
     User[_countof(User) - 1] = 0;
     WideCharToMultiByte(CP_UTF8, 0, User, -1, Sl->Sst.user, sizeof(Sl->Sst.user), NULL, NULL);
-    sst_password_hash(Sl->Sst.password_hash, (BYTE *)Login->Password, wcslen(Login->Password) * sizeof(WCHAR));
+    mschap_hash(Sl->Sst.password_hash, (BYTE *)Login->Password, wcslen(Login->Password) * sizeof(WCHAR));
     Sl->Sst.host = Sl->Host;
     Sl->Sst.arg = Sl;
     Sl->Sst.send = SstSend;
@@ -533,7 +463,7 @@ DWORD SstpRun(PLINK Link)
     if (Error != ERROR_SUCCESS)
         goto end;
     TunKeepServer(Sl->Tun, Sl->Server.sin_addr.s_addr);
-    Mask = (Link->Info.Flags & PAWVPN_ONLY_THERE) ? OldMask(Net.Address) : 0;
+    Mask = (Link->Info.Flags & PAWVPN_ONLY_THERE) ? TunOldMask(Net.Address) : 0;
     Error = TunRoute(Sl->Tun, Net.Address & Mask, Mask);
     if (Error != ERROR_SUCCESS)
         Say(L"a route didn't work: %lu", Error);

@@ -11,6 +11,7 @@
 #include <ntsecapi.h>
 #include <symcrypt.h>
 #include "wgcrypto.h"
+#include "mschap.h"
 
 SYMCRYPT_ENVIRONMENT_DEFS(WindowsUsermodeWin8_1nLater);
 
@@ -39,4 +40,35 @@ void wg_random(void *out, size_t len)
 void wg_wipe(void *data, size_t len)
 {
     SymCryptWipe(data, len);
+}
+
+/* MS-CHAP-V2 is from a time when MD4 and DES were good enough. Here it only ever runs inside an encrypted connection */
+
+void ms_md4(uint8_t out[16], const void *data, size_t size)
+{
+    SymCryptMd4(data, size, out);
+}
+
+void ms_sha1(uint8_t out[20], const void *data, size_t size)
+{
+    SymCryptSha1(data, size, out);
+}
+
+void ms_des(uint8_t out[8], const uint8_t key[8], const uint8_t in[8])
+{
+    SYMCRYPT_DES_EXPANDED_KEY Key;
+
+    SymCryptDesExpandKey(&Key, key, 8);
+    SymCryptDesEncrypt(&Key, in, out);
+    SymCryptWipeKnownSize(&Key, sizeof(Key));
+}
+
+void ms_random(void *out, size_t size)
+{
+    wg_random(out, size);
+}
+
+void ms_wipe(void *data, size_t size)
+{
+    SymCryptWipe(data, size);
 }

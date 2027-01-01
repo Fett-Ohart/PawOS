@@ -56,6 +56,10 @@ typedef unsigned long ULONG_PTR, *PULONG_PTR;
 #define VS_PptpFirst                    2
 #define VS_L2tpOnly                     3
 #define VS_L2tpFirst                    4
+#define VS_SstpOnly                     5
+#define VS_SstpFirst                    6
+#define VS_Ikev2Only                    7
+#define VS_Ikev2First                   8
 #define RASDIALEVENT                    "RasDialEvent"
 #define WM_RASDIALEVENT                 0xCCCD
 #define RASEO_UseCountryAndAreaCodes    0x00000001

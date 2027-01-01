@@ -50,6 +50,8 @@ BEGIN
     LTEXT "&Host name or IP address of the server (such as vpn.example.com or 157.54.0.1):", IDC_STATIC, 8, 10, 236, 16
     EDITTEXT IDC_SERVER, 8, 30, 236, 13, ES_AUTOHSCROLL
     AUTOCHECKBOX "Send &everything through this connection, also what goes to the internet", IDC_EVERYTHING, 8, 54, 236, 10
+    LTEXT "&Type of VPN:", IDC_STATIC, 8, 80, 50, 8
+    COMBOBOX IDC_KIND, 60, 78, 184, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_STATUSPAGE DIALOGEX 0, 0, 252, 206
@@ -149,9 +151,9 @@ FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     LTEXT "What did you get for this connection?", IDC_TITLE, 8, 8, 260, 10
     AUTORADIOBUTTON "A &file (WireGuard)", IDC_CHOICE1, 14, 30, 254, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "The name of a &server, a user name and a password (SSTP)", IDC_CHOICE2, 14, 60, 254, 10
+    AUTORADIOBUTTON "The name of a &server, a user name and a password (IKEv2 or SSTP)", IDC_CHOICE2, 14, 60, 254, 10
     LTEXT "Most VPN providers have one, and routers at home can make one.", IDC_STATIC, 26, 42, 242, 8
-    LTEXT "Many companies with a Windows server do it this way.", IDC_STATIC, 26, 72, 242, 8
+    LTEXT "Many companies do it this way. PawOS finds out which of the two it is.", IDC_STATIC, 26, 72, 242, 8
     LTEXT "Not sure? Ask the person who looks after that network which of the two it is.", IDC_STATIC, 14, 100, 254, 18
 END
 
@@ -211,7 +213,7 @@ BEGIN
     IDS_FAILED "%1 isn't connected."
     IDS_AGAIN "&Try again"
     IDS_CLOSE "Close"
-    IDS_NOKIND "PawOS can't connect to this kind of server yet. It knows WireGuard connections."
+    IDS_NOKIND "PawOS can't connect to this kind of server yet. It knows WireGuard, IKEv2 and SSTP."
     IDS_PROPTITLE "%1 Properties"
     IDS_FILTER "WireGuard files (*.conf)|*.conf|All files (*.*)|*.*|"
     IDS_CHOOSEFILE "Choose a connection file"
@@ -235,5 +237,6 @@ BEGIN
     IDS_DEFAULTNAME "VPN connection"
     IDS_NOTSAVED "The connection couldn't be saved.\n%1"
     IDS_RECONNECT "The new file is used the next time you connect."
+    IDS_AUTOMATIC "Automatic"
     IDS_NOSERVER "Please type the server's name or address."
 END

@@ -64,12 +64,5 @@ DWORD EntryKind(const ENTRY *Entry);
 #define DEVICE_SSTP         L"WAN Miniport (SSTP)"
 #define DEVICE_IKEV2        L"WAN Miniport (IKEv2)"
 
-#ifndef VS_SstpOnly
-#define VS_SstpOnly         5
-#define VS_SstpFirst        6
-#define VS_Ikev2Only        7
-#define VS_Ikev2First       8
-#endif
-
 /* errors.c */
 LPCWSTR ErrorText(DWORD Error);

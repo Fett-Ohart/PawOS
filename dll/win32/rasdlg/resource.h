@@ -50,6 +50,7 @@
 #define IDC_NAME            3125
 #define IDC_SHORTCUT        3126
 #define IDC_CONNECTNOW      3127
+#define IDC_KIND            3128
 
 #define IDS_TITLE           3200
 #define IDS_CONNECTTITLE    3201
@@ -83,3 +84,4 @@
 #define IDS_NOTSAVED        3229
 #define IDS_RECONNECT       3230
 #define IDS_NOSERVER        3231
+#define IDS_AUTOMATIC       3232

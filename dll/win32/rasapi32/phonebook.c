@@ -409,11 +409,12 @@ DWORD EntryKind(const ENTRY *Entry)
     switch (GetNumber(Entry, L"VpnStrategy", VS_Default))
     {
         case VS_Default:
-        case VS_SstpOnly:
         case VS_SstpFirst:
+        case VS_Ikev2First:
+            return PAWVPN_AUTOMATIC;
+        case VS_SstpOnly:
             return PAWVPN_SSTP;
         case VS_Ikev2Only:
-        case VS_Ikev2First:
             return PAWVPN_IKEV2;
     }
     /* PPTP has been broken for years and isn't offered, L2TP is still missing */
