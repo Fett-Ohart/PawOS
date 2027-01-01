@@ -3925,6 +3925,7 @@ CreateProcessWithLogonW(
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         WARN("Exception: %lx\n", RpcExceptionCode());
+        Response.dwError = RpcExceptionCode();
     }
     RpcEndExcept;
 
@@ -3945,7 +3946,17 @@ CreateProcessWithLogonW(
     TRACE("Response.dwThreadId %lu\n", Response.dwThreadId);
     TRACE("Response.dwError %lu\n", Response.dwError);
     if (Response.dwError != ERROR_SUCCESS)
+    {
         SetLastError(Response.dwError);
+    }
+    else
+    {
+        /* The service has put the handles into our process */
+        lpProcessInformation->hProcess = (HANDLE)Response.hProcess;
+        lpProcessInformation->hThread = (HANDLE)Response.hThread;
+        lpProcessInformation->dwProcessId = Response.dwProcessId;
+        lpProcessInformation->dwThreadId = Response.dwThreadId;
+    }
 
     TRACE("CreateProcessWithLogonW() done\n");
 

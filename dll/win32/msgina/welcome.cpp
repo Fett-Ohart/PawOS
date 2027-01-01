@@ -398,6 +398,25 @@ CWelcome::Face(int User, int x, int y, int Size)
     hdc = CreateCompatibleDC(m_hdc);
     hOld = SelectObject(hdc, hFace);
     SetStretchBltMode(m_hdc, HALFTONE);
+    if (hFace == m_hFace)
+    {
+        /* Ours has see-through corners: put it on what is there, in its own size, then shrink that */
+        HDC hdcMix = CreateCompatibleDC(m_hdc);
+        HBITMAP hMix = CreateCompatibleBitmap(m_hdc, bm.bmWidth, bm.bmHeight);
+        HGDIOBJ hOldMix = SelectObject(hdcMix, hMix);
+        BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+
+        SetStretchBltMode(hdcMix, HALFTONE);
+        StretchBlt(hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, m_hdc, x, y, Size, Size, SRCCOPY);
+        GdiAlphaBlend(hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, hdc, 0, 0, bm.bmWidth, bm.bmHeight, Blend);
+        StretchBlt(m_hdc, x, y, Size, Size, hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+        SelectObject(hdcMix, hOldMix);
+        DeleteObject(hMix);
+        DeleteDC(hdcMix);
+        SelectObject(hdc, hOld);
+        DeleteDC(hdc);
+        return;
+    }
     hRound = CreateRoundRectRgn(x, y, x + Size + 1, y + Size + 1, Size / 5, Size / 5);
     SelectClipRgn(m_hdc, hRound);
     StretchBlt(m_hdc, x, y, Size, Size, hdc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
@@ -911,6 +930,21 @@ CWelcome::Start(HWND hWnd)
     m_Text = Font(S(17), FW_NORMAL);
     m_FieldBrush = CreateSolidBrush(Field);
     m_hFace = (HBITMAP)LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDB_WELCOME_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    {
+        DIBSECTION Dib;
+
+        /* AlphaBlend wants the colors multiplied with the alpha */
+        if (GetObjectW(m_hFace, sizeof(Dib), &Dib) == sizeof(Dib) && Dib.dsBm.bmBitsPixel == 32)
+        {
+            BYTE *Pixel = (BYTE *)Dib.dsBm.bmBits;
+            GdiFlush();
+            for (LONG i = Dib.dsBm.bmWidth * Dib.dsBm.bmHeight; i > 0; i--, Pixel += 4)
+            {
+                for (int c = 0; c < 3; c++)
+                    Pixel[c] = (BYTE)(Pixel[c] * Pixel[3] / 255);
+            }
+        }
+    }
     MakeBack();
 
     m_hEdit = CreateWindowExW(0, L"EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
