@@ -3195,6 +3195,22 @@ RealMsgWaitForMultipleObjectsEx(
    pcti = WOW64_CAST_TO_PTR(pci->pClientThreadInfo);
    if (pcti && ( !nCount || !(dwFlags & MWMO_WAITALL) ))
    {
+      /* Only an old notice of a timer: is there really one? It may have been
+         killed since. Programs such as Firefox wait again as soon as they find
+         nothing, and went in circles here. */
+      if ( (dwFlags & MWMO_INPUTAVAILABLE) &&
+           !(pcti->fsChangeBits & LOWORD(dwWakeMask)) &&
+           (pcti->fsWakeBits & LOWORD(dwWakeMask)) == QS_TIMER )
+      {
+         MSG Msg;
+
+         if (!PeekMessageW(&Msg, NULL, WM_TIMER, WM_SYSTIMER, PM_NOREMOVE | PM_NOYIELD) &&
+             (pcti->fsWakeBits & LOWORD(dwWakeMask)) == QS_TIMER)
+         {
+            dwFlags &= ~MWMO_INPUTAVAILABLE;
+         }
+      }
+
       if ( (pcti->fsChangeBits & LOWORD(dwWakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (pcti->fsWakeBits & LOWORD(dwWakeMask)) ) )
       {
