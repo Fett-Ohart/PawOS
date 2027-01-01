@@ -14,6 +14,8 @@ NTKERNELAPI NTSTATUS NTAPI IoCreateDriver(PUNICODE_STRING Name, PDRIVER_INITIALI
 #include <graft/host.h>
 #include <graft/pawdoor.h>
 #include <graft/pawcard.h>
+#include <ntddvdeo.h>
+#include <drivers/pawlaptop.h>
 
 #define DOOR_TAG 'dGrG'
 #define MAX_DOORS 4
@@ -23,6 +25,7 @@ typedef struct { int Card; UNICODE_STRING Link; WCHAR LinkText[40]; } DOOR; /* a
 typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared, Files, Fan; } OPENED; /* Files: only INFO, READ and WRITE, Linux stays NULL. Shared: Linux is a file that programs share, NULL until it is there. Fan: it took the fan over */
 typedef struct { LIST_ENTRY Entry; PEPROCESS Process; PVOID Address; PMDL Mdl; struct kpi_map Map; } VIEW;
 
+static PDEVICE_OBJECT Light;    /* \\.\PawBacklight0, a laptop's brightness. Its device extension is empty */
 static PDEVICE_OBJECT Doors[MAX_DOORS];
 static ULONG DoorCount;
 static LIST_ENTRY AllOpened;
@@ -361,6 +364,38 @@ static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, P
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
+/* Speaks Windows' own language for brightness, see pawlaptop.h. Steps of 5: a light can have thousands */
+static NTSTATUS AskLight(PIO_STACK_LOCATION s, PVOID Buffer, PULONG_PTR Done)
+{
+    ULONG In = s->Parameters.DeviceIoControl.InputBufferLength, Out = s->Parameters.DeviceIoControl.OutputBufferLength;
+    DISPLAY_BRIGHTNESS *b = Buffer;
+    int i, n;
+
+    switch (s->Parameters.DeviceIoControl.IoControlCode)
+    {
+    case IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS:
+        if (kpi_light(-1) < 0) return STATUS_NOT_SUPPORTED;
+        if (Out < 21) return STATUS_BUFFER_TOO_SMALL;
+        for (i = 0; i < 21; i++) ((UCHAR *)Buffer)[i] = (UCHAR)(i * 5);
+        *Done = 21;
+        return STATUS_SUCCESS;
+    case IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS:
+        if (Out < sizeof(*b)) return STATUS_BUFFER_TOO_SMALL;
+        n = kpi_light(-1);
+        if (n < 0) return STATUS_NOT_SUPPORTED;
+        b->ucDisplayPolicy = DISPLAYPOLICY_BOTH;
+        b->ucACBrightness = b->ucDCBrightness = (UCHAR)n;
+        *Done = sizeof(*b);
+        return STATUS_SUCCESS;
+    case IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS:
+        if (In < sizeof(*b)) return STATUS_INVALID_PARAMETER;
+        n = b->ucDisplayPolicy == DISPLAYPOLICY_DC ? b->ucDCBrightness : b->ucACBrightness;
+        if (n > 100) return STATUS_INVALID_PARAMETER;
+        return kpi_light(n) < 0 ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+    }
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
 static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
 {
     PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp);
@@ -369,7 +404,13 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
     NTSTATUS Status = STATUS_INVALID_DEVICE_REQUEST;
 
     Irp->IoStatus.Information = 0;
-    if (Door)
+    if (Device == Light)
+    {
+        KeEnterCriticalRegion();
+        Status = s->MajorFunction == IRP_MJ_DEVICE_CONTROL ? AskLight(s, Irp->AssociatedIrp.SystemBuffer, &Irp->IoStatus.Information) : STATUS_SUCCESS;
+        KeLeaveCriticalRegion();
+    }
+    else if (Door)
     {
         KeEnterCriticalRegion(); /* nobody may freeze this thread while it holds the driver's locks */
         switch (s->MajorFunction)
@@ -405,6 +446,17 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
 
 /* ---- Start and stop ---- */
 
+/* Only the graft whose card has the laptop's screen gets this far */
+static void HangLight(PDRIVER_OBJECT Driver)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(PAW_BACKLIGHT_CARD), Link = RTL_CONSTANT_STRING(PAW_BACKLIGHT_CARD_LINK);
+
+    if (kpi_light(-1) < 0 || !NT_SUCCESS(IoCreateDevice(Driver, 0, &Name, FILE_DEVICE_VIDEO, 0, FALSE, &Light))) return;
+    IoCreateSymbolicLink(&Link, &Name);
+    Light->Flags &= ~DO_DEVICE_INITIALIZING;
+    host_log("graft: this card does the brightness\n");
+}
+
 static void Hang(PDRIVER_OBJECT Driver)
 {
     struct pawdoor_info Info;
@@ -417,6 +469,7 @@ static void Hang(PDRIVER_OBJECT Driver)
 
     Driver->MajorFunction[IRP_MJ_CREATE] = Driver->MajorFunction[IRP_MJ_CLEANUP] = Driver->MajorFunction[IRP_MJ_CLOSE] =
         Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Dispatch;
+    HangLight(Driver);
     while (DoorCount < MAX_DOORS && !kpi_door_info(DoorCount, &Info))
     {
         NTSTATUS Status = STATUS_OBJECT_NAME_COLLISION;
@@ -478,6 +531,13 @@ void door_end(void)
 {
     if (!Watching) return;
     Watching = FALSE;
+    if (Light)
+    {
+        UNICODE_STRING Link = RTL_CONSTANT_STRING(PAW_BACKLIGHT_CARD_LINK);
+        IoDeleteSymbolicLink(&Link);
+        IoDeleteDevice(Light);
+        Light = NULL;
+    }
     while (DoorCount)
     {
         PDEVICE_OBJECT Device = Doors[--DoorCount];
