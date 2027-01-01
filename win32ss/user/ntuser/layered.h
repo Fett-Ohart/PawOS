@@ -83,3 +83,20 @@ IntGlassBitBlt(
    _In_ HDC hdcSrc,
    _In_ INT sx,
    _In_ INT sy);
+
+/* Moving pictures behind the desktop icons (PawOS, live.c) */
+
+extern LONG gcLiveWindows;
+
+VOID FASTCALL IntLiveFree(_In_ PWND pWnd);
+BOOL FASTCALL IntLiveSetProp(_In_ PWND pWnd, _In_ ATOM Atom, _In_opt_ HANDLE Data);
+VOID FASTCALL IntLiveClip(_In_ PWND pWnd, _Inout_ PREGION prgn);
+VOID FASTCALL IntLiveStretchBlt(HDC hdcDest, INT x, INT y, INT cx, INT cy, HDC hdcSrc, INT sx, INT sy,
+                                INT scx, INT scy, DWORD dwRop);
+VOID FASTCALL IntLiveSetDIBits(HDC hdcDest, INT x, INT y, DWORD cx, DWORD cy, INT sx, INT sy, DWORD StartScan,
+                               DWORD ScanLines, LPBYTE Bits, LPBITMAPINFO bmi, DWORD ColorUse,
+                               UINT cjMaxBits, UINT cjMaxInfo);
+VOID FASTCALL IntLiveStretchDIBits(HDC hdcDest, INT x, INT y, INT cx, INT cy, INT sx, INT sy, INT scx, INT scy,
+                                   LPBYTE Bits, LPBITMAPINFO bmi, DWORD ColorUse, DWORD dwRop,
+                                   UINT cjMaxInfo, UINT cjMaxBits);
+BOOL FASTCALL IntLiveRead(HDC hdcDest, INT x, INT y, INT cx, INT cy, HDC hdcSrc, INT sx, INT sy);

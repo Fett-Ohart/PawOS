@@ -97,9 +97,9 @@ static DWORD MakeByName(LPCWSTR Phonebook, LPCWSTR Name, LPCWSTR Server)
     Data->dwfNetProtocols = RASNP_Ip;
     Data->dwFramingProtocol = RASFP_Ppp;
     Data->dwType = RASET_Vpn;
-    Data->dwVpnStrategy = 5;    /* VS_SstpOnly */
+    Data->dwVpnStrategy = VS_Default;   /* PawOS finds out if it's IKEv2 or SSTP */
     lstrcpyW(Data->szDeviceType, RASDT_Vpn);
-    lstrcpyW(Data->szDeviceName, L"WAN Miniport (SSTP)");
+    lstrcpyW(Data->szDeviceName, L"WAN Miniport (IKEv2)");
     lstrcpynW(Data->szLocalPhoneNumber, Server, _countof(Data->szLocalPhoneNumber));
     Error = RasSetEntryPropertiesW(Phonebook, Name, Data, sizeof(*Data), NULL, 0);
     free(Data);
@@ -190,6 +190,7 @@ static void Arrive(HWND hDlg, WIZARD *Me, UINT Page)
         case IDD_NAME:
             Suggest(Me);
             SetDlgItemTextW(hDlg, IDC_NAME, Me->Entry->Name);
+            PostMessageW(hDlg, WM_NEXTDLGCTL, (WPARAM)GetDlgItem(hDlg, IDC_NAME), TRUE);
             break;
         case IDD_WHO:
             CheckRadioButton(hDlg, IDC_CHOICE1, IDC_CHOICE2, Me->Everyone ? IDC_CHOICE1 : IDC_CHOICE2);

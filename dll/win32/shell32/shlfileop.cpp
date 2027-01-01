@@ -2193,7 +2193,12 @@ cleanup:
     TRACE("SHFO FINISHOPERATIONS %#x (%d)\n", hr, ret);
     FileOpCallback(&op, FOCE_FINISHOPERATIONS, NULL, NULL, 0, hr);
 
-    if (FAILED(hr) && CanShowFileOpErrorUI(*op.req) && !op.bHasDisplayedError)
+    /* Nothing there to delete: newer Windows tells the program and shows no box.
+       Mod Organizer deletes the old copy of each list it saves, also of a new one. */
+    BOOL bNothingToDelete = (lpFileOp->wFunc == FO_DELETE &&
+                             (ret == ERROR_FILE_NOT_FOUND || ret == ERROR_SHELL_INTERNAL_FILE_NOT_FOUND));
+
+    if (FAILED(hr) && !bNothingToDelete && CanShowFileOpErrorUI(*op.req) && !op.bHasDisplayedError)
         SHELL_ErrorBox(op.hWndOwner, hr);
 
     CoUninitialize();

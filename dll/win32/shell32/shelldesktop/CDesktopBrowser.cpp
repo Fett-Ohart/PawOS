@@ -20,6 +20,7 @@
  */
 
 #include "shelldesktop.h"
+#include "CLiveDesktop.h"
 
 // Support for multiple monitors is disabled till LVM_SETWORKAREAS gets implemented
 #ifdef MULTIMONITOR_SUPPORT
@@ -58,6 +59,7 @@ private:
     CComPtr<IOleWindow>        m_ChangeNotifyServer;
     HWND                       m_hwndChangeNotifyServer;
     DWORD m_dwDrives;
+    CLiveDesktop m_LiveDesktop;
 
     LRESULT _NotifyTray(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _Resize();
@@ -107,6 +109,11 @@ public:
     LRESULT OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnShowOptionsDlg(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnSpawnWorker(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        m_LiveDesktop.Spawn();
+        return 0;
+    }
 
 DECLARE_WND_CLASS_EX(szProgmanClassName, CS_DBLCLKS, COLOR_DESKTOP)
 
@@ -123,6 +130,7 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_DEVICECHANGE, OnDeviceChange)
     MESSAGE_HANDLER(WM_PROGMAN_OPENSHELLSETTINGS, OnShowOptionsDlg)
     MESSAGE_HANDLER(WM_PROGMAN_SAVESTATE, OnSaveState)
+    MESSAGE_HANDLER(WM_SPAWN_WORKER, OnSpawnWorker)
 END_MSG_MAP()
 
 BEGIN_COM_MAP(CDesktopBrowser)
@@ -218,6 +226,7 @@ HRESULT CDesktopBrowser::_Resize()
     ::MoveWindow(m_hWndShellView, 0, 0, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
 
 #endif
+    m_LiveDesktop.Resize(rcNewSize);
     return S_OK;
 }
 
@@ -266,6 +275,9 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
 #endif
     ShowWindow(SW_SHOW);
     UpdateWindow();
+
+    m_LiveDesktop.Attach(m_hWnd, m_hWndShellView);
+    m_LiveDesktop.StartOurs();
 
     return hRet;
 }

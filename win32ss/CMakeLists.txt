@@ -137,6 +137,7 @@ list(APPEND SOURCE
     user/ntuser/keyboard.c
     user/ntuser/kbdlayout.c
     user/ntuser/layered.c
+    user/ntuser/live.c
     user/ntuser/menu.c
     user/ntuser/message.c
     user/ntuser/metric.c

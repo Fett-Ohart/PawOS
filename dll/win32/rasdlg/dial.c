@@ -201,7 +201,7 @@ DWORD DialWindow(PENTRYREF Entry, LPCWSTR Number)
 
     if (FindLink(Entry->Phonebook, Entry->Name))
         return ERROR_SUCCESS;
-    if (Kind != PAWVPN_WIREGUARD && Kind != PAWVPN_SSTP)
+    if (!Kind)
     {
         WCHAR Words[512];
 

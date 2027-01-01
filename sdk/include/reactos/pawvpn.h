@@ -28,7 +28,8 @@
 /* Kinds of connection */
 #define PAWVPN_WIREGUARD    1   /* the secret is a WireGuard file, UTF-8 */
 #define PAWVPN_SSTP         2   /* the secret is a PAWVPN_LOGIN */
-#define PAWVPN_IKEV2        3
+#define PAWVPN_IKEV2        3   /* the same */
+#define PAWVPN_AUTOMATIC    4   /* the same, IKEv2 or else SSTP. Once it dials, the link says which */
 
 /* Flags */
 #define PAWVPN_EVERYONE     1   /* the entry is in the phonebook for all users */
@@ -38,6 +39,7 @@
 #define PAWVPN_ERROR_NAME       868     /* no address for the server's name */
 #define PAWVPN_ERROR_NO_VPN     895     /* somebody answers, but not a VPN server */
 #define PAWVPN_ERROR_LOGIN_KIND 896     /* wants something other than a name and a password */
+#define PAWVPN_ERROR_NO_COMMON  897     /* no encryption that both sides know */
 
 typedef struct _PAWVPN_LOGIN
 {

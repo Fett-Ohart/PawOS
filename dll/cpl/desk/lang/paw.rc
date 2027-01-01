@@ -4,6 +4,20 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 STRINGTABLE
 BEGIN
     IDS_THEMES_BACK "&Bring my old look back"
+    IDS_LIVE_SCENE      "Northern Lights (moving)"
+    IDS_LIVE_SCENE + 1  "First Snow (moving)"
+    IDS_LIVE_SCENE + 2  "Rainy Night (moving)"
+    IDS_LIVE_SCENE + 3  "Deep Blue (moving)"
+    IDS_LIVE_SCENE + 4  "Summer Breeze (moving)"
+    IDS_LIVE_TITLE      "Live wallpaper"
+    IDS_LIVE_ON_BATTERY "Keep &moving on battery"
+    IDS_LIVE_VIDEO      "%s (video)"
+    IDS_LIVE_BROKEN     "PawOS couldn't read this video. It may be damaged or not a video at all."
+    IDS_LIVE_NOT_SAVED  "PawOS couldn't save the picture for this wallpaper. The drive may be full."
+    IDS_LIVE_NO_DECODER "PawOS can't play this kind of video, so it can't be your wallpaper. An MP4 or WebM video usually works."
+    IDS_LIVE_NEEDS_H264 "This kind of video (H.264) needs a free decoder that PawOS doesn't have yet.\n\nOpen the video once in PawOS Player and let it get the decoder. After that you can choose the video here."
+
+    /* Several monitors */
     IDS_MULTIMON_DEVICE     "%d. %s"
     IDS_MULTIMON_PRIMARY    "&Use this device as the primary monitor"
     IDS_MULTIMON_EXTEND     "&Extend my desktop onto this monitor"

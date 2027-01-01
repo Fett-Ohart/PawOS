@@ -48,6 +48,8 @@ void Say(PCWSTR Format, ...);   /* to the debugger, never with secrets */
 /* Each of them runs until Link->Stop, and returns why it ended */
 DWORD WireGuardRun(PLINK Link);
 DWORD SstpRun(PLINK Link);
+/* Automatic: give up soon if nobody answers, there is something else to try */
+DWORD Ikev2Run(PLINK Link, BOOL Automatic);
 void WireGuardShow(PSTR Text, PCSTR Secret);
 
 /* THE NETWORK CARD (tun.c) ***************************************************/
@@ -76,6 +78,13 @@ void TunReady(PTUN Tun);
 void TunKeepServer(PTUN Tun, DWORD Server);
 /* Forgets what a crash may have left */
 void TunCleanUp(void);
+/* What an address belonged to before there were masks. Windows does it the same way */
+DWORD TunOldMask(DWORD Address);
+
+/* CERTIFICATES (cert.c) ******************************************************/
+
+/* Is it the server that it says it is? The ones in between are looked for in the store that Cert is in */
+DWORD CertIsServer(const struct _CERT_CONTEXT *Cert, PCSTR Host);
 
 /* SECRETS (secret.c) *********************************************************/
 

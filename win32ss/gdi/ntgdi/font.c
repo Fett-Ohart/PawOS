@@ -815,7 +815,7 @@ NtGdiGetGlyphOutline(
   ULONG Ret = GDI_ERROR;
   PDC dc;
   PVOID pvBuf = NULL;
-  GLYPHMETRICS gm;
+  GLYPHMETRICS gm = {0};
   NTSTATUS Status = STATUS_SUCCESS;
 
   dc = DC_LockDc(hdc);
@@ -838,7 +838,7 @@ NtGdiGetGlyphOutline(
   Ret = ftGdiGetGlyphOutline( dc,
                              wch,
                          iFormat,
-                             pgm ? &gm : NULL,
+                             &gm,
                            cjBuf,
                            pvBuf,
                            pmat2,
@@ -846,21 +846,25 @@ NtGdiGetGlyphOutline(
 
   if (pvBuf)
   {
-     _SEH2_TRY
+     if (Ret != GDI_ERROR)
      {
-         ProbeForWrite(UnsafeBuf, cjBuf, 1);
-         RtlCopyMemory(UnsafeBuf, pvBuf, cjBuf);
+         _SEH2_TRY
+         {
+             ProbeForWrite(UnsafeBuf, cjBuf, 1);
+             RtlCopyMemory(UnsafeBuf, pvBuf, cjBuf);
+         }
+         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         {
+             Status = _SEH2_GetExceptionCode();
+         }
+         _SEH2_END
      }
-     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-     {
-         Status = _SEH2_GetExceptionCode();
-     }
-     _SEH2_END
 
      ExFreePoolWithTag(pvBuf, GDITAG_TEXT);
   }
 
-  if (pgm)
+  /* gm is only filled in when it worked */
+  if (pgm && Ret != GDI_ERROR)
   {
      _SEH2_TRY
      {

@@ -45,19 +45,19 @@ AddService=usbhub, 11F8, LegacyHub.AddService
 [Generic.AddService]
 DisplayName    = %UsbHub3.SVCDESC%
 ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
-StartType      = 3               ; SERVICE_DEMAND_START
+StartType      = 0               ; SERVICE_BOOT_START, PawOS can live on a USB stick
 ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
 ServiceBinary  = %12%\UsbHub3.sys
-LoadOrderGroup = Base
+LoadOrderGroup = System Bus Extender
 AddReg         = Service_AddReg
 
 [LegacyHub.AddService]
 DisplayName    = %LegacyHub.SvcDesc%
 ServiceType    = 1                  ; SERVICE_KERNEL_DRIVER
-StartType      = 3                  ; SERVICE_DEMAND_START
+StartType      = 0                  ; SERVICE_BOOT_START
 ErrorControl   = 1                  ; SERVICE_ERROR_NORMAL
 ServiceBinary  = %12%\usbhub.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 [Service_AddReg]
 HKR,               , BootFlags,  0x00010001, 16 ; CM_SERVICE_USB3_DISK_BOOT_LOAD

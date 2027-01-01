@@ -757,6 +757,7 @@ LRESULT co_UserFreeWindow(PWND Window,
       IntLayeredFreeWindow(Window);
    }
    IntGlassFree(Window);
+   IntLiveFree(Window);
 
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */
 
@@ -1035,8 +1036,13 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         PWND WndInsertAfter;
 
         WndInsertAfter = Wnd->spwndParent->spwndChild;
+        if (WndInsertAfter && (WndInsertAfter->state2 & WNDS2_PAWDESKTOP))
+            WndInsertAfter = NULL;
         while (WndInsertAfter && WndInsertAfter->spwndNext)
         {
+            /* PawOS: the desktop's own windows stay below everything */
+            if (WndInsertAfter->spwndNext->state2 & WNDS2_PAWDESKTOP)
+                break;
             WndInsertAfter = WndInsertAfter->spwndNext;
         }
 

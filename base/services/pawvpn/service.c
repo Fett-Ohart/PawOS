@@ -63,6 +63,53 @@ void LinkUp(PLINK Link, DWORD Address, DWORD ServerAddress)
     LinkState(Link, RASCS_Connected);
 }
 
+static void SetKind(PLINK Link, DWORD Kind)
+{
+    EnterCriticalSection(&LinkLock);
+    Link->Info.Kind = Kind;
+    LeaveCriticalSection(&LinkLock);
+}
+
+/* The server knows the way and the user, and says no */
+static BOOL Denied(DWORD Error)
+{
+    switch (Error)
+    {
+        case ERROR_RESTRICTED_LOGON_HOURS:
+        case ERROR_ACCT_DISABLED:
+        case ERROR_PASSWD_EXPIRED:
+        case ERROR_NO_DIALIN_PERMISSION:
+        case ERROR_AUTHENTICATION_FAILURE:
+        case ERROR_ACCT_EXPIRED:
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The same name, user and password fit IKEv2 and SSTP. IKEv2 is faster, SSTP gets through everywhere */
+static DWORD Automatic(PLINK Link)
+{
+    DWORD First = ERROR_NO_ANSWER, Error;
+
+    if (!wcschr(Link->Info.Server, L':'))       /* only SSTP has a port that can be chosen */
+    {
+        SetKind(Link, PAWVPN_IKEV2);
+        First = Ikev2Run(Link, TRUE);
+        /* It was up, somebody ended it, or the password is wrong: no reason to try again */
+        if (Link->Info.Address || First == ERROR_USER_DISCONNECTION || First == PAWVPN_ERROR_NAME ||
+            Denied(First))
+            return First;
+        Say(L"no IKEv2 (%lu), now SSTP", First);
+    }
+    SetKind(Link, PAWVPN_SSTP);
+    Error = SstpRun(Link);
+    /* No SSTP there at all: then what went wrong before says more */
+    if (!Link->Info.Address && First != ERROR_NO_ANSWER &&
+        (Error == ERROR_NO_ANSWER || Error == PAWVPN_ERROR_NO_VPN))
+        return First;
+    return Error;
+}
+
 static DWORD WINAPI LinkThread(PVOID Parameter)
 {
     PLINK Link = Parameter;
@@ -75,6 +122,12 @@ static DWORD WINAPI LinkThread(PVOID Parameter)
             break;
         case PAWVPN_SSTP:
             Error = SstpRun(Link);
+            break;
+        case PAWVPN_IKEV2:
+            Error = Ikev2Run(Link, FALSE);
+            break;
+        case PAWVPN_AUTOMATIC:
+            Error = Automatic(Link);
             break;
         default:
             Error = ERROR_NOT_SUPPORTED;

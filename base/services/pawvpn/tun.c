@@ -579,3 +579,10 @@ void TunClose(PTUN Tun)
         RegCloseKey(Key);
     }
 }
+
+DWORD TunOldMask(DWORD Address)
+{
+    BYTE First = *(BYTE *)&Address;
+
+    return htonl(First < 128 ? 0xFF000000 : First < 192 ? 0xFFFF0000 : 0xFFFFFF00);
+}

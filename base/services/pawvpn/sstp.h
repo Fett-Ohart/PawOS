@@ -4,7 +4,7 @@
  * PURPOSE:     SSTP, the VPN of Windows servers that goes through every firewall because it looks like a web page
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
- * Written from Microsoft's open specification [MS-SSTP] and from RFC 1661, 1332, 1877, 2759 and 3079.
+ * Written from Microsoft's open specification [MS-SSTP] and from RFC 1661, 1332 and 1877.
  * No system calls in here: TLS, the card and the clock come from outside.
  */
 
@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "mschap.h"
 
 #define SST_MTU         1400
 #define SST_MAX_FRAME   4096    /* the length in SSTP's header has 12 bits */
@@ -46,7 +47,7 @@ typedef struct SST
     /* To be filled in before sst_begin */
     const char *host;
     char user[520];             /* UTF-8, with the domain in front: OFFICE\anna */
-    uint8_t password_hash[16];  /* sst_password_hash */
+    uint8_t password_hash[16];  /* mschap_hash */
     uint8_t cert_hash[32];      /* SHA-256 of the server's certificate */
     void *arg;
     void (*send)(void *arg, const void *data, size_t size);         /* into TLS */
@@ -63,8 +64,7 @@ typedef struct SST
     uint8_t in[2 * SST_MAX_FRAME];
     size_t in_size;
     uint8_t nonce[32], hash_kind;
-    uint8_t keys[32];
-    uint8_t expect[20];                         /* what the real server answers */
+    MSCHAP chap;
     uint32_t magic;
     uint8_t next_id, lcp_mine, lcp_theirs, ip_mine, ip_theirs, no_dns, no_mru, no_magic, sent_binding, echoed;
     uint16_t mru;
@@ -72,7 +72,6 @@ typedef struct SST
     uint64_t asked, began;
 } SST;
 
-void sst_password_hash(uint8_t out[16], const uint8_t *utf16le, size_t size);
 void sst_begin(SST *s);
 void sst_input(SST *s, const void *data, size_t size);
 void sst_output(SST *s, const void *packet, size_t size);
@@ -81,9 +80,4 @@ void sst_tick(SST *s);
 void sst_end(SST *s);
 
 /* Pieces from outside: SymCrypt in PawOS, OpenSSL in the test on Linux */
-void sst_md4(uint8_t out[16], const void *data, size_t size);
-void sst_sha1(uint8_t out[20], const void *data, size_t size);
-void sst_des(uint8_t out[8], const uint8_t key[8], const uint8_t in[8]);
 void sst_hmac256(uint8_t out[32], const void *key, size_t keysize, const void *data, size_t size);
-void sst_random(void *out, size_t size);
-void sst_wipe(void *data, size_t size);

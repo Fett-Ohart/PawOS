@@ -134,10 +134,13 @@ BEGIN
     IDS_NOTES_NONE "Nothing. It hasn't noted anything."
     IDS_NOTE_SUB "Ran on %1 days, last on %2"
     IDS_NOTE_SUB1 "Ran on one day, %2"
-    IDS_ERASE "Erase all notes"
-    IDS_ERASE_TITLE "Erase all notes?"
-    IDS_ERASE_SUB "The dog forgets everything it has learned about this PC. If learning is on, it starts over from today."
-    IDS_ERASE_KEEP "Keep them"
+    IDS_ERASE "Scrub"
+    IDS_ERASE_TITLE "Scrub what the dog knows?"
+    IDS_ERASE_SUB "It forgets every program it noted, what you told it is fine, and its lines under Lately. This can't be undone. Older backups and paw prints may still have a copy."
+    IDS_ERASE_KEEP "Keep it"
+    IDS_TIP_SCRUB "Scrub what it learned?"
+    IDS_TIP_DONE "All scrubbed."
+    IDS_TIP_FAILED "That didn't work."
 END
 
 STRINGTABLE
