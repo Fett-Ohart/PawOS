@@ -4285,6 +4285,13 @@ UINT WINAPI MsiProvideComponentW( const WCHAR *product, const WCHAR *feature, co
     }
 }
 
+/* The handle travels to other processes on a command line, so it is only a number:
+ * who started it, and how much of the installation the user is to see. */
+DWORD msi_create_transaction_id( INSTALLUILEVEL level )
+{
+    return (GetCurrentProcessId() << 8) | (level & 0xff);
+}
+
 /***********************************************************************
  * MsiBeginTransactionA     [MSI.@]
  */
@@ -4311,9 +4318,9 @@ UINT WINAPI MsiBeginTransactionW( const WCHAR *name, DWORD attrs, MSIHANDLE *id,
 {
     FIXME( "%s, %#lx, %p, %p\n", debugstr_w(name), attrs, id, event );
 
-    *id = (MSIHANDLE)0xdeadbeef;
-    *event = (HANDLE)0xdeadbeef;
-
+    if (!name || !*name || !id || !event) return ERROR_INVALID_PARAMETER;
+    if (!(*event = CreateEventW( NULL, TRUE, FALSE, NULL ))) return GetLastError();
+    *id = msi_create_transaction_id( gUILevel );
     return ERROR_SUCCESS;
 }
 
@@ -4324,7 +4331,9 @@ UINT WINAPI MsiJoinTransaction( MSIHANDLE handle, DWORD attrs, HANDLE *event )
 {
     FIXME( "%lu, %#lx, %p\n", handle, attrs, event );
 
-    *event = (HANDLE)0xdeadbeef;
+    if (!handle || !event) return ERROR_INVALID_PARAMETER;
+    if (!(*event = CreateEventW( NULL, TRUE, FALSE, NULL ))) return GetLastError();
+    if (handle & INSTALLUILEVEL_MASK) gUILevel = handle & 0xff;
     return ERROR_SUCCESS;
 }
 
