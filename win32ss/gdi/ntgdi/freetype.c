@@ -3858,6 +3858,30 @@ FontFamilyFillInfo(PFONTFAMILYINFO Info, LPCWSTR FaceName,
     Info->NewTextMetricEx.ntmFontSig = fs;
 }
 
+/* Can this font answer to the name? TRUE also if its names aren't known yet. It is the same test as
+   the one on the filled info entry, but filling one takes long, and with each substitute all the
+   fonts are asked: a list of all fonts (every new console wants one) took thousands of entries. */
+static BOOLEAN FASTCALL
+FontMayHaveName(PFONTGDI FontGDI, LPCWSTR Name)
+{
+    PSHARED_FACE SharedFace = FontGDI->SharedFace;
+    PSHARED_FACE_CACHE Cache;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    /* the cache that IntGetFontLocalizedName uses */
+    if (PRIMARYLANGID(gusLanguageID) == LANG_ENGLISH)
+        Cache = &SharedFace->EnglishUS;
+    else
+        Cache = &SharedFace->UserLanguage;
+
+    if (Name[0] == UNICODE_NULL || !Cache->FontFamily.Buffer || !Cache->FullName.Buffer)
+        return TRUE;
+
+    return _wcsnicmp(Name, Cache->FontFamily.Buffer, LF_FACESIZE - 1) == 0 ||
+           _wcsnicmp(Name, Cache->FullName.Buffer, LF_FACESIZE - 1) == 0;
+}
+
 static BOOLEAN FASTCALL
 GetFontFamilyInfoForList(const LOGFONTW *LogFont,
                          PFONTFAMILYINFO Info,
@@ -3883,6 +3907,9 @@ GetFontFamilyInfoForList(const LOGFONTW *LogFont,
         {
             continue;   /* charset mismatch */
         }
+
+        if (!FontMayHaveName(FontGDI, LogFont->lfFaceName))
+            continue;   /* name mismatch */
 
         /* get one info entry */
         FontFamilyFillInfo(&InfoEntry, NULL, NULL, FontGDI);
