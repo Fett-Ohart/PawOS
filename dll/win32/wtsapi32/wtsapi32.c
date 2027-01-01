@@ -31,6 +31,12 @@ WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
 
 #ifdef __REACTOS__ /* FIXME: Inspect */
 #define GetCurrentProcessToken() ((HANDLE)~(ULONG_PTR)3)
+#include <wingdi.h>
+#include <winuser.h>
+#include <imm.h>
+#include <immdev.h>
+#include <imm32_undoc.h>
+#include <ntuser.h>
 #endif
 
 /************************************************************
@@ -64,8 +70,24 @@ BOOL WINAPI WTSConnectSessionW(ULONG LogonId, ULONG TargetLogonId, PWSTR pPasswo
  */
 BOOL WINAPI WTSDisconnectSession(HANDLE hServer, DWORD SessionId, BOOL bWait)
 {
+#ifdef __REACTOS__
+    DWORD CurrentSession = 0;
+
+    TRACE("%p 0x%08x %d\n", hServer, SessionId, bWait);
+
+    /* On the PC itself this is "Switch User": see base/system/winlogon/seats.c */
+    ProcessIdToSessionId(GetCurrentProcessId(), &CurrentSession);
+    if (hServer != WTS_CURRENT_SERVER_HANDLE ||
+        (SessionId != WTS_CURRENT_SESSION && SessionId != CurrentSession))
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+    return NtUserCallNoParam(NOPARAM_ROUTINE_SWITCHUSER) != 0;
+#else
     FIXME("Stub %p 0x%08x %d\n", hServer, SessionId, bWait);
     return TRUE;
+#endif
 }
 
 /************************************************************

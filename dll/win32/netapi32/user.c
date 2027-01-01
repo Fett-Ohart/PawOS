@@ -2412,10 +2412,26 @@ NetUserChangePassword(LPCWSTR domainname,
     NET_API_STATUS ApiStatus = NERR_Success;
     NTSTATUS Status = STATUS_SUCCESS;
     NTSTATUS ProtocolStatus;
+    WCHAR ComputerName[MAX_COMPUTERNAME_LENGTH + 1], CurrentUser[UNLEN + 1];
+    DWORD Length;
 
     TRACE("(%s, %s, ..., ...)\n", debugstr_w(domainname), debugstr_w(username));
 
-    /* FIXME: handle null domain or user name */
+    /* This computer and the one who asks, unless somebody else is named */
+    if (domainname == NULL)
+    {
+        Length = _countof(ComputerName);
+        if (!GetComputerNameW(ComputerName, &Length))
+            return GetLastError();
+        domainname = ComputerName;
+    }
+    if (username == NULL)
+    {
+        Length = _countof(CurrentUser);
+        if (!GetUserNameW(CurrentUser, &Length))
+            return GetLastError();
+        username = CurrentUser;
+    }
 
     /* Check the parameters */
     if ((oldpassword == NULL) ||

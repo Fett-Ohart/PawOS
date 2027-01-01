@@ -121,6 +121,9 @@ extern "C" {
 #define LN_MESSAGE_BEEP       0x9
 #define LN_START_SCREENSAVE   0xA
 #define LN_LOGOFF_CANCELED    0xB
+/* PawOS, see base/system/winlogon/seats.c */
+#define LN_SWITCH_USER        0x20
+#define LN_SEAT_SHELL_EXITED  0x21
 #define LN_ACCESSNOTIFY       0xF /* PawOS: something about the accessibility features, see below */
 
 /* lParam of LN_ACCESSNOTIFY: what to do, and with what */

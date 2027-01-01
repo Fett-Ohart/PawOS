@@ -42,6 +42,7 @@ typedef struct _WINSTATION_OBJECT
     struct _DESKTOP* ActiveDesktop;
     HANDLE         ShellWindow;
     HANDLE         ShellListView;
+    LIST_ENTRY     SeatEntry;     // PawOS: in gSeatList, for the window stations Winlogon made
 } WINSTATION_OBJECT, *PWINSTATION_OBJECT;
 
 #ifndef _WIN64
@@ -55,9 +56,15 @@ C_ASSERT(offsetof(WINSTATION_OBJECT, spwndClipOwner) == 0x28);
 #endif
 
 extern WINSTATION_OBJECT *InputWindowStation;
+extern LIST_ENTRY gSeatList;
 extern HANDLE gpidLogon;
 extern HWND hwndSAS;
 extern UNICODE_STRING gustrWindowStationsDir;
+
+BOOL
+FASTCALL
+IntIsScreenOfSomebodyElse(
+    _In_opt_ struct _DC *pdc);
 
 CODE_SEG("INIT")
 NTSTATUS
@@ -108,6 +115,8 @@ IntCreateWindowStation(
 
 PWINSTATION_OBJECT FASTCALL IntGetProcessWindowStation(HWINSTA *phWinSta OPTIONAL);
 BOOL FASTCALL UserSetProcessWindowStation(HWINSTA hWindowStation);
+
+PWINSTATION_OBJECT FASTCALL IntFindSeatOfUser(PLUID Luid);
 
 BOOL FASTCALL co_IntInitializeDesktopGraphics(VOID);
 VOID FASTCALL IntEndDesktopGraphics(VOID);

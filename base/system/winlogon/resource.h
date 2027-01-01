@@ -44,3 +44,7 @@
 #define IDS_UPDATEGOESIN                 1712
 
 #define IDS_FAILEDACTIVATEUSERSHELL 1001
+
+/* PawOS, lang/paw.rc */
+#define IDS_OTHERS_TITLE        2001
+#define IDS_OTHERS_LOGGED_ON    2002

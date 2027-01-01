@@ -831,7 +831,20 @@ ExitThreadCallback(PETHREAD Thread)
             /* Notify logon application to restart shell if needed */
             if (ptiCurrent->pDeskInfo)
             {
-                if ((PPROCESSINFO)ptiCurrent->pDeskInfo->ppiShellProcess == ppiCurrent)
+                if ((PPROCESSINFO)ptiCurrent->pDeskInfo->ppiShellProcess == ppiCurrent &&
+                    ppiCurrent->prpwinsta != InputWindowStation)
+                {
+                    /* Somebody else is using the PC, Winlogon starts it again when this user comes back */
+                    if (PsGetProcessExitStatus(Process) != 1 && ppiCurrent->prpwinsta)
+                    {
+                        UserPostMessage(hwndSAS,
+                                        WM_LOGONNOTIFY,
+                                        LN_SEAT_SHELL_EXITED,
+                                        ppiCurrent->prpwinsta->luidUser.LowPart);
+                    }
+                    ptiCurrent->pDeskInfo->ppiShellProcess = NULL;
+                }
+                else if ((PPROCESSINFO)ptiCurrent->pDeskInfo->ppiShellProcess == ppiCurrent)
                 {
                     DWORD ExitCode = PsGetProcessExitStatus(Process);
 

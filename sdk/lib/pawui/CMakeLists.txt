@@ -1,5 +1,5 @@
 
-add_library(pawui pawui.c)
+add_library(pawui pawui.c userpic.c)
 add_dependencies(pawui psdk)
 
 # A window to copy from, not on the CD: ninja pawui_example
