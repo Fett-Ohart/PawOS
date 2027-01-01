@@ -497,6 +497,7 @@ static void pawintel_reset(DeviceState *d)
     put(g, 0x9120, 1 << 25 | 1 << 23);  /* one slice of the 3D engine, three of its four parts there */
     put(g, 0x42000, 0x8e000000);        /* power reached every part */
     put(g, 0xc000, 1);                  /* its small processor is held at its start line */
+    put(g, 0xa01c, 63u << 23);          /* its clock right now: 1050 MHz */
     put(g, 0x145998, 0x00060715);       /* slowest, usual and fastest speed */
     put(g, 0x46000, 0x0c000000 | 0x2a2); /* the screen side's clock as after switching on */
     if (g->screen) { put(g, PCH_IRQ, 1 << 21); put(g, 0xc2014, 1 << 2); }
