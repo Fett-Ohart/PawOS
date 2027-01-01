@@ -860,12 +860,40 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
     return TRUE;
 }
 
+/* A device that SetupDiCreateDeviceInfo made and nobody registered goes away with its list.
+ * Setup programs make such devices only to look for drivers; left behind, each would be installed. */
+static VOID
+RemoveUnregisteredDevice(struct DeviceInfo *deviceInfo)
+{
+    HKEY hEnumKey, hDeviceKey;
+    DWORD Phantom = 0, Size = sizeof(Phantom);
+
+    if (!deviceInfo->bCreated ||
+        RegOpenKeyExW(deviceInfo->set->HKLM, REGSTR_PATH_SYSTEMENUM, 0, KEY_READ, &hEnumKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (RegOpenKeyExW(hEnumKey, deviceInfo->instanceId, 0, KEY_QUERY_VALUE, &hDeviceKey) == ERROR_SUCCESS)
+    {
+        /* Registering the device takes this value away */
+        if (RegQueryValueExW(hDeviceKey, L"Phantom", NULL, NULL, (LPBYTE)&Phantom, &Size) != ERROR_SUCCESS)
+            Phantom = 0;
+        RegCloseKey(hDeviceKey);
+    }
+    RegCloseKey(hEnumKey);
+
+    if (Phantom)
+        CM_Uninstall_DevNode_Ex(deviceInfo->dnDevInst, 0, deviceInfo->set->hMachine);
+}
+
 static BOOL
 DestroyDeviceInfo(struct DeviceInfo *deviceInfo)
 {
     PLIST_ENTRY ListEntry;
     struct DriverInfoElement *driverInfo;
     struct DeviceInterface *deviceInterface;
+
+    RemoveUnregisteredDevice(deviceInfo);
 
     while (!IsListEmpty(&deviceInfo->DriverListHead))
     {
@@ -1971,6 +1999,7 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
 
     if (CreateDeviceInfo(set, DeviceName, ClassGuid, &deviceInfo))
     {
+        deviceInfo->bCreated = TRUE;
         InsertTailList(&set->ListHead, &deviceInfo->ListEntry);
 
         if (!DeviceInfoData)

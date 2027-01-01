@@ -135,6 +135,8 @@ struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
     LIST_ENTRY ListEntry;
     /* Used when dealing with CM_* functions */
     DEVINST dnDevInst;
+    /* Made by SetupDiCreateDeviceInfo in this list */
+    BOOL bCreated;
 
     /* Link to parent DeviceInfoSet */
     struct DeviceInfoSet *set;

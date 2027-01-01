@@ -244,6 +244,9 @@ HandleFound(PFOUND_PRINTER pFound)
             SavePort(wszPort, pFound->wszUuid, &pFound->Endpoint);
             RefreshPrinter(pFound, wszPort);
         }
+        /* Seen before, but useless without the driver of its maker. That may have been installed since then */
+        if (!wcscmp(pFound->Endpoint.wszDriver, NO_DRIVER))
+            AskForMakerDriver(wszPort);
         return;
     }
 
