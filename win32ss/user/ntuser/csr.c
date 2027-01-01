@@ -236,6 +236,8 @@ DWORD UserSystemThreadProc(_In_ BOOL bRemoteProcess)
         Type = ST_RIT;
     else if (gdwPendingSystemThreads & ST_DESKTOP_THREAD)
         Type = ST_DESKTOP_THREAD;
+    else if (gdwPendingSystemThreads & ST_POWER_THREAD)
+        Type = ST_POWER_THREAD;
     else
         Type = ST_GHOST_THREAD;
 
@@ -258,6 +260,7 @@ DWORD UserSystemThreadProc(_In_ BOOL bRemoteProcess)
         case ST_RIT: RawInputThreadMain(); break;
         case ST_DESKTOP_THREAD: DesktopThreadMain(); break;
         case ST_GHOST_THREAD: UserGhostThreadEntry(); break;
+        case ST_POWER_THREAD: PowerThreadMain(); break;
         default: ERR("Wrong type: %x\n", Type);
     }
 

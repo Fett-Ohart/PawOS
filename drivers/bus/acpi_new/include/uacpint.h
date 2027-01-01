@@ -35,6 +35,7 @@ typedef enum _UACPINT_DEVOBJECT_TYPE
     UacpiNtDevObjFdo    = 'FDO_',
     UacpiNtDevObjPdo    = 'PDO_',
     UacpiNtDevObjFilter = 'FLT_',
+    UacpiNtDevObjLaptop = 'LAP_',
 } UACPINT_DEVOBJECT_TYPE;
 
 typedef struct _UACPINT_SHARED
@@ -678,6 +679,29 @@ NTAPI
 UacpiNtGpioRegionDeviceState(
     _In_opt_ uacpi_namespace_node *Node,
     _In_ BOOLEAN Running);
+
+/* drivers/laptop.c: screen brightness and special keys */
+VOID
+NTAPI
+UacpiNtLaptopStart(VOID);
+
+VOID
+NTAPI
+UacpiNtLaptopNotify(
+    _In_ uacpi_namespace_node *Node,
+    _In_ ULONG Value);
+
+NTSTATUS
+NTAPI
+UacpiNtDispatchLaptop(
+    _In_ PVOID Context,
+    _Inout_ PIRP Irp);
+
+PUACPINT_FLT
+NTAPI
+UacpiNtFindFilterByNode(
+    _In_opt_ PUACPINT_FDO Fdo,
+    _In_ uacpi_namespace_node *Node);
 
 VOID
 NTAPI

@@ -42,6 +42,7 @@ list(APPEND SOURCE
      drivers/devif.c
      drivers/ec.c
      drivers/fan.c
+     drivers/laptop.c
      drivers/processor.c
      drivers/thermal.c
      sys/driver.c

@@ -43,6 +43,11 @@ static BOOLEAN PopBatteryQueryValid;
 #define POP_BATTERY_SUCCESS_CACHE_TIME (1ULL * 10 * 1000 * 1000)
 #define POP_BATTERY_FAILURE_CACHE_TIME (30ULL * 10 * 1000 * 1000)
 
+/* Missing in the DDK headers */
+#ifndef ES_AWAYMODE_REQUIRED
+#define ES_AWAYMODE_REQUIRED 0x00000040
+#endif
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 static WORKER_THREAD_ROUTINE PopPassivePowerCall;
@@ -575,6 +580,8 @@ PoInitSystem(IN ULONG BootPhase)
     KeInitializeMutex(&PopBatteryQueryLock, 0);
     PopBatteryQueryValid = FALSE;
 
+    PopInitSleep();
+
     return TRUE;
 }
 
@@ -841,13 +848,14 @@ PoSetPowerState(IN PDEVICE_OBJECT DeviceObject,
 }
 
 /*
- * @unimplemented
+ * Somebody is at the PC, or a driver has work that can't wait. If the PC is asleep, it wakes up.
  */
 VOID
 NTAPI
 PoSetSystemState(IN EXECUTION_STATE Flags)
 {
-    UNIMPLEMENTED;
+    if (Flags & ES_USER_PRESENT)
+        PopWakeUp(FALSE);
 }
 
 /*
@@ -871,7 +879,7 @@ PoUnregisterSystemState(IN PVOID StateHandle)
 }
 
 /*
- * @unimplemented
+ * Sleep works. Hibernating doesn't exist yet, and shutting down goes through NtShutdownSystem.
  */
 NTSTATUS
 NTAPI
@@ -880,8 +888,31 @@ NtInitiatePowerAction(IN POWER_ACTION SystemAction,
                       IN ULONG Flags,
                       IN BOOLEAN Asynchronous)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+
+    PAGED_CODE();
+
+    if ((MinSystemState >= PowerSystemMaximum) ||
+        (MinSystemState <= PowerSystemUnspecified) ||
+        (SystemAction > PowerActionWarmEject) ||
+        (SystemAction < PowerActionNone))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if ((PreviousMode != KernelMode) &&
+        !SeSinglePrivilegeCheck(SeShutdownPrivilege, PreviousMode))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    if (SystemAction == PowerActionNone)
+        return STATUS_SUCCESS;
+
+    if (SystemAction != PowerActionSleep)
+        return STATUS_NOT_SUPPORTED;
+
+    return PopSleep(!Asynchronous);
 }
 
 static
@@ -1283,7 +1314,8 @@ NtSetThreadExecutionState(IN EXECUTION_STATE esFlags,
     PAGED_CODE();
 
     /* Validate flags */
-    if (esFlags & ~(ES_CONTINUOUS | ES_USER_PRESENT))
+    if (esFlags & ~(ES_CONTINUOUS | ES_USER_PRESENT | ES_SYSTEM_REQUIRED |
+                    ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED))
     {
         /* Fail the request */
         return STATUS_INVALID_PARAMETER;
@@ -1384,6 +1416,17 @@ NtSetSystemPowerState(IN POWER_ACTION SystemAction,
 
         /* Do it as a kernel-mode caller for consistency with system state */
         return ZwSetSystemPowerState(SystemAction, MinSystemState, Flags);
+    }
+
+    if (SystemAction == PowerActionSleep)
+        return PopSleep(TRUE);
+
+    /* Say so before anything is stopped for it */
+    if ((SystemAction != PowerActionShutdown) &&
+        (SystemAction != PowerActionShutdownReset) &&
+        (SystemAction != PowerActionShutdownOff))
+    {
+        return STATUS_NOT_SUPPORTED;
     }
 
     /* Read policy settings (partial shutdown vs. full shutdown) */

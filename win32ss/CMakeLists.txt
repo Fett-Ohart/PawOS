@@ -149,6 +149,7 @@ list(APPEND SOURCE
     user/ntuser/ntstubs.c
     user/ntuser/ntuser.c
     user/ntuser/painting.c
+    user/ntuser/brightness.c
     user/ntuser/power.c
     user/ntuser/prop.c
     user/ntuser/rawinput.c

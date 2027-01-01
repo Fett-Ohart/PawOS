@@ -849,6 +849,7 @@ IntCreateWindowStation(
 
         UserCreateSystemThread(ST_DESKTOP_THREAD);
         UserCreateSystemThread(ST_RIT);
+        UserCreateSystemThread(ST_POWER_THREAD);
 
         /* Desktop functions require the desktop thread running so wait for it to initialize */
         UserLeaveCo();
