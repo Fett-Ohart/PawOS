@@ -14,12 +14,19 @@
 EXTERN KiDispatchException:PROC
 EXTERN KeBugCheckWithTf:PROC
 EXTERN MmAccessFault:PROC
+EXTERN KiCheckForUserGsFault:PROC
+EXTERN KiCheckForSListFault:PROC
 EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
+EXTERN KiStackFaultHandler:PROC
 EXTERN KiXmmExceptionHandler:PROC
 EXTERN KiDeliverApc:PROC
+#if DBG
+EXTERN KiReportApcStateLeak:PROC
+#endif
 EXTERN KiDpcInterruptHandler:PROC
+EXTERN KiIpiInterruptHandler:PROC
 EXTERN PsConvertToGuiThread:PROC
 EXTERN MmCreateKernelStack:PROC
 EXTERN MmDeleteKernelStack:PROC
@@ -98,6 +105,17 @@ FUNC InternalDispatchException
     mov [rcx + EXCEPTION_RECORD_ExceptionFlags], eax
     mov [rcx + EXCEPTION_RECORD_ExceptionRecord], rax
     mov rax, [rbp + KTRAP_FRAME_Rip]
+    /* Point ExceptionAddress at the INT3 opcode, but only for a real
+       BREAKPOINT_BREAK. The int 2Dh debug services also raise
+       STATUS_BREAKPOINT, and they pass their service number in P1 (r9) and
+       have already adjusted Rip themselves. This mirrors i386's
+       KiDebugHandler(): TrapFrame->Eip - (Parameter1 == BREAKPOINT_BREAK). */
+    cmp dword ptr [rcx + EXCEPTION_RECORD_ExceptionCode], STATUS_BREAKPOINT
+    jne ExceptionAddressReady
+    test r9, r9 /* BREAKPOINT_BREAK == 0 */
+    jnz ExceptionAddressReady
+    dec rax
+ExceptionAddressReady:
     mov [rcx + EXCEPTION_RECORD_ExceptionAddress], rax
     mov [rcx + EXCEPTION_RECORD_NumberParameters], edx
     mov [rcx + EXCEPTION_RECORD_ExceptionInformation + HEX(00)], r9
@@ -176,7 +194,7 @@ ENDFUNC
 PUBLIC KiDebugTrapOrFault
 FUNC KiDebugTrapOrFault
     /* Push pseudo error code */
-    EnterTrap TF_SAVE_ALL
+    EnterTrap (TF_SAVE_ALL or TF_DEBUG)
 
     /* Check if the frame was from kernelmode */
     test word ptr [rbp + KTRAP_FRAME_SegCs], 3
@@ -186,11 +204,17 @@ FUNC KiDebugTrapOrFault
     sti
 
 KiDebugTrapOrFaultKMode:
+    /* Mask out trap flag before dispatching the exception */
+    pushfq
+    and dword ptr [rsp], NOT EFLAGS_TF_MASK
+    popfq
+    and dword ptr [rbp + KTRAP_FRAME_EFlags], NOT EFLAGS_TF_MASK
+
     /* Dispatch the exception */
     DispatchException STATUS_SINGLE_STEP, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_DEBUG)
 ENDFUNC
 
 EXTERN KiNmiInterruptHandler:PROC
@@ -387,9 +411,18 @@ FUNC KiStackFault
     /* We have an error code */
     EnterTrap (TF_HAS_ERROR_CODE OR TF_SAVE_ALL)
 
-    /* Bugcheck */
-    Fatal EXCEPTION_STACK_FAULT
-    jmp $
+    /* Call the C handler. It only returns for a user-mode stack fault; a
+       kernel-mode one is fatal and bugchecks in there. */
+    mov rcx, rbp
+    call KiStackFaultHandler
+
+    /* Dispatch the access violation to the faulting thread. There is no
+       faulting address for #SS (CR2 is not set), so report it as unknown,
+       exactly as the #GP path does. */
+    DispatchException eax, 2, 0, -1, 0
+
+    /* Return */
+    ExitTrap TF_SAVE_ALL
 ENDFUNC
 
 
@@ -434,6 +467,13 @@ FUNC KiPageFault
     mov rdx, cr2
     mov [rbp  + KTRAP_FRAME_FaultAddress], rdx
 
+    /* 32-bit code may have loaded GS. Check that before anything else can run
+       on this processor: a thread switch restores the GS base, too */
+    mov rcx, rbp
+    call KiCheckForUserGsFault
+    test al, al
+    jnz PageFaultReturn
+
     /* If interrupts are off, do not enable them */
     test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK
     jz IntsDisabled
@@ -443,13 +483,37 @@ FUNC KiPageFault
 
 IntsDisabled:
 
+    /* An interlocked pop may have read an entry that is gone by now */
+    mov rcx, rbp
+    call KiCheckForSListFault
+    test al, al
+    jnz PageFaultReturn
+
+    /* Save current IRQL from cr8, lower to APC_LEVEL for page fault handling.
+     * Working set locks use KeEnterGuardedRegion which requires IRQL <= APC_LEVEL.
+     * Only lower if currently above APC_LEVEL.
+     * Push 16 bytes to maintain stack alignment for the call. */
+    mov rax, cr8
+    push rax
+    sub rsp, 8
+    cmp rax, APC_LEVEL
+    jbe .LIrqlOk
+    mov rax, APC_LEVEL
+    mov cr8, rax
+.LIrqlOk:
+
     /* Call page fault handler */
     mov ecx, [rbp + KTRAP_FRAME_ErrorCode] // FaultCode
-    // rdx == Address
+    mov rdx, [rbp + KTRAP_FRAME_FaultAddress] // Address
     mov r8b, [rbp + KTRAP_FRAME_SegCs] // Mode
     and r8b, 1
     mov r9, rbp // TrapInformation
     call MmAccessFault
+
+    /* Restore previous IRQL */
+    add rsp, 8
+    pop rcx
+    mov cr8, rcx
 
     /* Check for success */
     test eax, eax
@@ -468,8 +532,15 @@ PageFaultError:
     shr r9d, 1
     and r9d, 9
 
-    /* Set parameter 2 to faulting address */
-    mov r10, cr2  // Param2 = faulting address
+    /* Set parameter 2 to faulting address.
+       Use the CR2 value captured in the trap frame on entry, not the live
+       register: MmAccessFault runs above with interrupts enabled and may take
+       page faults of its own (hyperspace mappings, working set and PFN
+       structures), each of which overwrites CR2.  Re-reading it here can hand
+       user mode - and the SEH/vectored handlers that inspect
+       ExceptionInformation[1] - an address that has nothing to do with the
+       fault being reported. */
+    mov r10, [rbp + KTRAP_FRAME_FaultAddress]  // Param2 = faulting address
 
     cmp eax, STATUS_ACCESS_VIOLATION
     je AccessViolation
@@ -554,7 +625,8 @@ FUNC KiXmmException
     jge KiXmmExit
 
     /* Dispatch the exception */
-    DispatchException eax, 2, 0, [rbp+KTRAP_FRAME_MxCsr], 0
+    mov r8d, [rbp + KTRAP_FRAME_MxCsr]
+    DispatchException eax, 2, 0, r8, 0
 
     // FIXME: STATUS_FLOAT_MULTIPLE_TRAPS / STATUS_FLOAT_MULTIPLE_FAULTS
 
@@ -692,9 +764,14 @@ PUBLIC KiIpiInterrupt
     /* End the interrupt */
     mov dword ptr [APIC_EOI], 0
 
-    int 3
+    /* Process the generic-call IPI packet */
+    call KiIpiInterruptHandler
 
-    /* Go back to the old irql */
+    /* Lower back to the IRQL we interrupted before returning.  ExitTrap
+       asserts (on DBG builds) that cr8 already equals the saved
+       KTRAP_FRAME_PreviousIrql, so we cannot leave it at IPI_LEVEL here.
+       rbp still points at the KTRAP_FRAME (it is callee-saved across the
+       call above). */
     movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
     mov cr8, rax
 
@@ -790,10 +867,8 @@ FUNC KiInterruptDispatch
     call KeReleaseSpinLockFromDpcLevel
 #endif
 
-    /* Disable interrupts and go back to old irql */
+    /* Disable interrupts */
     cli
-    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
-    mov cr8, rax
 
     /* Check for chained interrupts */
     mov rax, [rbx + KINTERRUPT_InterruptListEntry]
@@ -805,12 +880,25 @@ FUNC KiInterruptDispatch
     jmp .DoDispatchInterrupt
 
 .Done:
+    /*
+     * End the interrupt, then go back to the old irql, as the HAL does
+     * (HalEndSystemInterrupt). Lowering the TPR while the vector is still in
+     * service leaves the APIC's processor priority at that vector's level, so
+     * an interrupt the ISR requested at a lower priority, such as the DPC
+     * software interrupt, isn't delivered when the TPR drops. Under KVM
+     * without APICv it then waited for the next timer interrupt, a full tick
+     * after every disk request completed.
+     */
+    mov dword ptr [APIC_EOI], 0
+    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
+
     /* Restore rbx and rsi */
     mov rbx, [rbp + KTRAP_FRAME_Rbx]
     mov rsi, [rbp + KTRAP_FRAME_Rsi]
 
     /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_SEND_EOI)
+    ExitTrap (TF_SAVE_ALL)
 ENDFUNC
 
 EXTERN KiSystemCallHandler:PROC
@@ -855,6 +943,23 @@ PUBLIC KiSystemCallEntry64
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags], r11
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp], rbp
 
+    /* Save the other non-volatile registers for KiUserCallbackExit. The trap frame
+       has no fields for r12 - r15, and its home space isn't used by a system call */
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbx], rbx
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rdi], rdi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsi], rsi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P1Home], r12
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P2Home], r13
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P3Home], r14
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P4Home], r15
+
+    /* Set the trapframe cs register to a fixed 64-bit, usermode selector
+       (when returning with a sysret cs is loaded with this selector anyway,
+       but we have to make sure we're not writing garbage/outdated values to cs
+       when starting user APCs) */
+    mov rax, HEX(33)
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegCs], rax
+
     /* Store user stack pointer in the trap frame */
     mov rax, gs:[PcUserRsp]
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp], rax
@@ -876,6 +981,35 @@ PUBLIC KiSystemCallEntry64
     lea rdx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_TrapFrame], rcx
     mov [rax + ThTrapFrame], rdx
+
+    /* Snapshot callback state before the service can register or clear it. */
+    mov rdx, [rax + ThApcState + AsProcess]
+    mov rdx, [rdx + PrInstrumentationCallback]
+    test rdx, rdx
+    jnz .InstrumentationCallbackCaptured
+    mov edx, 1
+.InstrumentationCallbackCaptured:
+    mov [rax + EtInstrumentationCallback], rdx
+
+    /* Save and disable active user debug registers before kernel code can
+       access a watched user address. */
+    test byte ptr [rax + ThDebugActive], HEX(FF)
+    jz .UserDebugStateSaved
+    mov rdx, dr0
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr0], rdx
+    mov rdx, dr1
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr1], rdx
+    mov rdx, dr2
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr2], rdx
+    mov rdx, dr3
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr3], rdx
+    mov rdx, dr6
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr6], rdx
+    mov rdx, dr7
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr7], rdx
+    xor edx, edx
+    mov dr7, rdx
+.UserDebugStateSaved:
 
 #if DBG
     /* Check IRQL */
@@ -900,13 +1034,39 @@ GLOBAL_LABEL KiSystemCall64Again
 
 GLOBAL_LABEL KiSystemServiceExit
 
+    /* Preserve values needed if this return has to use an iret frame. */
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax], rax
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp], rbp
+
     ASSERT_TRAP_FRAME_INTS_ENABLED rsp + MAX_SYSCALL_PARAM_SIZE
 
-    /* Check for pending user APCs */
+#if DBG
+    /* A system call must return to user mode with a balanced APC state:
+       no leaked critical region and no leaked process attach. Windows
+       bugchecks 0x1 (APC_INDEX_MISMATCH) here; we report the offending
+       call so the unbalanced path can be found. */
+    mov rcx, gs:[PcCurrentThread]
+    cmp word ptr [rcx + ThCombinedApcDisable], 0
+    jne .ApcStateLeak
+    cmp byte ptr [rcx + ThApcStateIndex], 0
+    je .NoApcStateLeak
+.ApcStateLeak:
+    lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
+    call KiReportApcStateLeak
+    mov rax, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax]
+.NoApcStateLeak:
+#endif
+
+    /* Check for pending APCs that must be delivered before returning to user mode */
     mov rcx, gs:[PcCurrentThread]
     cmp byte ptr [rcx + ThApcState + AsUserApcPending], 0
-    jz NoUserApcPending
+    jnz DeliverUserModeApc
+    cmp byte ptr [rcx + ThApcState + AsKernelApcPending], 0
+    jz NoUserModeApcPending
+    cmp word ptr [rcx + ThSpecialApcDisable], 0
+    jne NoUserModeApcPending
 
+DeliverUserModeApc:
     /* Save missing regs in the trap frame */
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax], rax
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp], rbp
@@ -931,15 +1091,56 @@ GLOBAL_LABEL KiSystemServiceExit
     lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     call KiInitiateUserApc
 
-NoUserApcPending:
+NoUserModeApcPending:
+    /* SYSRET consumes RCX as RIP, so instrumentation callbacks need IRET. */
+    mov rcx, gs:[PcCurrentThread]
+    mov rdx, [rcx + EtInstrumentationCallback]
+    test rdx, rdx
+    jz .NoInstrumentationCallback
+    cmp rdx, 1
+    je .NoInstrumentationCallback
+    mov rcx, [rcx + ThApcState + AsProcess]
+    cmp rdx, [rcx + PrInstrumentationCallback]
+    je .InstrumentationCallbackReturn
+
+.NoInstrumentationCallback:
+    mov rcx, gs:[PcCurrentThread]
+    mov qword ptr [rcx + EtInstrumentationCallback], 0
+
+    /* Restore the system call result, which an APC delivery may have used. */
+    mov rax, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax]
+
     /* Disable interrupts for return */
     cli
+
+    /* Restore user debug registers only after all kernel work is complete. */
+    mov rcx, gs:[PcCurrentThread]
+    test byte ptr [rcx + ThDebugActive], HEX(FF)
+    jz .NoUserDebugRestore
+    xor edx, edx
+    mov dr7, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr0]
+    mov dr0, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr1]
+    mov dr1, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr2]
+    mov dr2, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr3]
+    mov dr3, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr6]
+    mov dr6, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr7]
+    mov dr7, rdx
+    jmp .UserDebugRestoreDone
+.NoUserDebugRestore:
+    xor edx, edx
+    mov dr7, rdx
+.UserDebugRestoreDone:
 
     /* Restore MCXSR */
     ldmxcsr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_MxCsr]
 
     /* Restore old trap frame */
-    mov rcx, gs:[PcCurrentThread]
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_TrapFrame]
     mov [rcx + KTHREAD_TrapFrame], rdx
 
@@ -971,6 +1172,10 @@ NoUserApcPending:
 
     /* return to user mode */
     sysretq
+
+.InstrumentationCallbackReturn:
+    lea rsp, [rsp + MAX_SYSCALL_PARAM_SIZE]
+    jmp KiServiceExit3
 
 .ENDP
 
@@ -1109,7 +1314,11 @@ FUNC KiConvertToGuiThread
 
     /* Check if we already have a large stack */
     mov rax, gs:[PcCurrentThread]
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    cmp byte ptr [rax + ETHREAD_LargeStack], 0
+#else
     cmp byte ptr [rax + KTHREAD_LargeStack], 0
+#endif
     jnz AlreadyLargeStack
 
     // NewStack = (ULONG_PTR)MmCreateKernelStack(TRUE, 0);
@@ -1326,6 +1535,48 @@ FUNC KeSwitchKernelStack
 
     /* Deallocate the home frame */
     add rsp, 40
+    ret
+
+ENDFUNC
+
+/*!
+ * VOID
+ * NTAPI
+ * KiCalloutOnNewStack(
+ *     IN PEXPAND_STACK_CALLOUT Callout,    // RCX
+ *     IN PVOID Parameter,                   // RDX
+ *     IN PVOID NewStackTop                  // R8
+ * );
+ *
+ * Runs Callout(Parameter) on the stack region whose top is NewStackTop,
+ * then returns to the caller on the original stack. The original stack
+ * remains valid for the duration of the callout, so any pointers into
+ * the original stack frames stay live.
+ */
+PUBLIC KiCalloutOnNewStack
+FUNC KiCalloutOnNewStack
+
+    /* Save the original frame pointer and capture the original RSP */
+    push rbp
+    .pushreg rbp
+    mov rbp, rsp
+    .setframe rbp, 0
+    .endprolog
+
+    /* Move callout into a scratch register and load Parameter into RCX */
+    mov rax, rcx
+    mov rcx, rdx
+
+    /* Switch to the new stack and reserve a 32-byte home/shadow area */
+    mov rsp, r8
+    sub rsp, 32
+
+    /* Run the callout on the new stack */
+    call rax
+
+    /* Restore the original RSP and frame pointer */
+    mov rsp, rbp
+    pop rbp
     ret
 
 ENDFUNC

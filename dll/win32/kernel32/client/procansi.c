@@ -32,7 +32,6 @@ RegisterWaitForInputIdle(IN WaitForInputIdleType lpfnRegisterWaitForInputIdle)
     UserWaitForInputIdleRoutine = lpfnRegisterWaitForInputIdle;
 }
 
-#if (NTDDI_VERSION < NTDDI_WIN8)
 /*
  * @implemented
  */
@@ -73,7 +72,8 @@ CreateProcessInternalA(HANDLE hToken,
     UNICODE_STRING ApplicationName;
     UNICODE_STRING CurrentDirectory;
     BOOL bRetVal;
-    STARTUPINFOW StartupInfo;
+    STARTUPINFOEXW StartupInfoEx = { 0 };
+#define StartupInfo StartupInfoEx.StartupInfo
 
     DPRINT("dwCreationFlags %x, lpEnvironment %p, lpCurrentDirectory %p, "
             "lpStartupInfo %p, lpProcessInformation %p\n",
@@ -82,6 +82,10 @@ CreateProcessInternalA(HANDLE hToken,
 
     /* Copy Startup Info */
     RtlMoveMemory(&StartupInfo, lpStartupInfo, sizeof(*lpStartupInfo));
+
+    /* The list of attributes is the same for both kinds */
+    if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) && (lpStartupInfo->cb >= sizeof(STARTUPINFOEXA)))
+        StartupInfoEx.lpAttributeList = ((LPSTARTUPINFOEXA)lpStartupInfo)->lpAttributeList;
 
     /* Initialize all strings to nothing */
     CommandLine.Buffer = NULL;
@@ -151,6 +155,7 @@ CreateProcessInternalA(HANDLE hToken,
 
     /* Return what Unicode did */
     return bRetVal;
+#undef StartupInfo
 }
 
 /*
@@ -199,7 +204,6 @@ CreateProcessA(LPCSTR lpApplicationName,
                                   lpProcessInformation,
                                   NULL);
 }
-#endif // NTDDI_VERSION < NTDDI_WIN8
 
 /*
  * @implemented

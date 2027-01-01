@@ -228,6 +228,8 @@ typedef struct _WLSESSION
     HWND SASWindow;
     HWINSTA InteractiveWindowStation;
     PWSTR InteractiveWindowStationName;
+    BOOL ShellIsGone; /* PawOS: the shell ended while its user wasn't at the PC */
+    WCHAR SeatName[16]; /* PawOS: what the name points to after switching users */
     PWSTR UserName;
     PWSTR Domain;
     HDESK ApplicationDesktop;
@@ -245,6 +247,7 @@ typedef struct _WLSESSION
     HHOOK KeyboardHook;
     HHOOK MouseHook;
 #endif
+    HANDLE hScreenSaverThread;
     HANDLE hEndOfScreenSaverThread;
     HANDLE hScreenSaverParametersChanged;
     HANDLE hUserActivity;
@@ -343,12 +346,40 @@ HandleShutdown(IN OUT PWLSESSION Session,
 BOOL
 InitializeSAS(IN OUT PWLSESSION Session);
 
+VOID
+SetColorsOf(HKEY hUser);
+
 /* screensaver.c */
 BOOL
 InitializeScreenSaver(IN OUT PWLSESSION Session);
 
-VOID
+BOOL
 StartScreenSaver(IN PWLSESSION Session);
+
+VOID
+EndScreenSaverThread(IN OUT PWLSESSION Session);
+
+/* seats.c */
+ULONG
+CountParkedUsers(VOID);
+
+VOID
+MarkSeatWithoutShell(DWORD LogonIdLowPart);
+
+BOOL
+ParkUser(PWLSESSION Session);
+
+BOOL
+UnparkNextUser(PWLSESSION Session);
+
+BOOL
+UnparkSameUser(PWLSESSION Session);
+
+VOID
+ApplyUserSettings(PWLSESSION Session);
+
+VOID
+PublishUser(PWLSESSION Session);
 
 /* security.c */
 PSECURITY_DESCRIPTOR
@@ -404,6 +435,22 @@ StartSystemShutdown(
     IN BOOLEAN bRebootAfterShutdown,
     IN ULONG dwReason);
 
+/* monitors.c */
+VOID
+HandleMonitorsChanged(
+    _In_ PWLSESSION Session);
+
+/* access.c */
+VOID
+HandleAccessNotify(
+    _In_ PWLSESSION Session,
+    _In_ LPARAM lParam);
+
+BOOL
+StartUserProgram(
+    _In_ PWLSESSION Session,
+    _In_ PCWSTR CommandLine);
+
 /* winlogon.c */
 PWSTR
 WlStrDup(
@@ -435,6 +482,15 @@ GinaInit(IN OUT PWLSESSION Session);
 BOOL
 CreateWindowStationAndDesktops(
     _Inout_ PWLSESSION Session);
+
+BOOL
+CreateSeatStation(
+    _In_ PCWSTR Name,
+    _Out_ HWINSTA *WindowStation,
+    _Out_ HDESK *Desktop);
+
+PVOID
+WlxFunctionTable(VOID);
 
 
 VOID WINAPI WlxUseCtrlAltDel(HANDLE hWlx);

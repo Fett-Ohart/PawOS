@@ -37,9 +37,11 @@ IDB_CHECKS BITMAP "res/checks.bmp"
 
 /* @makedep: certwatermark.bmp */
 IDB_CERT_WATERMARK BITMAP "res/certwatermark.bmp"
+2205 BITMAP "res/certwatermarkx2.bmp" /* IDB_CERT_WATERMARK at 200% */
 
 /* @makedep: certheader.bmp */
 IDB_CERT_HEADER BITMAP "res/certheader.bmp"
+2206 BITMAP "res/certheaderx2.bmp" /* IDB_CERT_HEADER at 200% */
 
 #include <reactos/manifest_dll.rc>
 

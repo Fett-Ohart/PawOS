@@ -190,7 +190,7 @@ UacpiNtRegisterFirmwareTables(
 
     UacpiNtFirmwareTablesRegistered = TRUE;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     ZwPowerInformation(FirmwareTableInformationRegistered, NULL, 0, NULL, 0);
 #endif
 

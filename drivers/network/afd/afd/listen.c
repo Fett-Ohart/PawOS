@@ -23,7 +23,12 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     UNREFERENCED_PARAMETER(DeviceExt);
 
     if (!SocketAcquireStateLock(FCB))
+    {
+        /* SatisfySuperAccept completes the IRP itself */
+        if (SuperAccept)
+            return STATUS_FILE_CLOSED;
         return LostSocket( Irp );
+    }
 
     /* Transfer the connection to the new socket, launch the opening read */
     AFD_DbgPrint(MID_TRACE,("Completing a real accept (FCB %p)\n", FCB));
@@ -88,7 +93,8 @@ static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
 
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
 
-    Irp->IoStatus.Information = ((PCHAR)&IPAddr[1]) - ((PCHAR)ListenReceive);
+    Irp->IoStatus.Information = max(((PCHAR)&IPAddr[1]) - ((PCHAR)ListenReceive), /* longer for Bluetooth */
+        (LONG_PTR)(FIELD_OFFSET(AFD_RECEIVED_ACCEPT_DATA, Address) + TaLengthOfTransportAddress(Qelt->ConnInfo->RemoteAddress)));
     Irp->IoStatus.Status = STATUS_SUCCESS;
     (void)IoSetCancelRoutine(Irp, NULL);
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
@@ -101,12 +107,17 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
     PAFD_SUPER_ACCEPT_INFO AcceptInfo = (PAFD_SUPER_ACCEPT_INFO)Irp->Tail.Overlay.DriverContext[0]; /* LockRequest stores the request in index 0 */
     PAFD_FCB FCB2 = NewFileObject->FsContext;
     NTSTATUS Status = SatisfyAccept(NULL, Irp, NewFileObject, Qelt, TRUE);
-    
-    ObDereferenceObject(NewFileObject);
+
     Irp->Tail.Overlay.DriverContext[2] = NULL;
 
     BYTE *BufferPtr = MmGetSystemAddressForMdlSafe((PMDL)Irp->Tail.Overlay.DriverContext[3], NormalPagePriority);
+    BYTE *DataPtr = BufferPtr;
     if (!BufferPtr)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto end;
+    }
+    if (!NT_SUCCESS(Status))
         goto end;
 
     /* Query TCPIP to find the local address of the socket */
@@ -145,19 +156,28 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
     if (!NT_SUCCESS(Status))
         goto end;
 
-    /* Write the local address */
-    LONG LocalAddressLength = min(AcceptInfo->LocalAddressLength, Buffer->Address.Address->AddressLength);
+    /* Write the local address. AddressLength doesn't count the address family in
+     * front of it, but the length of a sockaddr does. The last two bytes of the
+     * room for each address hold its length */
+    LONG LocalAddressLength = Buffer->Address.Address->AddressLength + sizeof(USHORT);
     BufferPtr += AcceptInfo->ReceiveDataLength;
-    RtlCopyMemory(BufferPtr, &Buffer->Address.Address->AddressType, LocalAddressLength);
-    *(USHORT *)(BufferPtr + AcceptInfo->LocalAddressLength - sizeof(USHORT)) = LocalAddressLength;
+    if (AcceptInfo->LocalAddressLength >= sizeof(USHORT))
+    {
+        LocalAddressLength = min(AcceptInfo->LocalAddressLength - sizeof(USHORT), LocalAddressLength);
+        RtlCopyMemory(BufferPtr, &Buffer->Address.Address->AddressType, LocalAddressLength);
+        *(UNALIGNED USHORT *)(BufferPtr + AcceptInfo->LocalAddressLength - sizeof(USHORT)) = LocalAddressLength;
+    }
     ExFreePool(Buffer);
 
     /* Write the remote address*/
-    LONG RemoteAddressLength = min(AcceptInfo->RemoteAddressLength, RemoteAddress->Address[0].AddressLength);
+    LONG RemoteAddressLength = RemoteAddress->Address[0].AddressLength + sizeof(USHORT);
     BufferPtr += AcceptInfo->LocalAddressLength;
-    RtlCopyMemory(BufferPtr, &RemoteAddress->Address[0].AddressType, RemoteAddressLength);
-
-    *(USHORT *)(BufferPtr + AcceptInfo->RemoteAddressLength - sizeof(USHORT)) = RemoteAddressLength;
+    if (AcceptInfo->RemoteAddressLength >= sizeof(USHORT))
+    {
+        RemoteAddressLength = min(AcceptInfo->RemoteAddressLength - sizeof(USHORT), RemoteAddressLength);
+        RtlCopyMemory(BufferPtr, &RemoteAddress->Address[0].AddressType, RemoteAddressLength);
+        *(UNALIGNED USHORT *)(BufferPtr + AcceptInfo->RemoteAddressLength - sizeof(USHORT)) = RemoteAddressLength;
+    }
 
     if (AcceptInfo->ReceiveDataLength)
     {
@@ -166,13 +186,14 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
 
         Status = TdiReceive(&FCB2->ReceiveIrp.InFlightRequest,
                             FCB2->Connection.Object, TDI_RECEIVE_NORMAL,
-                            (PCHAR)BufferPtr,
+                            (PCHAR)DataPtr, /* The data comes first in the buffer */
                             AcceptInfo->ReceiveDataLength,
                             AcceptExReceiveComplete,
                             FCB2);
 
         if (Status == STATUS_PENDING)
             Status = STATUS_SUCCESS;
+        ObDereferenceObject(NewFileObject);
         return Status;
     }
     else
@@ -209,8 +230,15 @@ end:
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
     (void)IoSetCancelRoutine(Irp, NULL);
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
+    ObDereferenceObject(NewFileObject);
 
     return STATUS_SUCCESS;
+}
+
+static VOID FreePendingConnection(PAFD_TDI_OBJECT_QELT Qelt)
+{
+    ExFreePoolWithTag(Qelt->ConnInfo, TAG_AFD_TDI_CONNECTION_INFORMATION);
+    ExFreePoolWithTag(Qelt, TAG_AFD_ACCEPT_QUEUE);
 }
 
 static IO_COMPLETION_ROUTINE ListenComplete;
@@ -226,7 +254,13 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
     UNREFERENCED_PARAMETER(DeviceObject);
 
     if( !SocketAcquireStateLock( FCB ) )
-        return STATUS_FILE_CLOSED;
+    {
+        /* The listen IRP is allocated and owned by AFD (IoAllocateIrp, not
+         * tied to any thread), so AFD must free it on every completion path
+         * and stop further IRP processing. */
+        IoFreeIrp(Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->ListenIrp.InFlightRequest == Irp);
     FCB->ListenIrp.InFlightRequest = NULL;
@@ -261,7 +295,8 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         }
 
         SocketStateUnlock( FCB );
-        return STATUS_FILE_CLOSED;
+        IoFreeIrp(Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     AFD_DbgPrint(MID_TRACE,("Completing listen request.\n"));
@@ -269,9 +304,46 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
 
     if (Irp->IoStatus.Status != STATUS_SUCCESS)
     {
+        /* A failed listen completion must not kill the listening socket:
+         * Windows keeps listening. Re-arm the TDI listen request, guarding
+         * against a hot loop of synchronous failures. */
+        if (FCB->SharedData.State == SOCKET_STATE_LISTENING &&
+            FCB->ListenRearmFailures < AFD_LISTEN_REARM_MAX_FAILURES)
+        {
+            FCB->ListenRearmFailures++;
+
+            /* The failed listen did not consume the warm connection, so
+             * only open a new one if it is actually missing */
+            if (FCB->Connection.Object == NULL)
+                Status = WarmSocketForConnection(FCB);
+            else
+                Status = STATUS_SUCCESS;
+
+            if (NT_SUCCESS(Status))
+            {
+                Status = TdiBuildNullConnectionInfoInPlace(FCB->ListenIrp.ConnectionCallInfo,
+                                                           FCB->LocalAddress->Address[0].AddressType);
+                ASSERT(Status == STATUS_SUCCESS);
+
+                Status = TdiBuildNullConnectionInfoInPlace(FCB->ListenIrp.ConnectionReturnInfo,
+                                                           FCB->LocalAddress->Address[0].AddressType);
+                ASSERT(Status == STATUS_SUCCESS);
+
+                TdiListen( &FCB->ListenIrp.InFlightRequest,
+                           FCB->Connection.Object,
+                           &FCB->ListenIrp.ConnectionCallInfo,
+                           &FCB->ListenIrp.ConnectionReturnInfo,
+                           ListenComplete,
+                           FCB );
+            }
+        }
+
         SocketStateUnlock(FCB);
-        return Irp->IoStatus.Status;
+        IoFreeIrp(Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
+
+    FCB->ListenRearmFailures = 0;
 
     Qelt = ExAllocatePoolWithTag(NonPagedPool,
                                  sizeof(*Qelt),
@@ -285,6 +357,10 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
 
         Qelt->Object = FCB->Connection;
         Qelt->Seq = FCB->ConnSeq++;
+        /* Ownership moved to the accept queue; clear the FCB slot so the
+         * next WarmSocketForConnection doesn't release the queued object */
+        FCB->Connection.Object = NULL;
+        FCB->Connection.Handle = INVALID_HANDLE_VALUE;
         AFD_DbgPrint(MID_TRACE,("Address Type: %u (RA %p)\n",
                                 AddressType,
                                 FCB->ListenIrp.
@@ -311,6 +387,7 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         {
             RemoveEntryList(PendingConn);
             SatisfySuperAccept(FCB, PendingIrpPtr, ConnectionData);
+            FreePendingConnection(ConnectionData);
         }
         else
         {
@@ -352,7 +429,11 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
 
     SocketStateUnlock( FCB );
 
-    return Status;
+    /* This listen IRP is owned by AFD (IoAllocateIrp); a fresh one was posted
+     * above for the next connection.  Free the completed IRP ourselves and tell
+     * the I/O manager we are done with it. */
+    IoFreeIrp(Irp);
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 NTSTATUS AfdListenSocket( PDEVICE_OBJECT DeviceObject, PIRP Irp,
@@ -476,10 +557,18 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_ACCEPT_DATA AcceptData = Irp->AssociatedIrp.SystemBuffer;
     PLIST_ENTRY PendingConn;
+    HANDLE ListenHandle;
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        ListenHandle = ULongToHandle(((PAFD_ACCEPT_DATA32)AcceptData)->ListenHandle);
+    else
+#endif
+        ListenHandle = AcceptData->ListenHandle;
 
     FCB->EventSelectDisabled &= ~AFD_EVENT_ACCEPT;
 
@@ -499,7 +588,7 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             RemoveEntryList( PendingConn );
 
             Status = ObReferenceObjectByHandle
-                ( AcceptData->ListenHandle,
+                ( ListenHandle,
                   FILE_ALL_ACCESS,
                   NULL,
                   KernelMode,
@@ -555,6 +644,28 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         return UnlockAndMaybeComplete( Fcb, STATUS_NO_MEMORY, Irp,
                                        0 );
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_SUPER_ACCEPT_INFO32 AcceptRequest32 = (PAFD_SUPER_ACCEPT_INFO32)AcceptRequest;
+
+        /* Swap the request for one in our own layout, SatisfyAccept reads it later */
+        AcceptRequest = ExAllocatePoolWithTag(NonPagedPool, sizeof(*AcceptRequest), TAG_AFD_DATA_BUFFER);
+        if (!AcceptRequest)
+            return UnlockAndMaybeComplete(Fcb, STATUS_NO_MEMORY, Irp, 0);
+
+        AcceptRequest->SanActive = AcceptRequest32->SanActive;
+        AcceptRequest->FixAddressAlignment = AcceptRequest32->FixAddressAlignment;
+        AcceptRequest->AcceptHandle = ULongToHandle(AcceptRequest32->AcceptHandle);
+        AcceptRequest->ReceiveDataLength = AcceptRequest32->ReceiveDataLength;
+        AcceptRequest->LocalAddressLength = AcceptRequest32->LocalAddressLength;
+        AcceptRequest->RemoteAddressLength = AcceptRequest32->RemoteAddressLength;
+
+        Irp->Tail.Overlay.DriverContext[0] = AcceptRequest;
+        ExFreePoolWithTag(AcceptRequest32, TAG_AFD_DATA_BUFFER);
+    }
+#endif
+
     Fcb->EventSelectDisabled &= ~AFD_EVENT_ACCEPT;
 
     /* Allow the IRP to access UserBuffer later */
@@ -603,6 +714,24 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     
     /* Proceed later in SatisfyAcceptEx */
     SocketStateUnlock(Fcb2);
+
+    /* Somebody may be waiting already. The next ListenComplete only comes with
+     * the next caller, so take this one now */
+    if (!IsListEmpty(&Fcb->PendingConnections))
+    {
+        PLIST_ENTRY PendingConn = RemoveHeadList(&Fcb->PendingConnections);
+        PAFD_TDI_OBJECT_QELT Qelt = CONTAINING_RECORD(PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
+
+        IoMarkIrpPending(Irp);
+        SatisfySuperAccept(Fcb, Irp, Qelt);
+        FreePendingConnection(Qelt);
+
+        if (IsListEmpty(&Fcb->PendingConnections))
+            Fcb->PollState &= ~AFD_EVENT_ACCEPT;
+
+        SocketStateUnlock(Fcb);
+        return STATUS_PENDING;
+    }
 
     return LeaveIrpUntilLater(Fcb, Irp, FUNCTION_PREACCEPT);
 }

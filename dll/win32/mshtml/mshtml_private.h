@@ -620,6 +620,8 @@ struct HTMLDocumentObj {
     IUnknown *webbrowser;
     ITravelLog *travel_log;
     IUnknown *browser_service;
+    IUnknown *site;
+    SIZEL extent;
 
     DOCHOSTUIINFO hostinfo;
 

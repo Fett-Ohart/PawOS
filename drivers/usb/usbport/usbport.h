@@ -25,6 +25,12 @@
 #define PCI_INTERFACE_USB_ID_EHCI 0x20
 #define PCI_INTERFACE_USB_ID_XHCI 0x30
 
+#if (NTDDI_VERSION < NTDDI_WIN8)
+/* The UsbSuperSpeed enumerator only exists in Win8+ headers, but this stack
+ * backports USB3 device support to the older NT personas. */
+#define UsbSuperSpeed ((USB_DEVICE_SPEED)3)
+#endif
+
 #ifdef USBD_TRANSFER_DIRECTION // due hubbusif.h included usbdi.h (Which overwrites...)
 #undef USBD_TRANSFER_DIRECTION
 #define USBD_TRANSFER_DIRECTION 0x00000001
@@ -68,6 +74,7 @@
 #define USBPORT_FLAG_HC_POLLING        0x00000004
 #define USBPORT_FLAG_WORKER_THREAD_ON  0x00000008
 #define USBPORT_FLAG_WORKER_THREAD_EXIT 0x00000010
+#define USBPORT_FLAG_RH_INVALIDATE_PENDING 0x00000020
 #define USBPORT_FLAG_HC_SUSPEND        0x00000100
 #define USBPORT_FLAG_INTERRUPT_ENABLED 0x00000400
 #define USBPORT_FLAG_SELECTIVE_SUSPEND 0x00000800
@@ -218,6 +225,7 @@ typedef struct _USBPORT_ENDPOINT {
   UCHAR Padded[2];
   LONG LockCounter;
   LONG FlushPendingLock;
+  LONG FlushPendingAgain; // Somebody found FlushPendingLock taken
   /* State */
   ULONG StateLast;
   ULONG StateNext;
@@ -267,6 +275,8 @@ typedef struct _USBPORT_TRANSFER {
   LIST_ENTRY SplitLink; // for splitted transfers
   ULONG Period;
   PUSBPORT_ISO_BLOCK IsoBlockPtr; // pointer on IsoBlock
+  LIST_ENTRY ReportLink; // ReportedTransferList, guarded by DoneTransferSpinLock
+  BOOLEAN IsReported; // an xHCI miniport has finished it, TransferList still has it
   // SgList should be LAST field
   USBPORT_SCATTER_GATHER_LIST SgList; // variable length
   //USBPORT_ISO_BLOCK IsoBlock; // variable length
@@ -339,8 +349,10 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Transfers */
   LIST_ENTRY MapTransferList;
   KSPIN_LOCK MapTransferSpinLock;
+  ULONG_PTR MapTransferBusy; // The wait context block of the FDO is in use
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
+  LIST_ENTRY ReportedTransferList;
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -393,9 +405,9 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
 
   /* Miniport extension should be aligned on 0x100 */
 #ifndef _WIN64
-  ULONG Padded[64];
+  ULONG Padded[61];
 #else
-  ULONG Padded[30];
+  ULONG Padded[24];
 #endif
 
 } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;
@@ -591,6 +603,11 @@ USBPORT_TransferFlushDpc(
   IN PVOID SystemArgument1,
   IN PVOID SystemArgument2);
 
+VOID
+NTAPI
+USBPORT_FlushDoneTransfers(
+  IN PDEVICE_OBJECT FdoDevice);
+
 NTSTATUS
 NTAPI
 USBPORT_CreateWorkerThread(
@@ -654,9 +671,47 @@ USBPORT_SignalWorkerThread(
 
 VOID
 NTAPI
+USBPORT_SynchronizeControllersStart(
+  IN PDEVICE_OBJECT FdoDevice);
+
+VOID
+NTAPI
 USBPORT_CompleteTransfer(
   IN PURB Urb,
   IN USBD_STATUS TransferStatus);
+
+/* --- reboot-flush claim-window instrumentation (temporary; read at a KD break) ---
+ * A shutdown dirty-page flush to the boot USB stick can wedge when an active
+ * transfer's IRP is inserted into the ActiveIrpTable and then never completed
+ * up to usbstor.  The two removers/completers (USBPORT_DoneTransfer and
+ * USBPORT_FlushCancelList) each defer to the other on a NULL remove; if both
+ * defer, nobody completes the IRP and usbstor's ActiveSrb is orphaned.
+ * These records let us reconstruct, per IRP, the exact claim sequence at the
+ * wedge without live DPRINT (which the ASUS rig cannot capture at runtime). */
+#define USBPORT_CLAIM_SITE_INSERT       1  /* IRP put into ActiveIrpTable (FlushPendingTransfers) */
+#define USBPORT_CLAIM_SITE_DONE         2  /* DoneTransfer claim;      Aux: 1=won->completes, 0=deferred(NULL) */
+#define USBPORT_CLAIM_SITE_FLUSHCANCEL  3  /* FlushCancelList claim;   Aux: 1=won->detached, 0=deferred(NULL) */
+#define USBPORT_CLAIM_SITE_CANCELREQ    4  /* CancelActiveTransferIrp flagged the transfer (no complete here) */
+#define USBPORT_CLAIM_SITE_IOCOMPLETE   5  /* CompleteTransfer -> IoCompleteRequest; Aux: NTSTATUS */
+
+#define USBPORT_CLAIM_TRACE_COUNT 128
+
+typedef struct _USBPORT_CLAIM_TRACE_ENTRY
+{
+    LONG  Seq;        /* absolute monotonic order (from UsbPortClaimTraceSeq) */
+    ULONG Site;       /* one of USBPORT_CLAIM_SITE_* */
+    ULONG Aux;        /* per-site payload (see above) */
+    PVOID Transfer;   /* transfer pointer (identity only; may be freed) */
+    PVOID Irp;        /* IRP pointer (identity; correlate with usbstor ActiveSrb->Irp) */
+} USBPORT_CLAIM_TRACE_ENTRY, *PUSBPORT_CLAIM_TRACE_ENTRY;
+
+VOID
+NTAPI
+USBPORT_ClaimTrace(
+  IN ULONG Site,
+  IN ULONG Aux,
+  IN PVOID Transfer,
+  IN PVOID Irp);
 
 VOID
 NTAPI

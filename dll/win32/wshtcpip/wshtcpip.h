@@ -20,6 +20,7 @@
 #include <tcpioctl.h>
 #include <tdilib.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <rtlfuncs.h>
 #include <mstcpip.h>
 
@@ -51,6 +52,13 @@ typedef struct _SOCKET_CONTEXT {
     SOCKET_STATE SocketState;
     PQUEUED_REQUEST RequestQueue;
     BOOL DontRoute;
+    BOOL KeepAlive;
+    BOOL NoDelay;
+    DWORD Ttl;
+    DWORD Tos;
+    DWORD MulticastIf; /* IP_MULTICAST_IF value as given by the caller */
+    DWORD MulticastTtl;
+    DWORD UnicastIf;   /* IP_UNICAST_IF value as given by the caller (network byte order) */
 } SOCKET_CONTEXT, *PSOCKET_CONTEXT;
 
 INT

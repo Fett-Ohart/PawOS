@@ -180,6 +180,11 @@ XhciTransferRing::Create(
         return STATUS_UNSUCCESSFUL;
     }
 
+    /* An interrupt transfer waits as long as nobody moves the mouse. The framework must not
+       wait for it before the controller powers down: a restart would hang there forever.
+       The class extension and the hub driver stop their endpoints themselves. */
+    QueueConfig.PowerManaged = WdfFalse;
+
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attributes, XhciTransferRing);
     Attributes.ParentObject = Parent;
     Attributes.EvtCleanupCallback = XhciRingQueueCleanup;

@@ -1317,6 +1317,20 @@ static struct decoder_pattern const tga_patterns[] = {
     {0}
 };
 
+static const BYTE webp_magic[12] = {'R','I','F','F',0,0,0,0,'W','E','B','P'};
+static const BYTE webp_mask[12] = {0xff,0xff,0xff,0xff,0,0,0,0,0xff,0xff,0xff,0xff};
+
+static GUID const * const webp_formats[] = {
+    &GUID_WICPixelFormat24bppBGR,
+    &GUID_WICPixelFormat32bppBGRA,
+    NULL
+};
+
+static struct decoder_pattern const webp_patterns[] = {
+    {12,0,webp_magic,webp_mask,0},
+    {0}
+};
+
 static struct regsvr_decoder const decoder_list[] = {
     {   &CLSID_WICBmpDecoder,
 	"The Wine Project",
@@ -1405,6 +1419,17 @@ static struct regsvr_decoder const decoder_list[] = {
 	".tif;.tiff",
 	tiff_decode_formats,
 	tiff_patterns
+    },
+    {   &CLSID_WICWebpDecoder,
+	"The Wine Project",
+	"WebP Decoder",
+	"1.0.0.0",
+	&GUID_VendorMicrosoft,
+	&GUID_ContainerFormatWebp,
+	"image/webp",
+	".webp",
+	webp_formats,
+	webp_patterns
     },
     {   &CLSID_WineTgaDecoder,
 	"The Wine Project",

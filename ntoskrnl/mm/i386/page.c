@@ -109,6 +109,52 @@ ULONG MmProtectToValue[32] =
 
 /* FUNCTIONS ***************************************************************/
 
+#ifdef CONFIG_SMP
+static
+ULONG_PTR
+NTAPI
+MiInvalidateSingleTbWorker(IN ULONG_PTR Address)
+{
+    /* Runs on every processor via KeIpiGenericCall: drop the stale entry */
+    KeInvalidateTlbEntry((PVOID)Address);
+    return 0;
+}
+#endif
+
+/*
+ * Invalidate the TLB entry for Address on ALL processors.
+ *
+ * KeInvalidateTlbEntry / KeFlushProcessTb only touch the current processor's
+ * TLB.  That is fine for a protection change, but a page that is being
+ * UNMAPPED here may be released to the free list and handed to a different
+ * owner moments later, possibly on another processor.  If that processor still
+ * holds a stale (writable) translation for the frame it will corrupt the new
+ * owner - a cross-processor page double-use that manifests as the rotating
+ * MEMORY_MANAGEMENT / heap / pool corruption only ever seen on MP.  Broadcast
+ * the invalidation so no processor keeps a translation to a page we are about
+ * to free.
+ *
+ * NOTE: this issues a synchronous IPI per call.  That is the right trade-off
+ * for the single-page eviction paths (the pageout trimmer in rmap.c, the
+ * copy-on-write/protect path in section.c), which steal one page at a time
+ * from a still-running process and must drop that one translation everywhere
+ * before the frame can be reused.  Bulk teardown loops (MmFreeMemoryArea)
+ * instead unmap with MmDeleteVirtualMappingNoBroadcast and issue a single
+ * KeFlushEntireTb shootdown for the whole batch.
+ */
+VOID
+MiInvalidateTlbEntryAllProcessors(IN PVOID Address)
+{
+#ifdef CONFIG_SMP
+    if (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember)
+    {
+        KeIpiGenericCall(MiInvalidateSingleTbWorker, (ULONG_PTR)Address);
+        return;
+    }
+#endif
+    KeInvalidateTlbEntry(Address);
+}
+
 NTSTATUS
 NTAPI
 MiFillSystemPageDirectory(IN PVOID Base,
@@ -239,7 +285,8 @@ MmDeleteVirtualMappingEx(
     _In_ PVOID Address,
     _Out_opt_ BOOLEAN* WasDirty,
     _Out_opt_ PPFN_NUMBER Page,
-    _In_ BOOLEAN IsPhysical)
+    _In_ BOOLEAN IsPhysical,
+    _In_ BOOLEAN BroadcastTlb)
 {
     PMMPTE PointerPte;
     MMPTE OldPte;
@@ -292,8 +339,34 @@ MmDeleteVirtualMappingEx(
     {
         PointerPte = MiAddressToPte(Address);
         OldPte.u.Long = InterlockedExchangePte(PointerPte, 0);
+#if DBG
+        if (OldPte.u.Long != 0)
+            MmTracePte('D', Address, OldPte.u.Long, 0, _ReturnAddress());
+#endif
 
-        KeInvalidateTlbEntry(Address);
+        /*
+         * The frame this PTE referenced may be freed and reused right after we
+         * return, so the stale translation must be dropped on every processor,
+         * not just this one (see MiInvalidateTlbEntryAllProcessors).  A batched
+         * caller (BroadcastTlb == FALSE) takes responsibility for the cross-
+         * processor shootdown itself, after it has unmapped the whole run, and
+         * here only needs the cheap local invalidation.
+         */
+        if (OldPte.u.Long == 0)
+        {
+            /* Nothing was mapped here, so no processor can have it cached.
+             * Most of a large view is never touched: don't stop all
+             * processors for each of those pages. */
+            NOTHING;
+        }
+        else if (BroadcastTlb)
+        {
+            MiInvalidateTlbEntryAllProcessors(Address);
+        }
+        else
+        {
+            KeInvalidateTlbEntry(Address);
+        }
 
         if (OldPte.u.Long != 0)
         {
@@ -319,6 +392,20 @@ MmDeleteVirtualMappingEx(
             {
                 KIRQL OldIrql = MiAcquirePfnLock();
                 MiDeletePde(MiAddressToPde(Address), Process);
+
+                /*
+                 * The page-table page(s) just freed become reusable the
+                 * moment the PFN lock is released, but other processors may
+                 * have re-populated their paging-structure caches for this
+                 * region since the per-PTE invalidation above (any access to
+                 * a neighboring page in the region re-caches the PDE).  A
+                 * stale PDE-cache entry would make their hardware walker
+                 * read "PTEs" from the freed, reused frame.  INVLPG
+                 * invalidates the paging-structure-cache entries for this
+                 * address at every level, so broadcast it while the PFN
+                 * lock still prevents the frame from being handed out.
+                 */
+                MiInvalidateTlbEntryAllProcessors(Address);
                 MiReleasePfnLock(OldIrql);
             }
         }
@@ -330,9 +417,24 @@ MmDeleteVirtualMappingEx(
 
             OldIrql = MiAcquirePfnLock();
             Pfn1 = &MmPfnDatabase[OldPte.u.Hard.PageFrameNumber];
+
+            /*
+             * Always mirror the ShareCount bump that
+             * MmCreateVirtualMappingUnsafeEx performed for this PTE,
+             * regardless of PFN flavour, otherwise every map/unmap cycle
+             * on ROS-managed pages leaks +1 ShareCount and silently grows
+             * the count past the number of live mappings.
+             *
+             * For ROS-managed PFNs, however, do NOT flip PageLocation to
+             * TransitionPage on the last drop: ROS pages use ReferenceCount
+             * via MmDereferencePage for liveness, and a storage MDL can
+             * legitimately hold the page while ShareCount falls to zero --
+             * setting PageLocation here would trip MmProbeAndLockPages's
+             * ActiveAndValid assertion.
+             */
             ASSERT(Pfn1->u3.e1.PageLocation == ActiveAndValid);
             ASSERT(Pfn1->u2.ShareCount > 0);
-            if (--Pfn1->u2.ShareCount == 0)
+            if (--Pfn1->u2.ShareCount == 0 && !MI_IS_ROS_PFN(Pfn1))
             {
                 Pfn1->u3.e1.PageLocation = TransitionPage;
             }
@@ -353,7 +455,7 @@ MmDeleteVirtualMapping(
     _Out_opt_ BOOLEAN * WasDirty,
     _Out_opt_ PPFN_NUMBER Page)
 {
-    return MmDeleteVirtualMappingEx(Process, Address, WasDirty, Page, FALSE);
+    return MmDeleteVirtualMappingEx(Process, Address, WasDirty, Page, FALSE, TRUE);
 }
 
 _Success_(return)
@@ -364,7 +466,25 @@ MmDeletePhysicalMapping(
     _Out_opt_ BOOLEAN * WasDirty,
     _Out_opt_ PPFN_NUMBER Page)
 {
-    return MmDeleteVirtualMappingEx(Process, Address, WasDirty, Page, TRUE);
+    return MmDeleteVirtualMappingEx(Process, Address, WasDirty, Page, TRUE, TRUE);
+}
+
+/*
+ * Like MmDeleteVirtualMapping, but only invalidates the local TLB.  The caller
+ * is unmapping a batch of pages and MUST issue a cross-processor shootdown
+ * (KeFlushEntireTb(TRUE, TRUE)) for the whole run before any of the unmapped
+ * frames are released, so that no other processor keeps a stale translation to
+ * a page that is about to be reused.
+ */
+_Success_(return)
+BOOLEAN
+MmDeleteVirtualMappingNoBroadcast(
+    _Inout_opt_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_opt_ BOOLEAN * WasDirty,
+    _Out_opt_ PPFN_NUMBER Page)
+{
+    return MmDeleteVirtualMappingEx(Process, Address, WasDirty, Page, FALSE, FALSE);
 }
 
 VOID
@@ -397,6 +517,10 @@ MmDeletePageFileMapping(
 
     PointerPte = MiAddressToPte(Address);
     OldPte.u.Long = InterlockedExchangePte(PointerPte, 0);
+#if DBG
+    if (OldPte.u.Long != 0)
+        MmTracePte('F', Address, OldPte.u.Long, 0, _ReturnAddress());
+#endif
     /* This must be a swap entry ! */
     if (!FlagOn(OldPte.u.Long, 0x800) || OldPte.u.Hard.Valid)
     {
@@ -409,6 +533,11 @@ MmDeletePageFileMapping(
         /* We can let it go */
         KIRQL OldIrql = MiAcquirePfnLock();
         MiDeletePde(MiPteToPde(PointerPte), Process);
+
+        /* Same as in MmDeleteVirtualMappingEx: drop stale paging-structure
+         * cache entries on all processors before the freed page-table
+         * page(s) become reusable at PFN-lock release. */
+        MiInvalidateTlbEntryAllProcessors(Address);
         MiReleasePfnLock(OldIrql);
     }
 
@@ -624,6 +753,88 @@ MmCreatePageFileMapping(PEPROCESS Process,
 }
 
 
+#if _MI_PAGING_LEVELS >= 3
+/*
+ * Materialize the page table hierarchy that maps a system address.
+ *
+ * Legacy Mm hands out kernel virtual addresses from any free gap of the
+ * kernel address space, but only the ARM3 ranges get their page directories
+ * built at boot time (MiMapPPEs). Storing a PTE for an address outside of
+ * those ranges goes through the self-mapping and faults, and the ARM3 fault
+ * handler has no way to repair a missing *system* PPE/PDE: it bugchecks with
+ * PAGE_FAULT_IN_NONPAGED_AREA. So create whatever is missing beforehand.
+ *
+ * This is the 3/4-level counterpart of the MiFillSystemPageDirectory() call
+ * the two-level code makes for the very same reason.
+ */
+static
+NTSTATUS
+MiMakeSystemPageTablesValid(
+    _In_ PVOID Address)
+{
+    PMMPDE Levels[_MI_PAGING_LEVELS - 2];
+    ULONG Level, Count = 0;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+
+    ASSERT(Address >= MmSystemRangeStart);
+
+#if _MI_PAGING_LEVELS == 4
+    /*
+     * Every system PXE is created once and for all at boot time, in
+     * MiInitializePageTable(). It has to be: the top level is per-process, so
+     * one created now would only ever be seen by the current address space.
+     */
+    ASSERT(MiAddressToPxe(Address)->u.Hard.Valid == 1);
+    Levels[Count++] = MiAddressToPpe(Address);
+#else
+    /* PAE has a fixed, boot-time page directory pointer table */
+    ASSERT(MiAddressToPpe(Address)->u.Hard.Valid == 1);
+#endif
+    Levels[Count++] = MiAddressToPde(Address);
+    ASSERT(Count == RTL_NUMBER_OF(Levels));
+
+    for (Level = 0; Level < Count; Level++)
+    {
+        /*
+         * Each level is itself addressed through the level above it, so they
+         * have to be validated strictly top-down.
+         */
+        if (Levels[Level]->u.Hard.Valid == 1)
+            continue;
+
+        OldIrql = MiAcquirePfnLock();
+
+        /* Re-check now that we are serialized against any other creator */
+        if (Levels[Level]->u.Hard.Valid == 0)
+        {
+            /* System page tables are never paged out, so nothing else fits here */
+            ASSERT(Levels[Level]->u.Long == 0);
+
+            /* Page table pages must stay executable: they are never the
+             * target of a NoExecute mapping, and MI_WRITE_VALID_PTE asserts
+             * on it. */
+            Status = MiResolveDemandZeroFault(MiPteToAddress(Levels[Level]),
+                                              Levels[Level],
+                                              MM_EXECUTE_READWRITE,
+                                              NULL,
+                                              OldIrql);
+            if (!NT_SUCCESS(Status))
+            {
+                /* The PFN lock was already released for us */
+                return Status;
+            }
+
+            ASSERT(Levels[Level]->u.Hard.Valid == 1);
+        }
+
+        MiReleasePfnLock(OldIrql);
+    }
+
+    return STATUS_SUCCESS;
+}
+#endif /* _MI_PAGING_LEVELS >= 3 */
+
 NTSTATUS
 NTAPI
 MmCreateVirtualMappingUnsafeEx(
@@ -664,6 +875,10 @@ MmCreateVirtualMappingUnsafeEx(
 #if _MI_PAGING_LEVELS == 2
         if (!MiSynchronizeSystemPde(MiAddressToPde(Address)))
             MiFillSystemPageDirectory(Address, PAGE_SIZE);
+#else
+        NTSTATUS Status = MiMakeSystemPageTablesValid(Address);
+        if (!NT_SUCCESS(Status))
+            return Status;
 #endif
     }
     else
@@ -866,11 +1081,17 @@ MmSetPageProtect(PEPROCESS Process, PVOID Address, ULONG flProtect)
     if ((ProtectionMask != MM_NOACCESS) && !FlagOn(ProtectionMask, MM_GUARDPAGE))
         TempPte.u.Hard.Valid = 1;
 
-    /* Keep dirty & accessed bits */
-    TempPte.u.Hard.Accessed = PointerPte->u.Hard.Accessed;
-    TempPte.u.Hard.Dirty = PointerPte->u.Hard.Dirty;
-
-    OldPte.u.Long = InterlockedExchangePte(PointerPte, TempPte.u.Long);
+    /* Keep dirty & accessed bits.  They must be captured and installed in
+     * one atomic step: the other processor's page walker sets Dirty with a
+     * locked RMW at any time, and a plain exchange built from a stale
+     * snapshot would erase that set -- pageout then discards a dirty page
+     * as clean and its modifications are lost. */
+    do
+    {
+        OldPte.u.Long = PointerPte->u.Long;
+        TempPte.u.Hard.Accessed = OldPte.u.Hard.Accessed;
+        TempPte.u.Hard.Dirty = OldPte.u.Hard.Dirty;
+    } while (InterlockedCompareExchangePte(PointerPte, TempPte.u.Long, OldPte.u.Long) != (LONG_PTR)OldPte.u.Long);
 
     // We should be able to bring a page back from PAGE_NOACCESS
     if (!OldPte.u.Hard.Valid && (FlagOn(OldPte.u.Long, 0x800) || (OldPte.u.Hard.PageFrameNumber == 0)))
@@ -911,12 +1132,63 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit)
         KeBugCheck(MEMORY_MANAGEMENT);
     }
 
-    PointerPte->u.Hard.Dirty = !!Bit;
+    /* Interlocked: a plain bitfield RMW on a live PTE races the hardware's
+     * locked Accessed/Dirty updates from the other processor. */
+    {
+        MMPTE OldPte, NewPte;
+        do
+        {
+            OldPte.u.Long = PointerPte->u.Long;
+            NewPte = OldPte;
+            NewPte.u.Hard.Dirty = !!Bit;
+        } while (InterlockedCompareExchangePte(PointerPte, NewPte.u.Long, OldPte.u.Long) != (LONG_PTR)OldPte.u.Long);
+    }
 
     if (!Bit)
         KeInvalidateTlbEntry(Address);
 
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+}
+
+/*
+ * If the page at Address was written to since the last call, clear the dirty bit and
+ * return its number. The caller has to flush the TLBs of all processors before it
+ * relies on the bit again: until then other processors may write without setting it.
+ */
+BOOLEAN
+NTAPI
+MmTestAndClearDirtyPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_ PPFN_NUMBER Page)
+{
+    PMMPTE PointerPte;
+    MMPTE OldPte, NewPte;
+    BOOLEAN Dirty = FALSE;
+
+    ASSERT(Process == PsGetCurrentProcess());
+    ASSERT(Address < MmSystemRangeStart);
+
+    MiLockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+    if (MiIsPageTablePresent(Address))
+    {
+        MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
+        PointerPte = MiAddressToPte(Address);
+        do
+        {
+            OldPte.u.Long = PointerPte->u.Long;
+            if (!OldPte.u.Hard.Valid || !OldPte.u.Hard.Dirty)
+                break;
+            NewPte = OldPte;
+            NewPte.u.Hard.Dirty = 0;
+            Dirty = InterlockedCompareExchangePte(PointerPte, NewPte.u.Long, OldPte.u.Long) == (LONG_PTR)OldPte.u.Long;
+        } while (!Dirty);
+        if (Dirty)
+            *Page = PFN_FROM_PTE(&OldPte);
+    }
+    MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+
+    return Dirty;
 }
 
 CODE_SEG("INIT")

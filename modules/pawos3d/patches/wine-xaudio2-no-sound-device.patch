@@ -1,0 +1,246 @@
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -207,6 +207,7 @@
+ 	REFERENCE_TIME duration;
+ 	WAVEFORMATEX *closest;
+ 	IMMDevice *device = NULL;
++	IAudioClient *client = NULL;
+ 	HRESULT hr;
+ 	HANDLE audioEvent = NULL;
+ 	BOOL has_sse2 = IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE);
+@@ -219,12 +220,42 @@
+ 	*platformDevice = NULL;
+ 	if (deviceIndex > 0) return;
+ 
++	/* Without a device that works the caller sees platformDevice == NULL */
++	if (!device_enumerator) return;
++
++	hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(
++		device_enumerator,
++		eRender,
++		eConsole,
++		&device
++	);
++	if (FAILED(hr))
++	{
++		FAudio_PlatformRelease();
++		return;
++	}
++
++	hr = IMMDevice_Activate(
++		device,
++		&IID_IAudioClient,
++		CLSCTX_ALL,
++		NULL,
++		(void **)&client
++	);
++	IMMDevice_Release(device);
++	if (FAILED(hr))
++	{
++		FAudio_PlatformRelease();
++		return;
++	}
++
+ 	args = FAudio_malloc(sizeof(*args));
+ 	FAudio_assert(!!args && "Failed to allocate FAudio thread args!");
+ 
+ 	data = FAudio_malloc(sizeof(*data));
+ 	FAudio_assert(!!data && "Failed to allocate FAudio platform data!");
+ 	FAudio_zero(data, sizeof(*data));
++	data->client = client;
+ 
+ 	args->format.Format.wFormatTag = mixFormat->Format.wFormatTag;
+ 	args->format.Format.nChannels = mixFormat->Format.nChannels;
+@@ -251,24 +282,6 @@
+ 	data->stopEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+ 	FAudio_assert(!!data->stopEvent && "Failed to create FAudio thread stop event!");
+ 
+-	hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(
+-		device_enumerator,
+-		eRender,
+-		eConsole,
+-		&device
+-	);
+-	FAudio_assert(!FAILED(hr) && "Failed to get default audio endpoint!");
+-
+-	hr = IMMDevice_Activate(
+-		device,
+-		&IID_IAudioClient,
+-		CLSCTX_ALL,
+-		NULL,
+-		(void **)&data->client
+-	);
+-	FAudio_assert(!FAILED(hr) && "Failed to create audio client!");
+-	IMMDevice_Release(device);
+-
+ 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
+ 	else duration = 100000;
+ 
+@@ -278,7 +291,16 @@
+ 		&args->format.Format,
+ 		&closest
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to find supported audio format!");
++	if (FAILED(hr))
++	{
++		CloseHandle(audioEvent);
++		CloseHandle(data->stopEvent);
++		IAudioClient_Release(data->client);
++		FAudio_free(data);
++		FAudio_free(args);
++		FAudio_PlatformRelease();
++		return;
++	}
+ 
+ 	if (closest)
+ 	{
+@@ -296,7 +318,16 @@
+ 		&args->format.Format,
+ 		&GUID_NULL
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
++	if (FAILED(hr))
++	{
++		CloseHandle(audioEvent);
++		CloseHandle(data->stopEvent);
++		IAudioClient_Release(data->client);
++		FAudio_free(data);
++		FAudio_free(args);
++		FAudio_PlatformRelease();
++		return;
++	}
+ 
+ 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
+ 	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
+@@ -369,7 +400,12 @@
+ 			&IID_IMMDeviceEnumerator,
+ 			(void**)&device_enumerator
+ 		);
+-		FAudio_assert(!FAILED(hr) && "CoCreateInstance failed!");
++		if (FAILED(hr))
++		{
++			/* No sound system. The callers check for this. */
++			device_enumerator = NULL;
++			if (SUCCEEDED(init_hr)) CoUninitialize();
++		}
+ 	}
+ 	else IMMDeviceEnumerator_AddRef(device_enumerator);
+ 	LeaveCriticalSection(&faudio_cs);
+@@ -378,7 +414,7 @@
+ void FAudio_PlatformRelease()
+ {
+ 	EnterCriticalSection(&faudio_cs);
+-	if (!IMMDeviceEnumerator_Release(device_enumerator))
++	if (device_enumerator && !IMMDeviceEnumerator_Release(device_enumerator))
+ 	{
+ 		device_enumerator = NULL;
+ 		if (SUCCEEDED(init_hr)) CoUninitialize();
+@@ -393,6 +429,7 @@
+ 	HRESULT hr;
+ 
+ 	FAudio_PlatformAddRef();
++	if (!device_enumerator) return 0;
+ 	hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(
+ 		device_enumerator,
+ 		eRender,
+@@ -400,13 +437,11 @@
+ 		&device
+ 	);
+ 
+-	if (hr == E_NOTFOUND) {
++	if (FAILED(hr)) {
+ 		FAudio_PlatformRelease();
+ 		return 0;
+ 	}
+ 
+-	FAudio_assert(!FAILED(hr) && "Failed to get default audio endpoint!");
+-
+ 	IMMDevice_Release(device);
+ 	FAudio_PlatformRelease();
+ 
+@@ -430,6 +465,7 @@
+ 	if (index > 0) return FAUDIO_E_INVALID_CALL;
+ 
+ 	FAudio_PlatformAddRef();
++	if (!device_enumerator) return FAUDIO_E_DEVICE_INVALIDATED;
+ 
+ 	hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(
+ 		device_enumerator,
+@@ -437,7 +473,11 @@
+ 		eConsole,
+ 		&device
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to get default audio endpoint!");
++	if (FAILED(hr))
++	{
++		FAudio_PlatformRelease();
++		return FAUDIO_E_DEVICE_INVALIDATED;
++	}
+ 
+ 	details->Role = FAudioGlobalDefaultDevice;
+ 
+@@ -455,10 +495,21 @@
+ 		NULL,
+ 		(void **)&client
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to activate audio client!");
++	if (FAILED(hr))
++	{
++		IMMDevice_Release(device);
++		FAudio_PlatformRelease();
++		return FAUDIO_E_DEVICE_INVALIDATED;
++	}
+ 
+ 	hr = IAudioClient_GetMixFormat(client, &format);
+-	FAudio_assert(!FAILED(hr) && "Failed to get audio client mix format!");
++	if (FAILED(hr))
++	{
++		IAudioClient_Release(client);
++		IMMDevice_Release(device);
++		FAudio_PlatformRelease();
++		return FAUDIO_E_DEVICE_INVALIDATED;
++	}
+ 
+ 	if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+ 	{
+--- a/dlls/xaudio2_7/xaudio_dll.c
++++ b/dlls/xaudio2_7/xaudio_dll.c
+@@ -1695,6 +1695,7 @@
+         )
+ {
+     IXAudio2Impl *This = impl_from_IXAudio2(iface);
++    uint32_t result;
+ 
+     TRACE("(%p)->(%p, %u, %u, 0x%x, %p)\n", This,
+             ppMasteringVoice, inputChannels, inputSampleRate, flags, pEffectChain);
+@@ -1718,16 +1719,28 @@
+ #if XAUDIO2_VER >= 8
+     TRACE("device id %s, category %#x\n", debugstr_w(deviceId), streamCategory);
+ 
+-    FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
++    result = FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, NULL /* TODO: (uint16_t*)deviceId */,
+             This->mst.effect_chain, (FAudioStreamCategory)streamCategory);
+ #else
+     TRACE("device index %u\n", index);
+ 
+-    FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
++    result = FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, index, This->mst.effect_chain);
+ #endif
+ 
++    if (result)
++    {
++        /* No sound device that works, for example. Programs then go on without sound. */
++        free_effect_chain(This->mst.effect_chain);
++        This->mst.effect_chain = NULL;
++        This->mst.faudio_voice = NULL;
++        *ppMasteringVoice = NULL;
++        LeaveCriticalSection(&This->mst.lock);
++        return result == FAUDIO_E_DEVICE_INVALIDATED || result == FAUDIO_E_INVALID_CALL
++                ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : (HRESULT)result;
++    }
++
+     This->mst.in_use = TRUE;
+ 
+     LeaveCriticalSection(&This->mst.lock);

@@ -85,22 +85,34 @@ PUBLIC RtlCaptureContext
     jnz RtlCaptureContextUM
 
     /* Store xmm registers */
-    movaps [rcx + CxXmm0], xmm0
-    movaps [rcx + CxXmm1], xmm1
-    movaps [rcx + CxXmm2], xmm2
-    movaps [rcx + CxXmm3], xmm3
-    movaps [rcx + CxXmm4], xmm4
-    movaps [rcx + CxXmm5], xmm5
-    movaps [rcx + CxXmm6], xmm6
-    movaps [rcx + CxXmm7], xmm7
-    movaps [rcx + CxXmm8], xmm8
-    movaps [rcx + CxXmm9], xmm9
-    movaps [rcx + CxXmm10], xmm10
-    movaps [rcx + CxXmm11], xmm11
-    movaps [rcx + CxXmm12], xmm12
-    movaps [rcx + CxXmm13], xmm13
-    movaps [rcx + CxXmm14], xmm14
-    movaps [rcx + CxXmm15], xmm15
+    movups [rcx + CxXmm0], xmm0
+    movups [rcx + CxXmm1], xmm1
+    movups [rcx + CxXmm2], xmm2
+    movups [rcx + CxXmm3], xmm3
+    movups [rcx + CxXmm4], xmm4
+    movups [rcx + CxXmm5], xmm5
+    movups [rcx + CxXmm6], xmm6
+    movups [rcx + CxXmm7], xmm7
+    movups [rcx + CxXmm8], xmm8
+    movups [rcx + CxXmm9], xmm9
+    movups [rcx + CxXmm10], xmm10
+    movups [rcx + CxXmm11], xmm11
+    movups [rcx + CxXmm12], xmm12
+    movups [rcx + CxXmm13], xmm13
+    movups [rcx + CxXmm14], xmm14
+    movups [rcx + CxXmm15], xmm15
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /*
+     * Windows 8+ initializes the minimal floating-point save header even for
+     * kernel callers, without saving the legacy floating-point registers.
+     */
+    mov word ptr [rcx + CxFltSave + LfControlWord], HEX(27f)
+    mov word ptr [rcx + CxFltSave + LfStatusWord], 0
+    mov byte ptr [rcx + CxFltSave + LfTagWord], 0
+    mov byte ptr [rcx + CxFltSave + LfTagWord + 1], 0
+    stmxcsr [rcx + CxFltSave + LfMxCsr]
+#endif
 
     jmp RtlCaptureContextExit
 
@@ -108,6 +120,18 @@ RtlCaptureContextUM:
 
     /* Store MXCSR, legacy floating point, MMX and XMM registers */
     fxsave [rcx + CxFltSave]
+
+    /*
+     * Match Windows' normalized XSAVE header values. Some CPUs/VMs expose a
+     * narrower MXCSR mask through FXSAVE, and FXSAVE can preserve stale x87
+     * exception instruction/data pointers.
+     */
+    mov dword ptr [rcx + CxFltSave + LfMxCsr_Mask], HEX(2ffff)
+    mov word ptr [rcx + CxFltSave + LfErrorOpcode], 0
+    mov dword ptr [rcx + CxFltSave + LfErrorOffset], 0
+    mov word ptr [rcx + CxFltSave + LfErrorSelector], 0
+    mov dword ptr [rcx + CxFltSave + LfDataOffset], 0
+    mov word ptr [rcx + CxFltSave + LfDataSelector], 0
 
 RtlCaptureContextExit:
 
@@ -181,22 +205,22 @@ PUBLIC RtlpRestoreContextInternal
     ldmxcsr [rcx + CxMxCsr]
 
     /* Restore xmm registers */
-    movaps xmm0, [rcx + CxXmm0]
-    movaps xmm1, [rcx + CxXmm1]
-    movaps xmm2, [rcx + CxXmm2]
-    movaps xmm3, [rcx + CxXmm3]
-    movaps xmm4, [rcx + CxXmm4]
-    movaps xmm5, [rcx + CxXmm5]
-    movaps xmm6, [rcx + CxXmm6]
-    movaps xmm7, [rcx + CxXmm7]
-    movaps xmm8, [rcx + CxXmm8]
-    movaps xmm9, [rcx + CxXmm9]
-    movaps xmm10, [rcx + CxXmm10]
-    movaps xmm11, [rcx + CxXmm11]
-    movaps xmm12, [rcx + CxXmm12]
-    movaps xmm13, [rcx + CxXmm13]
-    movaps xmm14, [rcx + CxXmm14]
-    movaps xmm15, [rcx + CxXmm15]
+    movups xmm0, [rcx + CxXmm0]
+    movups xmm1, [rcx + CxXmm1]
+    movups xmm2, [rcx + CxXmm2]
+    movups xmm3, [rcx + CxXmm3]
+    movups xmm4, [rcx + CxXmm4]
+    movups xmm5, [rcx + CxXmm5]
+    movups xmm6, [rcx + CxXmm6]
+    movups xmm7, [rcx + CxXmm7]
+    movups xmm8, [rcx + CxXmm8]
+    movups xmm9, [rcx + CxXmm9]
+    movups xmm10, [rcx + CxXmm10]
+    movups xmm11, [rcx + CxXmm11]
+    movups xmm12, [rcx + CxXmm12]
+    movups xmm13, [rcx + CxXmm13]
+    movups xmm14, [rcx + CxXmm14]
+    movups xmm15, [rcx + CxXmm15]
 
     jmp RtlRestoreContextExit
 
@@ -256,6 +280,94 @@ ReturnFar:
     /* Return far */
     retf
 
+.ENDP
+
+/*
+ * The stack while a frame consolidation callback (a C++ catch block) runs:
+ * home space, a copy of the context to restore, a machine frame.
+ */
+#define CONS_CONTEXT    HEX(20)
+#define CONS_MACHFRAME  (CONS_CONTEXT + CONTEXT_FRAME_LENGTH)
+#define CONS_LENGTH     (CONS_MACHFRAME + 5 * 8)
+
+/*
+ * Never called directly, RtlpConsolidateFrames has made the stack ready.
+ *
+ * The unwind data makes this function look like it was called by the function
+ * that has the catch block. When the catch block throws again, the unwinder
+ * must not see the frames in between: they are unwound already, and a second
+ * time would destroy their objects twice.
+ */
+.PROC RcConsolidateFrames
+
+    .pushframe
+    .allocstack CONS_MACHFRAME
+    .savereg rbx, CONS_CONTEXT + CxRbx
+    .savereg rbp, CONS_CONTEXT + CxRbp
+    .savereg rsi, CONS_CONTEXT + CxRsi
+    .savereg rdi, CONS_CONTEXT + CxRdi
+    .savereg r12, CONS_CONTEXT + CxR12
+    .savereg r13, CONS_CONTEXT + CxR13
+    .savereg r14, CONS_CONTEXT + CxR14
+    .savereg r15, CONS_CONTEXT + CxR15
+    .savexmm128 xmm6, CONS_CONTEXT + CxXmm6
+    .savexmm128 xmm7, CONS_CONTEXT + CxXmm7
+    .savexmm128 xmm8, CONS_CONTEXT + CxXmm8
+    .savexmm128 xmm9, CONS_CONTEXT + CxXmm9
+    .savexmm128 xmm10, CONS_CONTEXT + CxXmm10
+    .savexmm128 xmm11, CONS_CONTEXT + CxXmm11
+    .savexmm128 xmm12, CONS_CONTEXT + CxXmm12
+    .savexmm128 xmm13, CONS_CONTEXT + CxXmm13
+    .savexmm128 xmm14, CONS_CONTEXT + CxXmm14
+    .savexmm128 xmm15, CONS_CONTEXT + CxXmm15
+    .ENDPROLOG
+
+    /* Call the callback with the exception record (already in rcx) */
+    call r8
+
+    /* It returned the address to continue at */
+    mov [rsp + CONS_CONTEXT + CxRip], rax
+    lea rcx, [rsp + CONS_CONTEXT]
+    call RtlpRestoreContextInternal
+
+    int HEX(2c)
+.ENDP
+
+/*
+ * DECLSPEC_NORETURN
+ * VOID
+ * RtlpConsolidateFrames(
+ *     _In_ PCONTEXT ContextRecord@<rcx>,
+ *     _In_ PEXCEPTION_RECORD ExceptionRecord@<rdx>,
+ *     _In_ PVOID (*Callback)(PEXCEPTION_RECORD)@<r8>);
+ */
+PUBLIC RtlpConsolidateFrames
+.PROC RtlpConsolidateFrames
+    .ENDPROLOG
+
+    /* Allocate the frame, this function does not return */
+    sub rsp, CONS_LENGTH
+    and rsp, -16
+
+    /* Copy the context */
+    mov rsi, rcx
+    lea rdi, [rsp + CONS_CONTEXT]
+    mov ecx, CONTEXT_FRAME_LENGTH / 8
+    cld
+    rep movsq
+
+    /* Build the machine frame, only rip and rsp are used */
+    xor eax, eax
+    mov [rsp + CONS_MACHFRAME + 1 * 8], rax
+    mov [rsp + CONS_MACHFRAME + 2 * 8], rax
+    mov [rsp + CONS_MACHFRAME + 4 * 8], rax
+    mov rax, [rsp + CONS_CONTEXT + CxRip]
+    mov [rsp + CONS_MACHFRAME + 0 * 8], rax
+    mov rax, [rsp + CONS_CONTEXT + CxRsp]
+    mov [rsp + CONS_MACHFRAME + 3 * 8], rax
+
+    mov rcx, rdx
+    jmp RcConsolidateFrames
 .ENDP
 
 EXTERN RtlpCheckForActiveDebugger:PROC
@@ -335,5 +447,3 @@ RaiseStatus:
 
 
 END
-
-

@@ -1390,6 +1390,39 @@ RtlCopySid(
     _In_ PSID SourceSid
 );
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+NTSYSAPI
+POBJECT_BOUNDARY_DESCRIPTOR
+NTAPI
+RtlCreateBoundaryDescriptor(
+    _In_ PCUNICODE_STRING Name,
+    _In_ ULONG Flags
+);
+
+NTSYSAPI
+VOID
+NTAPI
+RtlDeleteBoundaryDescriptor(
+    _In_ _Post_invalid_ POBJECT_BOUNDARY_DESCRIPTOR BoundaryDescriptor
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlAddSIDToBoundaryDescriptor(
+    _Inout_ POBJECT_BOUNDARY_DESCRIPTOR *BoundaryDescriptor,
+    _In_ PSID RequiredSid
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlAddIntegrityLabelToBoundaryDescriptor(
+    _Inout_ POBJECT_BOUNDARY_DESCRIPTOR *BoundaryDescriptor,
+    _In_ PSID IntegrityLabel
+);
+#endif
+
 NTSYSAPI
 NTSTATUS
 NTAPI
@@ -2741,7 +2774,12 @@ RtlCreateUserProcess(
     _Out_ PRTL_USER_PROCESS_INFORMATION ProcessInfo
 );
 
-#if (NTDDI_VERSION >= NTDDI_WIN7)
+/*
+ * ReactOS always exports the pre-Win7 RtlCreateUserThread signature.
+ * The Win7+ variant has a completely different parameter layout that
+ * ReactOS does not implement.
+ */
+#if (NTDDI_VERSION >= NTDDI_WIN7) && !defined(__REACTOS__)
 NTSYSAPI
 NTSTATUS
 NTAPI
@@ -2790,6 +2828,13 @@ RtlDestroyProcessParameters(
 NTSYSAPI
 VOID
 NTAPI
+RtlExitUserProcess(
+    _In_ ULONG ExitStatus);
+
+NTSYSAPI
+DECLSPEC_NORETURN
+VOID
+NTAPI
 RtlExitUserThread(
     _In_ NTSTATUS Status);
 
@@ -2822,6 +2867,14 @@ NTAPI
 RtlWow64SetThreadContext(
     _In_ HANDLE ThreadHandle,
     _In_ PWOW64_CONTEXT ThreadContext
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWow64SuspendThread(
+    _In_ HANDLE ThreadHandle,
+    _Out_opt_ PULONG PreviousSuspendCount
 );
 #endif
 
@@ -4769,6 +4822,35 @@ RtlSleepConditionVariableSRW(
     _Inout_ PRTL_SRWLOCK SRWLock,
     _In_opt_ PLARGE_INTEGER TimeOut,
     _In_ ULONG Flags);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+//
+// Wait-on-address synchronization (Win8+)
+//
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWaitOnAddress(
+    _In_ volatile VOID *Address,
+    _In_reads_bytes_(AddressSize) PVOID CompareAddress,
+    _In_ SIZE_T AddressSize,
+    _In_opt_ PLARGE_INTEGER Timeout);
+
+NTSYSAPI
+VOID
+NTAPI
+RtlWakeAddressAll(_In_ PVOID Address);
+
+NTSYSAPI
+VOID
+NTAPI
+RtlWakeAddressAllNoFence(_In_ PVOID Address);
+
+NTSYSAPI
+VOID
+NTAPI
+RtlWakeAddressSingle(_In_ PVOID Address);
 #endif
 
 //

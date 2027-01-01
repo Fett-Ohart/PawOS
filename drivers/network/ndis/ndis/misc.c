@@ -564,6 +564,11 @@ NdisGetVersion(VOID)
 {
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
+    /* Wi-Fi drivers made for WDI only start on NDIS 6.50 or newer. That part
+     * we have; the rest is at 6.20, and other drivers go by that. */
+    if (WdiIsDriver(_ReturnAddress()))
+        return NDIS_RUNTIME_VERSION_660;
+
     return NDIS_VERSION;
 }
 

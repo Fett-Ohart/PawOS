@@ -6,6 +6,9 @@ add_message_headers(ANSI FormatMessage.mc)
 list(APPEND SOURCE
     ConsoleCP.c
     CreateProcess.c
+    CallbackException.c
+    ChildProcess.c
+    CreateProcessWow64.c
     DefaultActCtx.c
     DeviceIoControl.c
     DnsHostnameToComputerName.c
@@ -23,7 +26,9 @@ list(APPEND SOURCE
     GetFinalPathNameByHandle.c
     GetLocaleInfo.c
     GetModuleFileName.c
+    GetOverlappedResultEx.c
     GetVolumeInformation.c
+    HighestAddress.c
     InitOnce.c
     interlck.c
     IsDBCSLeadByteEx.c
@@ -36,22 +41,33 @@ list(APPEND SOURCE
     lstrlen.c
     Mailslot.c
     MultiByteToWideChar.c
+    NewThreadContext.c
+    ObjectLabel.c
     Pipes.c
+    PrivateNamespace.c
     PrivMoveFileIdentityW.c
     QueueUserAPC.c
     ReadFile.c
+    SegmentGs.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
     SetCurrentDirectory.c
     SetSearchPathMode.c
     SetUnhandledExceptionFilter.c
+    SuspendThread.c
     SystemFirmware.c
     TerminateProcess.c
+    ThreadStackFree.c
     TunnelCache.c
     UEFIFirmware.c
     WideCharToMultiByte.c
+    Wow64Services.c
     WriteFile.c
 )
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    list(APPEND SOURCE PseudoConsole.c)
+endif()
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)
@@ -63,7 +79,7 @@ add_executable(kernel32_apitest
 
 target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
-add_delay_importlibs(kernel32_apitest advapi32 shlwapi)
+add_delay_importlibs(kernel32_apitest advapi32 shlwapi user32)
 add_importlibs(kernel32_apitest netapi32 msvcrt kernel32 ntdll)
 add_dependencies(kernel32_apitest FormatMessage)
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")

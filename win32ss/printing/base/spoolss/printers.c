@@ -28,10 +28,9 @@ AbortPrinter(HANDLE hPrinter)
 HANDLE WINAPI
 AddPrinterExW( PWSTR pName, DWORD Level, PBYTE pPrinter, PBYTE pClientInfo, DWORD ClientInfoLevel)
 {
-    BOOL bReturnValue;
+    DWORD bReturnValue;
     DWORD dwErrorCode = ERROR_INVALID_PRINTER_NAME;
     HANDLE hPrinter = NULL;
-    PWSTR pPrinterName = NULL;
     PLIST_ENTRY pEntry;
     PSPOOLSS_PRINTER_HANDLE pHandle;
     PSPOOLSS_PRINT_PROVIDER pPrintProvider;
@@ -42,20 +41,21 @@ AddPrinterExW( PWSTR pName, DWORD Level, PBYTE pPrinter, PBYTE pClientInfo, DWOR
         SetLastError( ERROR_INVALID_LEVEL );
         return hPrinter;
     }
-    else
-    {
-        PPRINTER_INFO_2W pi2w = (PPRINTER_INFO_2W)pPrinter;
-        pPrinterName = pi2w->pPrinterName;
-    }
 
     // Loop through all Print Providers to find one able to open this Printer.
     for (pEntry = PrintProviderList.Flink; pEntry != &PrintProviderList; pEntry = pEntry->Flink)
     {
         pPrintProvider = CONTAINING_RECORD(pEntry, SPOOLSS_PRINT_PROVIDER, Entry);
 
-        hPrinter = pPrintProvider->PrintProvider.fpAddPrinterEx(pName, Level, pPrinter, pClientInfo, ClientInfoLevel);
-
-        bReturnValue = GetLastError();
+        if (pPrintProvider->PrintProvider.fpAddPrinterEx)
+        {
+            hPrinter = pPrintProvider->PrintProvider.fpAddPrinterEx(pName, Level, pPrinter, pClientInfo, ClientInfoLevel);
+            bReturnValue = GetLastError();
+        }
+        else
+        {
+            bReturnValue = ERROR_NOT_SUPPORTED;
+        }
 
         // Fallback.... ?
 
@@ -66,7 +66,7 @@ AddPrinterExW( PWSTR pName, DWORD Level, PBYTE pPrinter, PBYTE pClientInfo, DWOR
 
         bReturnValue = GetLastError();
 
-        if ( bReturnValue == ROUTER_SUCCESS && hPrinter )
+        if ( hPrinter )
         {
             // This Print Provider has opened this Printer.
             // Store this information and return a handle.
@@ -81,13 +81,14 @@ AddPrinterExW( PWSTR pName, DWORD Level, PBYTE pPrinter, PBYTE pClientInfo, DWOR
             pHandle->pPrintProvider = pPrintProvider;
             pHandle->hPrinter = hPrinter;
 
+            hPrinter = (HANDLE)pHandle;
             dwErrorCode = ERROR_SUCCESS;
             goto Cleanup;
         }
-        else if (bReturnValue == ROUTER_STOP_ROUTING)
+        else if (bReturnValue != ERROR_INVALID_NAME)
         {
-            ERR("A Print Provider returned ROUTER_STOP_ROUTING for Printer \"%S\"!\n", pPrinterName);
-            dwErrorCode = GetLastError();
+            // This Print Provider was the right one, but it couldn't do it.
+            dwErrorCode = bReturnValue;
             goto Cleanup;
         }
     }
@@ -104,10 +105,9 @@ Cleanup:
 HANDLE WINAPI
 AddPrinterW(PWSTR pName, DWORD Level, PBYTE pPrinter)
 {
-    BOOL bReturnValue;
+    DWORD bReturnValue;
     DWORD dwErrorCode = ERROR_INVALID_PRINTER_NAME;
     HANDLE hPrinter = NULL;
-    PWSTR pPrinterName = NULL;
     PLIST_ENTRY pEntry;
     PSPOOLSS_PRINTER_HANDLE pHandle;
     PSPOOLSS_PRINT_PROVIDER pPrintProvider;
@@ -119,11 +119,6 @@ AddPrinterW(PWSTR pName, DWORD Level, PBYTE pPrinter)
         FIXME( "Unsupported level %d\n", Level );
         SetLastError( ERROR_INVALID_LEVEL );
         return hPrinter;
-    }
-    else
-    {
-        PPRINTER_INFO_2W pi2w = (PPRINTER_INFO_2W)pPrinter;
-        pPrinterName = pi2w->pPrinterName;
     }
 
     // Xp return AddPrinterExW( pName, Level, pPrinter, NULL, 0); but,,,, W7u just Forward Direct.
@@ -137,7 +132,7 @@ AddPrinterW(PWSTR pName, DWORD Level, PBYTE pPrinter)
 
         bReturnValue = GetLastError();
 
-        if ( bReturnValue == ROUTER_SUCCESS && hPrinter )
+        if ( hPrinter )
         {
             // This Print Provider has opened this Printer.
             // Store this information and return a handle.
@@ -152,13 +147,14 @@ AddPrinterW(PWSTR pName, DWORD Level, PBYTE pPrinter)
             pHandle->pPrintProvider = pPrintProvider;
             pHandle->hPrinter = hPrinter;
 
+            hPrinter = (HANDLE)pHandle;
             dwErrorCode = ERROR_SUCCESS;
             goto Cleanup;
         }
-        else if (bReturnValue == ROUTER_STOP_ROUTING)
+        else if (bReturnValue != ERROR_INVALID_NAME)
         {
-            ERR("A Print Provider returned ROUTER_STOP_ROUTING for Printer \"%S\"!\n", pPrinterName);
-            dwErrorCode = GetLastError();
+            // This Print Provider was the right one, but it couldn't do it.
+            dwErrorCode = bReturnValue;
             goto Cleanup;
         }
     }
@@ -178,7 +174,6 @@ ClosePrinter(HANDLE hPrinter)
     BOOL bReturnValue;
     PSPOOLSS_PRINTER_HANDLE pHandle = (PSPOOLSS_PRINTER_HANDLE)hPrinter;
 
-    FIXME("ClosePrinter %p\n",hPrinter);
 
     // Sanity checks.
     if (!pHandle)
@@ -191,10 +186,8 @@ ClosePrinter(HANDLE hPrinter)
 
     // Call CloseHandle of the Print Provider.
     bReturnValue = pHandle->pPrintProvider->PrintProvider.fpClosePrinter(pHandle->hPrinter);
-    FIXME("ClosePrinter 2\n");
     // Free our handle information.
     DllFreeSplMem(pHandle);
-    FIXME("ClosePrinter 3\n");
     return bReturnValue;
 }
 
@@ -498,4 +491,19 @@ XcvDataW(HANDLE hXcv, PCWSTR pszDataName, PBYTE pInputData, DWORD cbInputData, P
     }
 
     return pHandle->pPrintProvider->PrintProvider.fpXcvData(pHandle->hPrinter, pszDataName, pInputData, cbInputData, pOutputData, cbOutputData, pcbOutputNeeded, pdwStatus);
+}
+
+BOOL WINAPI
+ResetPrinterW(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault)
+{
+    PSPOOLSS_PRINTER_HANDLE pHandle = (PSPOOLSS_PRINTER_HANDLE)hPrinter;
+
+    // Sanity checks.
+    if (!pHandle)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    return pHandle->pPrintProvider->PrintProvider.fpResetPrinter(pHandle->hPrinter, pDefault);
 }

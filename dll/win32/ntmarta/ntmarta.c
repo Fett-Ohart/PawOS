@@ -585,6 +585,13 @@ AccpGetTrusteeSid(IN PTRUSTEE_W Trustee,
     switch (Trustee->TrusteeForm)
     {
         case TRUSTEE_IS_OBJECTS_AND_NAME:
+            if (Trustee->pMultipleTrustee ||
+                Trustee->MultipleTrusteeOperation != NO_MULTIPLE_TRUSTEE)
+            {
+                Ret = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (((POBJECTS_AND_NAME_W)Trustee->ptstrName)->ObjectsPresent != 0)
             {
                 /* This is not supported as there is no way to interpret the
@@ -595,6 +602,13 @@ AccpGetTrusteeSid(IN PTRUSTEE_W Trustee,
             /* fall through */
 
         case TRUSTEE_IS_NAME:
+            if (Trustee->pMultipleTrustee ||
+                Trustee->MultipleTrusteeOperation != NO_MULTIPLE_TRUSTEE)
+            {
+                Ret = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             TrusteeName = AccpGetTrusteeName(Trustee);
             if (!wcscmp(TrusteeName, L"CURRENT_USER"))
             {
@@ -702,6 +716,8 @@ AccRewriteGetHandleRights(HANDLE handle,
         switch (ObjectType)
         {
             case SE_REGISTRY_KEY:
+            case SE_REGISTRY_WOW64_32KEY:
+            case SE_REGISTRY_WOW64_64KEY:
             {
                 Ret = (DWORD)RegGetKeySecurity((HKEY)handle,
                                                SecurityInfo,
@@ -713,6 +729,7 @@ AccRewriteGetHandleRights(HANDLE handle,
             case SE_FILE_OBJECT:
                 /* FIXME - handle console handles? */
             case SE_KERNEL_OBJECT:
+            case SE_WMIGUID_OBJECT:
             {
                 Status = NtQuerySecurityObject(handle,
                                                SecurityInfo,
@@ -754,8 +771,7 @@ AccRewriteGetHandleRights(HANDLE handle,
 
             default:
             {
-                UNIMPLEMENTED;
-                Ret = ERROR_CALL_NOT_IMPLEMENTED;
+                Ret = ERROR_INVALID_PARAMETER;
                 break;
             }
         }
@@ -856,6 +872,8 @@ AccRewriteSetHandleRights(HANDLE handle,
     switch (ObjectType)
     {
         case SE_REGISTRY_KEY:
+        case SE_REGISTRY_WOW64_32KEY:
+        case SE_REGISTRY_WOW64_64KEY:
         {
             Ret = (DWORD)RegSetKeySecurity((HKEY)handle,
                                            SecurityInfo,
@@ -866,6 +884,7 @@ AccRewriteSetHandleRights(HANDLE handle,
         case SE_FILE_OBJECT:
             /* FIXME - handle console handles? */
         case SE_KERNEL_OBJECT:
+        case SE_WMIGUID_OBJECT:
         {
             Status = NtSetSecurityObject(handle,
                                          SecurityInfo,
@@ -901,8 +920,7 @@ AccRewriteSetHandleRights(HANDLE handle,
 
         default:
         {
-            UNIMPLEMENTED;
-            Ret = ERROR_CALL_NOT_IMPLEMENTED;
+            Ret = ERROR_INVALID_PARAMETER;
             break;
         }
     }
@@ -926,7 +944,15 @@ AccpOpenNamedObject(LPWSTR pObjectName,
     LPWSTR lpPath;
     NTSTATUS Status;
     ACCESS_MASK DesiredAccess = (ACCESS_MASK)0;
+    REGSAM RegistryView = 0;
     DWORD Ret = ERROR_SUCCESS;
+
+    /* the 32-bit or 64-bit side of the registry, asked for by name */
+    if (ObjectType == SE_REGISTRY_WOW64_32KEY || ObjectType == SE_REGISTRY_WOW64_64KEY)
+    {
+        RegistryView = (ObjectType == SE_REGISTRY_WOW64_32KEY) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+        ObjectType = SE_REGISTRY_KEY;
+    }
 
     /* determine the required access rights */
     switch (ObjectType)
@@ -1095,7 +1121,7 @@ ParseRegErr:
             Ret = RegOpenKeyEx(hRootKey,
                                lpKeyName,
                                0,
-                               (REGSAM)DesiredAccess,
+                               (REGSAM)DesiredAccess | RegistryView,
                                (PHKEY)Handle);
             if (Ret != ERROR_SUCCESS)
             {
@@ -1193,6 +1219,8 @@ AccpCloseObjectHandle(SE_OBJECT_TYPE ObjectType,
     switch (ObjectType)
     {
         case SE_REGISTRY_KEY:
+        case SE_REGISTRY_WOW64_32KEY:
+        case SE_REGISTRY_WOW64_64KEY:
             RegCloseKey((HKEY)Handle);
             if (Handle2 != NULL)
                 RegCloseKey((HKEY)Handle2);
@@ -1277,6 +1305,222 @@ AccRewriteGetNamedRights(LPWSTR pObjectName,
 }
 
 
+/* Adds what a file or folder inherits from an entry of its parent's list. pDacl may be NULL
+ * to count the bytes only */
+static BOOL
+AccpInheritAce(PACE_HEADER Parent,
+               BOOL Folder,
+               PSID Owner,
+               PSID Group,
+               PACL pDacl,
+               PDWORD Size)
+{
+    static SID_IDENTIFIER_AUTHORITY CreatorAuthority = {SECURITY_CREATOR_SID_AUTHORITY};
+    static GENERIC_MAPPING Mapping = {FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
+    BYTE Kept = Parent->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+    BOOL Counts = (Parent->AceFlags & (Folder ? CONTAINER_INHERIT_ACE : OBJECT_INHERIT_ACE)) != 0;
+    PSID Sid = NULL, Replace = NULL;
+    PACE_HEADER Ace;
+    DWORD Length;
+
+    if (!Folder || (Parent->AceFlags & NO_PROPAGATE_INHERIT_ACE))
+        Kept = 0;
+    if (!Counts && !Kept)
+        return TRUE;
+
+    if (Parent->AceType == ACCESS_ALLOWED_ACE_TYPE || Parent->AceType == ACCESS_DENIED_ACE_TYPE)
+    {
+        Sid = (PSID)&((PACCESS_ALLOWED_ACE)Parent)->SidStart;
+        if (*GetSidSubAuthorityCount(Sid) == 1 &&
+            RtlEqualMemory(GetSidIdentifierAuthority(Sid), &CreatorAuthority, sizeof(CreatorAuthority)))
+        {
+            if (*GetSidSubAuthority(Sid, 0) == SECURITY_CREATOR_OWNER_RID)
+                Replace = Owner;
+            else if (*GetSidSubAuthority(Sid, 0) == SECURITY_CREATOR_GROUP_RID)
+                Replace = Group;
+        }
+    }
+
+    /* "Whoever made it" turns into that user here, and stays as it is for what comes below */
+    if (Counts && Replace)
+    {
+        Length = FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + GetLengthSid(Replace);
+        if (pDacl)
+        {
+            Ace = (PACE_HEADER)LocalAlloc(LMEM_ZEROINIT, Length);
+            if (!Ace)
+                return FALSE;
+            Ace->AceType = Parent->AceType;
+            Ace->AceFlags = INHERITED_ACE;
+            Ace->AceSize = (WORD)Length;
+            ((PACCESS_ALLOWED_ACE)Ace)->Mask = ((PACCESS_ALLOWED_ACE)Parent)->Mask;
+            MapGenericMask(&((PACCESS_ALLOWED_ACE)Ace)->Mask, &Mapping);
+            CopySid(GetLengthSid(Replace), (PSID)&((PACCESS_ALLOWED_ACE)Ace)->SidStart, Replace);
+            if (!AddAce(pDacl, ACL_REVISION, MAXDWORD, Ace, Length))
+            {
+                LocalFree((HLOCAL)Ace);
+                return FALSE;
+            }
+            LocalFree((HLOCAL)Ace);
+        }
+        *Size += Length;
+        Counts = FALSE;
+        if (!Kept)
+            return TRUE;
+    }
+
+    if (pDacl)
+    {
+        DWORD Index = pDacl->AceCount;
+
+        if (!AddAce(pDacl, pDacl->AclRevision, MAXDWORD, Parent, Parent->AceSize) ||
+            !GetAce(pDacl, Index, (PVOID*)&Ace))
+        {
+            return FALSE;
+        }
+        Ace->AceFlags = (Ace->AceFlags & ~VALID_INHERIT_FLAGS) | Kept | INHERITED_ACE;
+        if (!Counts)
+            Ace->AceFlags |= INHERIT_ONLY_ACE;
+        else if (Sid)
+            MapGenericMask(&((PACCESS_ALLOWED_ACE)Ace)->Mask, &Mapping);
+    }
+    *Size += Parent->AceSize;
+    return TRUE;
+}
+
+
+/* A list of rights that isn't protected also gets what the folder above hands down. Installers count on
+ * that: they give a file an empty list to clean it up. Without the entries from above nobody could
+ * open it any more. Returns the new list, or NULL if the caller's own is to be used as it is.
+ * FIXME: What is already inside a folder doesn't get its new rights. */
+static PACL
+AccpInheritDacl(LPWSTR pObjectName,
+                SECURITY_INFORMATION SecurityInfo,
+                PSECURITY_DESCRIPTOR pSecurityDescriptor)
+{
+    PSECURITY_DESCRIPTOR pOwnSD = NULL, pParentSD = NULL;
+    PSID Owner = NULL, Group = NULL, NewOwner = NULL, NewGroup = NULL;
+    PACL pDacl = NULL, pOldDacl = NULL, pParentDacl = NULL, pNewDacl = NULL;
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    BOOL Present, Defaulted, Folder, Done = FALSE;
+    LPWSTR lpPath = NULL, lpFile;
+    PACE_HEADER Ace;
+    DWORD Length, Size, Revision, i, Pass;
+    HANDLE Handle = NULL, Handle2 = NULL;
+    FILE_STANDARD_INFORMATION Info;
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+
+    if (!(SecurityInfo & DACL_SECURITY_INFORMATION) || (SecurityInfo & PROTECTED_DACL_SECURITY_INFORMATION))
+        return NULL;
+    /* No list at all means everybody may do everything */
+    if (!GetSecurityDescriptorDacl(pSecurityDescriptor, &Present, &pDacl, &Defaulted) || !Present || !pDacl)
+        return NULL;
+
+    /* Is it a folder? Ask through an open handle: that also works if nobody may read it right now */
+    if (AccpOpenNamedObject(pObjectName, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                            &Handle, &Handle2, FALSE) != ERROR_SUCCESS)
+    {
+        return NULL;
+    }
+    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Info, sizeof(Info), FileStandardInformation);
+    AccpCloseObjectHandle(SE_FILE_OBJECT, Handle, Handle2);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+    Folder = Info.Directory;
+
+    if (AccRewriteGetNamedRights(pObjectName, SE_FILE_OBJECT,
+                                 OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                 &Owner, &Group, &pOldDacl, NULL, &pOwnSD) != ERROR_SUCCESS)
+    {
+        pOwnSD = NULL;
+    }
+    if (!(SecurityInfo & UNPROTECTED_DACL_SECURITY_INFORMATION) &&
+        (!pOwnSD || !GetSecurityDescriptorControl(pOwnSD, &Control, &Revision) || (Control & SE_DACL_PROTECTED)))
+    {
+        goto Cleanup;
+    }
+    if ((SecurityInfo & OWNER_SECURITY_INFORMATION) &&
+        GetSecurityDescriptorOwner(pSecurityDescriptor, &NewOwner, &Defaulted) && NewOwner)
+    {
+        Owner = NewOwner;
+    }
+    if ((SecurityInfo & GROUP_SECURITY_INFORMATION) &&
+        GetSecurityDescriptorGroup(pSecurityDescriptor, &NewGroup, &Defaulted) && NewGroup)
+    {
+        Group = NewGroup;
+    }
+
+    /* The folder above */
+    Length = GetFullPathNameW(pObjectName, 0, NULL, NULL);
+    lpPath = (LPWSTR)LocalAlloc(LMEM_FIXED, (Length + 1) * sizeof(WCHAR));
+    if (!Length || !lpPath || !GetFullPathNameW(pObjectName, Length, lpPath, NULL))
+        goto Cleanup;
+    Length = wcslen(lpPath);
+    if (Length > 3 && lpPath[Length - 1] == L'\\')
+        lpPath[Length - 1] = UNICODE_NULL;
+    lpFile = wcsrchr(lpPath, L'\\');
+    if (!lpFile || !lpFile[1])
+        goto Cleanup;
+    lpFile[1] = UNICODE_NULL;
+    if (AccRewriteGetNamedRights(lpPath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                 NULL, NULL, &pParentDacl, NULL, &pParentSD) != ERROR_SUCCESS)
+    {
+        pParentSD = NULL;
+        goto Cleanup;
+    }
+    if (!pParentDacl)
+        goto Cleanup;
+
+    /* First count, then build: the object's own entries, then the inherited ones */
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        Size = sizeof(ACL);
+        for (i = 0; i < pDacl->AceCount; i++)
+        {
+            if (!GetAce(pDacl, i, (PVOID*)&Ace))
+                goto Cleanup;
+            if (Ace->AceFlags & INHERITED_ACE)
+                continue;
+            if (pNewDacl && !AddAce(pNewDacl, pNewDacl->AclRevision, MAXDWORD, Ace, Ace->AceSize))
+                goto Cleanup;
+            Size += Ace->AceSize;
+        }
+        for (i = 0; i < pParentDacl->AceCount; i++)
+        {
+            if (!GetAce(pParentDacl, i, (PVOID*)&Ace) ||
+                !AccpInheritAce(Ace, Folder, Owner, Group, pNewDacl, &Size))
+            {
+                goto Cleanup;
+            }
+        }
+        if (Pass == 0)
+        {
+            if (Size > MAXUSHORT)
+                goto Cleanup;
+            pNewDacl = (PACL)LocalAlloc(LMEM_FIXED, Size);
+            if (!pNewDacl || !InitializeAcl(pNewDacl, Size, max(pDacl->AclRevision, pParentDacl->AclRevision)))
+                goto Cleanup;
+        }
+    }
+    Done = TRUE;
+
+Cleanup:
+    if (!Done && pNewDacl)
+    {
+        LocalFree((HLOCAL)pNewDacl);
+        pNewDacl = NULL;
+    }
+    if (lpPath)
+        LocalFree((HLOCAL)lpPath);
+    if (pOwnSD)
+        LocalFree((HLOCAL)pOwnSD);
+    if (pParentSD)
+        LocalFree((HLOCAL)pParentSD);
+    return pNewDacl;
+}
+
+
 /**********************************************************************
  * AccRewriteSetNamedRights				EXPORTED
  *
@@ -1292,9 +1536,27 @@ AccRewriteSetNamedRights(LPWSTR pObjectName,
     HANDLE Handle2 = NULL;
     DWORD LastErr;
     DWORD Ret;
+    PACL pInherited = NULL;
+    SECURITY_DESCRIPTOR NewDescriptor;
 
     /* save the last error code */
     LastErr = GetLastError();
+
+    /* add what the folder above hands down */
+    if (ObjectType == SE_FILE_OBJECT && pSecurityDescriptor &&
+        !(((PISECURITY_DESCRIPTOR)pSecurityDescriptor)->Control & SE_SELF_RELATIVE))
+    {
+        pInherited = AccpInheritDacl(pObjectName, SecurityInfo, pSecurityDescriptor);
+        if (pInherited)
+        {
+            NewDescriptor = *(PISECURITY_DESCRIPTOR)pSecurityDescriptor;
+            if (SetSecurityDescriptorDacl(&NewDescriptor, TRUE, pInherited, FALSE))
+            {
+                NewDescriptor.Control |= SE_DACL_AUTO_INHERITED;
+                pSecurityDescriptor = &NewDescriptor;
+            }
+        }
+    }
 
     /* create the handle */
     Ret = AccpOpenNamedObject(pObjectName,
@@ -1319,6 +1581,9 @@ AccRewriteSetNamedRights(LPWSTR pObjectName,
                               Handle,
                               Handle2);
     }
+
+    if (pInherited)
+        LocalFree((HLOCAL)pInherited);
 
     /* restore the last error code */
     SetLastError(LastErr);
@@ -1357,6 +1622,9 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
     LastErr = GetLastError();
 
     *NewAcl = NULL;
+
+    if (cCountOfExplicitEntries == 0 && OldAcl == NULL)
+        goto Cleanup;
 
     /* Get information about previous ACL */
     if (OldAcl)
@@ -1408,12 +1676,21 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
                 /* Discard all accesses for the trustee... */
                 for (j = 0; j < SizeInformation.AceCount; j++)
                 {
+                    ACCESS_MODE AceMode;
+
                     if (!pKeepAce[j])
                         continue;
                     if (!GetAce(OldAcl, j, (PVOID*)&pAce))
                     {
                         Ret = GetLastError();
                         goto Cleanup;
+                    }
+
+                    AceMode = AccpGetAceAccessMode(pAce);
+                    if (pListOfExplicitEntries[i].grfAccessMode == REVOKE_ACCESS &&
+                        AceMode != GRANT_ACCESS)
+                    {
+                        continue;
                     }
 
                     pSid2 = AccpGetAceSid(pAce);
@@ -1489,8 +1766,11 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
 
             if (ObjectsPresent == 0)
             {
-                /* FIXME: Call AddAccessDeniedAceEx instead! */
-                bRet = AddAccessDeniedAce(pNew, ACL_REVISION, pListOfExplicitEntries[i].grfAccessPermissions, pSid1);
+                bRet = AddAccessDeniedAceEx(pNew,
+                                            ACL_REVISION,
+                                            pListOfExplicitEntries[i].grfInheritance,
+                                            pListOfExplicitEntries[i].grfAccessPermissions,
+                                            pSid1);
             }
             else
             {
@@ -1508,9 +1788,6 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
             }
         }
     }
-
-    /* 2b) Existing denied entries */
-    /* FIXME */
 
     /* 3a) New allow entries (GRANT_ACCESS, SET_ACCESS) */
     for (i = 0; i < cCountOfExplicitEntries; i++)
@@ -1532,8 +1809,11 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
 
             if (ObjectsPresent == 0)
             {
-                /* FIXME: Call AddAccessAllowedAceEx instead! */
-                bRet = AddAccessAllowedAce(pNew, ACL_REVISION, pListOfExplicitEntries[i].grfAccessPermissions, pSid1);
+                bRet = AddAccessAllowedAceEx(pNew,
+                                             ACL_REVISION,
+                                             pListOfExplicitEntries[i].grfInheritance,
+                                             pListOfExplicitEntries[i].grfAccessPermissions,
+                                             pSid1);
             }
             else
             {
@@ -1552,8 +1832,22 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
         }
     }
 
-    /* 3b) Existing allow entries */
-    /* FIXME */
+    /* 3b) Existing entries that survived the rewrite */
+    for (j = 0; j < SizeInformation.AceCount; j++)
+    {
+        if (!pKeepAce[j])
+            continue;
+        if (!GetAce(OldAcl, j, (PVOID*)&pAce))
+        {
+            Ret = GetLastError();
+            goto Cleanup;
+        }
+        if (!AddAce(pNew, ACL_REVISION, MAXDWORD, pAce, pAce->AceSize))
+        {
+            Ret = GetLastError();
+            goto Cleanup;
+        }
+    }
 
     *NewAcl = pNew;
 
@@ -1794,4 +2088,3 @@ DllMain(IN HINSTANCE hinstDLL,
     }
     return TRUE;
 }
-

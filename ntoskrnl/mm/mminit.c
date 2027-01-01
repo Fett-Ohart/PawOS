@@ -91,7 +91,7 @@ MiInitSystemMemoryAreas(VOID)
     MiCreateArm3StaticMemoryArea(MmNonPagedPoolStart, MmSizeOfNonPagedPoolInBytes, FALSE);
 
     // System PTE space
-    MiCreateArm3StaticMemoryArea(MmSystemPteSpaceStart, ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE, FALSE);
+    MiCreateArm3StaticMemoryArea(MmSystemPteSpaceStart, (MmNumberOfSystemPtes + 1) * PAGE_SIZE, FALSE);
 
     // Nonpaged pool expansion space
     MiCreateArm3StaticMemoryArea(MmNonPagedPoolExpansionStart, (ULONG_PTR)MmNonPagedPoolEnd - (ULONG_PTR)MmNonPagedPoolExpansionStart, FALSE);
@@ -112,10 +112,10 @@ MiInitSystemMemoryAreas(VOID)
     // Reserved HAL area (includes KUSER_SHARED_DATA and KPCR)
     MiCreateArm3StaticMemoryArea((PVOID)MM_HAL_VA_START, MM_HAL_VA_END - MM_HAL_VA_START + 1, FALSE);
 #else /* _X86_ */
-#ifndef _M_AMD64
+#if !defined(_M_AMD64) && !defined(_M_ARM64)
     // KPCR, one page per CPU. Only for 32-bit kernel.
     MiCreateArm3StaticMemoryArea(PCR, PAGE_SIZE * KeNumberProcessors, FALSE);
-#endif /* _M_AMD64 */
+#endif /* !_M_AMD64 && !_M_ARM64 */
 
     // KUSER_SHARED_DATA
     MiCreateArm3StaticMemoryArea((PVOID)KI_USER_SHARED_DATA, PAGE_SIZE, FALSE);
@@ -140,7 +140,7 @@ MiDbgDumpAddressSpace(VOID)
     DPRINT1("          0x%p - 0x%p\t%s\n",
             MmSystemPteSpaceStart,
             (PVOID)((ULONG_PTR)MmSystemPteSpaceStart +
-                    ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE),
+                    (MmNumberOfSystemPtes + 1) * PAGE_SIZE),
             "System PTE Space");
 #endif
     DPRINT1("          0x%p - 0x%p\t%s\n",
@@ -179,7 +179,7 @@ MiDbgDumpAddressSpace(VOID)
     DPRINT1("          0x%p - 0x%p\t%s\n",
             MmSystemPteSpaceStart,
             (PVOID)((ULONG_PTR)MmSystemPteSpaceStart +
-                    (((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE)),
+                    ((MmNumberOfSystemPtes + 1) * PAGE_SIZE)),
             "System PTE Space");
 #endif
     DPRINT1("          0x%p - 0x%p\t%s\n",
@@ -311,4 +311,3 @@ MmInitSystem(IN ULONG Phase,
 
     return TRUE;
 }
-

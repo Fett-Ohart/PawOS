@@ -45,7 +45,8 @@ class CShellLink :
 //  public IFilter,
     public IObjectWithSite,
 //  public ICustomizeInfoTip,
-    public IShellPropSheetExt
+    public IShellPropSheetExt,
+    public IPropertyStore
 {
 public:
     /* Link file formats */
@@ -84,6 +85,7 @@ private:
     LPWSTR        m_sIcoPath;
     BOOL          m_bRunAs;
     BOOL          m_bDirty;
+    CComPtr<IPropertyStore> m_pProperties; /* AppUserModelID and the like, not written to the file yet */
     LPDBLIST      m_pDBList; /* Optional data block list (in the extra data section) */
     BOOL          m_bInInit;    // in initialization or not
     HICON         m_hIcon;
@@ -101,6 +103,7 @@ private:
 
     HRESULT GetAdvertiseInfo(LPWSTR *str, DWORD dwSig);
     HRESULT SetAdvertiseInfo(LPCWSTR str);
+    HRESULT GetPropertyStore();
     HRESULT WriteAdvertiseInfo(LPCWSTR string, DWORD dwSig);
     HRESULT SetTargetFromPIDLOrPath(LPCITEMIDLIST pidl, LPCWSTR pszFile);
     HICON CreateShortcutIcon(LPCWSTR wszIconPath, INT IconIndex);
@@ -210,6 +213,13 @@ public:
     STDMETHOD(DragLeave)() override;
     STDMETHOD(Drop)(IDataObject *pDataObject, DWORD dwKeyState, POINTL pt, DWORD *pdwEffect) override;
 
+    // IPropertyStore
+    STDMETHOD(GetCount)(DWORD *cProps) override;
+    STDMETHOD(GetAt)(DWORD iProp, PROPERTYKEY *pkey) override;
+    STDMETHOD(GetValue)(REFPROPERTYKEY key, PROPVARIANT *pv) override;
+    STDMETHOD(SetValue)(REFPROPERTYKEY key, REFPROPVARIANT propvar) override;
+    STDMETHOD(Commit)() override;
+
 DECLARE_REGISTRY_RESOURCEID(IDR_SHELLLINK)
 DECLARE_NOT_AGGREGATABLE(CShellLink)
 
@@ -235,6 +245,7 @@ BEGIN_COM_MAP(CShellLink)
     COM_INTERFACE_ENTRY_IID(IID_IObjectWithSite, IObjectWithSite)
 //  COM_INTERFACE_ENTRY_IID(IID_ICustomizeInfoTip, ICustomizeInfoTip)
     COM_INTERFACE_ENTRY_IID(IID_IShellPropSheetExt, IShellPropSheetExt)
+    COM_INTERFACE_ENTRY_IID(IID_IPropertyStore, IPropertyStore)
 END_COM_MAP()
 };
 

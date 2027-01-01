@@ -925,6 +925,14 @@ InstallBootloaderFiles(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Default file name of FreeLoader's UEFI boot application within the
+ * \EFI\BOOT default-boot directory. Per the UEFI specification, when no
+ * Boot#### NVRAM entry applies, the firmware loads \EFI\BOOT\BOOT<arch>.EFI
+ * from a FAT volume; the architecture suffix below must match the EFI image
+ * produced for the target machine (see boot/boot_images.cmake EFI_PLATFORM_ID).
+ */
+
 static
 NTSTATUS
 InstallFatBootcodeToPartition(
@@ -1473,6 +1481,49 @@ InstallVBRToPartition(
 
 /**
  * @brief
+ * Tell whoever finds this small partition, maybe from another system, what it is for.
+ **/
+static
+VOID
+WriteEfiPartitionNote(
+    _In_ PCUNICODE_STRING SystemRootPath)
+{
+    static const CHAR Note[] =
+        "This small partition starts PawOS. Please leave it where it is.\r\n"
+        "\r\n"
+        "To start PawOS, open the PC's boot menu while it turns on (often F12, F11, F9,\r\n"
+        "F8 or Esc) and pick PawOS. If it isn't listed, start from the PawOS stick or\r\n"
+        "disc: it finds PawOS on this drive, starts it, and adds it to that menu.\r\n";
+    NTSTATUS Status;
+    HANDLE FileHandle;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    WCHAR Path[MAX_PATH];
+
+    CombinePaths(Path, ARRAYSIZE(Path), 2, SystemRootPath->Buffer, L"PawOS.txt");
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtCreateFile(&FileHandle,
+                          FILE_GENERIC_WRITE,
+                          &ObjectAttributes,
+                          &IoStatusBlock,
+                          NULL,
+                          FILE_ATTRIBUTE_NORMAL,
+                          0,
+                          FILE_OVERWRITE_IF,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+                          NULL,
+                          0);
+    if (!NT_SUCCESS(Status))
+        return;
+    NtWriteFile(FileHandle, NULL, NULL, NULL, &IoStatusBlock,
+                (PVOID)Note, sizeof(Note) - 1, NULL, NULL);
+    NtClose(FileHandle);
+}
+
+/**
+ * @brief
  * Install the boot loader for EFI firmware to the EFI system partition.
  *
  * It goes to \\EFI\\BOOT, the place where the firmware looks on a disk about
@@ -1532,6 +1583,8 @@ InstallEfiBootManager(
         Status = CreateFreeLoaderIniForReactOS(SystemRootPath->Buffer, DestinationArcPath->Buffer);
     if (!NT_SUCCESS(Status))
         DPRINT1("Could not write 'freeldr.ini' (Status 0x%08lx)\n", Status);
+    else
+        WriteEfiPartitionNote(SystemRootPath);
     return Status;
 }
 

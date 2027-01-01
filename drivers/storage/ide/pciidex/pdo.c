@@ -73,9 +73,13 @@ PciIdeXPdoInitDma(
         return FALSE;
     }
 
-    /* See what transfer length we actually got. Round down in case we have some extra pages */
+    /*
+     * See what transfer length we actually got. One page is set aside,
+     * because a buffer that does not start on a page boundary touches one page more.
+     */
+    ASSERT(ChanData->MaximumPhysicalPages > 1);
     ChanData->Current.MaximumTransferLength = min(ChanData->Current.MaximumTransferLength,
-                                                 ChanData->MaximumPhysicalPages << PAGE_SHIFT);
+                                                 (ChanData->MaximumPhysicalPages - 1) << PAGE_SHIFT);
     INFO("CH %lu: Allocated %lu PRD pages, maximum transfer length 0x%lx\n",
          ChanData->Channel,
          ChanData->MaximumPhysicalPages,
@@ -332,7 +336,7 @@ PciIdeXMakePortResource(
     PAGED_CODE();
 
     Descriptor->Type = CmResourceTypePort;
-    Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+    Descriptor->ShareDisposition = CmResourceShareShared;
     Descriptor->Flags = CM_RESOURCE_PORT_IO | CM_RESOURCE_PORT_16_BIT_DECODE;
     Descriptor->u.Port.Length = Length;
     Descriptor->u.Port.Start.LowPart = IoBase;
@@ -430,7 +434,7 @@ PciIdeXPdoQueryResources(
 
     /* Interrupt */
     Descriptor->Type = CmResourceTypeInterrupt;
-    Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+    Descriptor->ShareDisposition = CmResourceShareShared;
     Descriptor->Flags = CM_RESOURCE_INTERRUPT_LATCHED;
     Descriptor->u.Interrupt.Level = InterruptVector;
     Descriptor->u.Interrupt.Vector = InterruptVector;

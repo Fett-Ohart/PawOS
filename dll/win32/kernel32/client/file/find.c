@@ -26,8 +26,13 @@ DEBUG_CHANNEL(kernel32file);
 typedef enum _FIND_DATA_TYPE
 {
     FindFile   = 1,
-    FindStream = 2
+    FindStream = 2,
+    FindLink   = 3
 } FIND_DATA_TYPE;
+
+/* A large fetch and skipping entries that aren't on the disk only ask for speed,
+ * so accepting them without doing anything special is right */
+#define FIND_FIRST_EX_SUPPORTED_FLAGS (FIND_FIRST_EX_CASE_SENSITIVE | 0x2 /* LARGE_FETCH */ | 0x4 /* ON_DISK_ENTRIES_ONLY */)
 
 /*
  * FILE_FULL_DIR_INFORMATION and FILE_BOTH_DIR_INFORMATION structures layout.
@@ -69,7 +74,6 @@ typedef struct _FIND_FILE_DATA
 {
     HANDLE Handle;
     FINDEX_INFO_LEVELS InfoLevel;
-    FINDEX_SEARCH_OPS SearchOp;
 
     /*
      * For handling STATUS_BUFFER_OVERFLOW errors emitted by
@@ -93,6 +97,19 @@ typedef struct _FIND_STREAM_DATA
     PFILE_STREAM_INFORMATION CurrentInfo;
 } FIND_STREAM_DATA, *PFIND_STREAM_DATA;
 
+typedef struct _FIND_LINK_DATA
+{
+    /* Volume root handle, kept open for resolving each link's parent
+     * directory via FILE_OPEN_BY_FILE_ID relative opens. */
+    HANDLE VolumeHandle;
+
+    /* Snapshot of all the file's names, taken at FindFirstFileNameW time. */
+    PFILE_LINKS_INFORMATION LinksInfo;
+
+    /* Entry most recently handed out to the caller. */
+    PFILE_LINK_ENTRY_INFORMATION CurrentInfo;
+} FIND_LINK_DATA, *PFIND_LINK_DATA;
+
 typedef struct _FIND_DATA_HANDLE
 {
     FIND_DATA_TYPE Type;
@@ -106,6 +123,7 @@ typedef struct _FIND_DATA_HANDLE
     {
         PFIND_FILE_DATA FindFileData;
         PFIND_STREAM_DATA FindStreamData;
+        PFIND_LINK_DATA FindLinkData;
     } u;
 
 } FIND_DATA_HANDLE, *PFIND_DATA_HANDLE;
@@ -450,10 +468,11 @@ FindNextFileW(IN HANDLE hFindFile,
                                         ? NextDirInfo.BothDirInfo->FileName
                                         : NextDirInfo.FullDirInfo->FileName);
 
-                /* Be paranoid and make sure that the next entry is completely there */
+                /* Be paranoid and make sure that the next entry is completely there
+                 * (its name may end right at the end of the buffer) */
                 if (BufferEnd < (ULONG_PTR)NextDirInfo.DirInfo ||
                     BufferEnd < (ULONG_PTR)&NextDirInfo.FullDirInfo->FileNameLength + sizeof(NextDirInfo.FullDirInfo->FileNameLength) ||
-                    BufferEnd <= (ULONG_PTR)((ULONG_PTR)pFileName + NextDirInfo.FullDirInfo->FileNameLength))
+                    BufferEnd < (ULONG_PTR)((ULONG_PTR)pFileName + NextDirInfo.FullDirInfo->FileNameLength))
                 {
                     FindFileData->NextDirInfo.DirInfo = NULL;
                 }
@@ -463,11 +482,12 @@ FindNextFileW(IN HANDLE hFindFile,
                 FindFileData->NextDirInfo.DirInfo = NULL;
             }
 
-            if ((FindFileData->SearchOp != FindExSearchLimitToDirectories) ||
-                (DirInfo.FullDirInfo->FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            {
-                FoundFile = DirInfo;
-            }
+            /*
+             * FindExSearchLimitToDirectories is only advice, and Windows gives
+             * the files too. Qt 6.8 asks that way for files and doesn't find
+             * its plugins without them.
+             */
+            FoundFile = DirInfo;
         } while ( FoundFile.DirInfo == NULL && (FindFileData->NextDirInfo.DirInfo || FindFileData->HasMoreData) );
 
         if (FoundFile.DirInfo != NULL)
@@ -541,6 +561,23 @@ FindClose(HANDLE hFindFile)
                 break;
             }
 
+            case FindLink:
+            {
+                RtlEnterCriticalSection(&FindDataHandle->Lock);
+                if (FindDataHandle->u.FindLinkData->VolumeHandle != NULL)
+                {
+                    NtClose(FindDataHandle->u.FindLinkData->VolumeHandle);
+                }
+                if (FindDataHandle->u.FindLinkData->LinksInfo != NULL)
+                {
+                    RtlFreeHeap(RtlGetProcessHeap(), 0,
+                                FindDataHandle->u.FindLinkData->LinksInfo);
+                }
+                RtlLeaveCriticalSection(&FindDataHandle->Lock);
+                RtlDeleteCriticalSection(&FindDataHandle->Lock);
+                break;
+            }
+
             default:
             {
                 SetLastError(ERROR_INVALID_HANDLE);
@@ -583,7 +620,7 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_SUPPORTED_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -642,16 +679,73 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
 
 /*
- * @unimplemented
+ * PawOS: a folder with a tidier place (My Documents\My Games, see drivers/filters/pawpaths) opens under
+ * its old name, but the list of the folder above doesn't show it. Somebody who asks for exactly that
+ * name wants to know if it is there, so look at the place it really has. Free with RtlFreeHeap.
  */
+static PWSTR
+FindTidyPlace(IN LPCWSTR lpFileName)
+{
+    ULONG Length = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + UNICODE_STRING_MAX_BYTES;
+    PFILE_NAME_INFORMATION NameInfo;
+    PWSTR Asked = NULL, Real = NULL;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE hFile;
+    DWORD cchAsked;
+    ULONG cchName;
+
+    if (wcspbrk(lpFileName, L"*?<>\""))
+        return NULL;
+
+    hFile = CreateFileW(lpFileName, FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return NULL;
+
+    NameInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length);
+    if (NameInfo && NT_SUCCESS(NtQueryInformationFile(hFile, &IoStatusBlock, NameInfo, Length, FileNameInformation)))
+    {
+        cchName = NameInfo->FileNameLength / sizeof(WCHAR);
+        cchAsked = GetFullPathNameW(lpFileName, 0, NULL, NULL);
+        if (cchAsked)
+            Asked = RtlAllocateHeap(RtlGetProcessHeap(), 0, cchAsked * sizeof(WCHAR));
+        if (Asked && GetFullPathNameW(lpFileName, cchAsked, Asked, NULL) < cchAsked &&
+            Asked[0] && Asked[1] == L':' && cchName && NameInfo->FileName[0] == L'\\')
+        {
+            Real = RtlAllocateHeap(RtlGetProcessHeap(), 0, (cchName + 3) * sizeof(WCHAR));
+            if (Real)
+            {
+                Real[0] = Asked[0];
+                Real[1] = L':';
+                RtlCopyMemory(Real + 2, NameInfo->FileName, cchName * sizeof(WCHAR));
+                Real[cchName + 2] = UNICODE_NULL;
+                /* The same place: then the list was right, and asking again would never end */
+                if (!_wcsicmp(Real, Asked))
+                {
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, Real);
+                    Real = NULL;
+                }
+            }
+        }
+        if (Asked)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Asked);
+    }
+    if (NameInfo)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+    NtClose(hFile);
+    return Real;
+}
+
+static
 HANDLE
-WINAPI
-FindFirstFileExW(IN LPCWSTR lpFileName,
-                 IN FINDEX_INFO_LEVELS fInfoLevelId,
-                 OUT LPVOID lpFindFileData,
-                 IN FINDEX_SEARCH_OPS fSearchOp,
-                 LPVOID lpSearchFilter,
-                 IN DWORD dwAdditionalFlags)
+FindFirstFileInternal(IN LPCWSTR lpFileName,
+                      IN FINDEX_INFO_LEVELS fInfoLevelId,
+                      OUT LPVOID lpFindFileData,
+                      IN FINDEX_SEARCH_OPS fSearchOp,
+                      LPVOID lpSearchFilter,
+                      IN DWORD dwAdditionalFlags,
+                      IN BOOL InTidyPlace)
 {
     UNREFERENCED_PARAMETER(lpSearchFilter);
 
@@ -659,7 +753,7 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_SUPPORTED_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -789,7 +883,7 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
                             FILE_LIST_DIRECTORY | SYNCHRONIZE,
                             &ObjectAttributes,
                             &IoStatusBlock,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
 
         if (!NT_SUCCESS(Status))
@@ -895,6 +989,17 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
         if (!NT_SUCCESS(Status))
         {
             NtClose(hDirectory);
+            if (Status == STATUS_NO_SUCH_FILE && !InTidyPlace)
+            {
+                PWSTR RealName = FindTidyPlace(lpFileName);
+                if (RealName)
+                {
+                    HANDLE hFind = FindFirstFileInternal(RealName, fInfoLevelId, lpFindFileData, fSearchOp,
+                                                         lpSearchFilter, dwAdditionalFlags, TRUE);
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, RealName);
+                    return hFind;
+                }
+            }
             BaseSetLastNTError(Status);
             return INVALID_HANDLE_VALUE;
         }
@@ -924,7 +1029,6 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
 
         FindFileData->Handle = hDirectory;
         FindFileData->InfoLevel = fInfoLevelId;
-        FindFileData->SearchOp = fSearchOp;
         FindFileData->HasMoreData = FALSE;
         FindFileData->NextDirInfo.DirInfo = NULL;
 
@@ -946,6 +1050,22 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
         SetLastError(ERROR_NOT_SUPPORTED);
         return INVALID_HANDLE_VALUE;
     }
+}
+
+/*
+ * @unimplemented
+ */
+HANDLE
+WINAPI
+FindFirstFileExW(IN LPCWSTR lpFileName,
+                 IN FINDEX_INFO_LEVELS fInfoLevelId,
+                 OUT LPVOID lpFindFileData,
+                 IN FINDEX_SEARCH_OPS fSearchOp,
+                 LPVOID lpSearchFilter,
+                 IN DWORD dwAdditionalFlags)
+{
+    return FindFirstFileInternal(lpFileName, fInfoLevelId, lpFindFileData, fSearchOp,
+                                 lpSearchFilter, dwAdditionalFlags, FALSE);
 }
 
 
@@ -992,13 +1112,13 @@ FindFirstStreamW(IN LPCWSTR lpFileName,
                                NULL);
 
     Status = NtCreateFile(&FileHandle,
-                          0,
+                          FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                           &ObjectAttributes,
                           &IoStatusBlock,
                           NULL, 0,
                           FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
                           FILE_OPEN,
-                          0, NULL, 0);
+                          FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
     if (!NT_SUCCESS(Status)) goto Cleanup;
 
     /*
@@ -1068,6 +1188,9 @@ FindFirstStreamW(IN LPCWSTR lpFileName,
                                         FindStreamData->FileStreamInfo,
                                         BufferSize,
                                         FileStreamInformation);
+
+        if (NT_SUCCESS(Status) && IoStatusBlock.Information == 0)
+            Status = STATUS_END_OF_FILE;
 
     } while (Status == STATUS_BUFFER_TOO_SMALL);
 
@@ -1148,6 +1271,318 @@ FindNextStreamW(IN HANDLE hFindStream,
         SetLastError(ERROR_HANDLE_EOF);
         return FALSE;
     }
+}
+
+
+/*
+ * Build the volume-relative Win32 path ("\dir\name") of one hard link
+ * entry: open the entry's parent directory by file ID relative to the
+ * volume, query its path, and append the link's own name.  Returns
+ * STATUS_BUFFER_OVERFLOW (-> ERROR_MORE_DATA) with *StringLength set to
+ * the required size, in characters including the terminating null, when
+ * the caller's buffer is too small.
+ */
+static NTSTATUS
+CopyLinkName(IN PFIND_LINK_DATA FindLinkData,
+             IN PFILE_LINK_ENTRY_INFORMATION LinkEntry,
+             IN OUT LPDWORD StringLength,
+             OUT PWSTR LinkName)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING FileId;
+    PFILE_NAME_INFORMATION NameInfo;
+    HANDLE DirHandle = NULL;
+    NTSTATUS Status;
+    ULONG BufferSize;
+    ULONG DirChars, NeededChars;
+    BOOLEAN NeedSeparator;
+    PWSTR Dest;
+
+    /* The object name of a FILE_OPEN_BY_FILE_ID open is the raw 8-byte ID */
+    FileId.Buffer = (PWSTR)&LinkEntry->ParentFileId;
+    FileId.Length = FileId.MaximumLength = sizeof(LinkEntry->ParentFileId);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &FileId,
+                               0,
+                               FindLinkData->VolumeHandle,
+                               NULL);
+
+    Status = NtOpenFile(&DirHandle,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_OPEN_BY_FILE_ID);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    /* Grab the parent directory's volume-relative path */
+    BufferSize = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) +
+                     MAX_PATH * sizeof(WCHAR);
+    for (;;)
+    {
+        NameInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufferSize);
+        if (NameInfo == NULL)
+        {
+            Status = STATUS_NO_MEMORY;
+            break;
+        }
+
+        Status = NtQueryInformationFile(DirHandle,
+                                        &IoStatusBlock,
+                                        NameInfo,
+                                        BufferSize,
+                                        FileNameInformation);
+        if (Status != STATUS_BUFFER_OVERFLOW) break;
+
+        BufferSize = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) +
+                         NameInfo->FileNameLength;
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+    }
+
+    NtClose(DirHandle);
+
+    if (!NT_SUCCESS(Status))
+    {
+        if (NameInfo) RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+        return Status;
+    }
+
+    DirChars = NameInfo->FileNameLength / sizeof(WCHAR);
+    NeedSeparator = (DirChars == 0) ||
+                    (NameInfo->FileName[DirChars - 1] != L'\\');
+    NeededChars = DirChars + (NeedSeparator ? 1 : 0) +
+                  LinkEntry->FileNameLength + 1;
+
+    if (*StringLength < NeededChars)
+    {
+        *StringLength = NeededChars;
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+        return STATUS_BUFFER_OVERFLOW;
+    }
+
+    Dest = LinkName;
+    RtlCopyMemory(Dest, NameInfo->FileName, DirChars * sizeof(WCHAR));
+    Dest += DirChars;
+    if (NeedSeparator) *Dest++ = L'\\';
+    /* FILE_LINK_ENTRY_INFORMATION::FileNameLength is in characters */
+    RtlCopyMemory(Dest, LinkEntry->FileName,
+                  LinkEntry->FileNameLength * sizeof(WCHAR));
+    Dest += LinkEntry->FileNameLength;
+    *Dest = UNICODE_NULL;
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+    return STATUS_SUCCESS;
+}
+
+
+/*
+ * @implemented
+ */
+HANDLE
+WINAPI
+FindFirstFileNameW(IN LPCWSTR lpFileName,
+                   IN DWORD dwFlags,
+                   IN OUT LPDWORD StringLength,
+                   OUT PWSTR LinkName)
+{
+    PFIND_DATA_HANDLE FindDataHandle = NULL;
+    PFIND_LINK_DATA FindLinkData = NULL;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING NtFilePath;
+    HANDLE FileHandle = NULL;
+    NTSTATUS Status;
+    ULONG BufferSize;
+
+    if (dwFlags != 0 || lpFileName == NULL || StringLength == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    /* Validate and translate the filename */
+    if (!RtlDosPathNameToNtPathName_U(lpFileName,
+                                      &NtFilePath,
+                                      NULL, NULL))
+    {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    /* Open the file */
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &NtFilePath,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+
+    Status = NtCreateFile(&FileHandle,
+                          0,
+                          &ObjectAttributes,
+                          &IoStatusBlock,
+                          NULL, 0,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          FILE_OPEN,
+                          0, NULL, 0);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+
+    /*
+     * Initialization of the search handle.
+     */
+    FindDataHandle = RtlAllocateHeap(RtlGetProcessHeap(),
+                                     HEAP_ZERO_MEMORY,
+                                     sizeof(FIND_DATA_HANDLE) +
+                                         sizeof(FIND_LINK_DATA));
+    if (!FindDataHandle)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+
+    FindDataHandle->Type = FindLink;
+    FindDataHandle->u.FindLinkData = (PFIND_LINK_DATA)(FindDataHandle + 1);
+    FindLinkData = FindDataHandle->u.FindLinkData;
+
+    /* The critical section must always be initialized */
+    Status = RtlInitializeCriticalSection(&FindDataHandle->Lock);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, FindDataHandle);
+        FindDataHandle = NULL;
+        goto Cleanup;
+    }
+
+    /* Capture all the names of the file */
+    BufferSize = 0x1000;
+    for (;;)
+    {
+        FindLinkData->LinksInfo = RtlAllocateHeap(RtlGetProcessHeap(),
+                                                  HEAP_ZERO_MEMORY,
+                                                  BufferSize);
+        if (FindLinkData->LinksInfo == NULL)
+        {
+            Status = STATUS_NO_MEMORY;
+            break;
+        }
+
+        Status = NtQueryInformationFile(FileHandle,
+                                        &IoStatusBlock,
+                                        FindLinkData->LinksInfo,
+                                        BufferSize,
+                                        FileHardLinkInformation);
+        if (Status != STATUS_BUFFER_OVERFLOW) break;
+
+        /* Always grow, even if a racing unlink shrank BytesNeeded */
+        BufferSize = max(FindLinkData->LinksInfo->BytesNeeded, BufferSize * 2);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, FindLinkData->LinksInfo);
+        FindLinkData->LinksInfo = NULL;
+    }
+    if (!NT_SUCCESS(Status)) goto CleanupHandle;
+
+    if (FindLinkData->LinksInfo->EntriesReturned == 0)
+    {
+        Status = STATUS_NOT_FOUND;
+        goto CleanupHandle;
+    }
+
+    /*
+     * Each returned name is rebuilt from its parent directory ID, and
+     * FILE_OPEN_BY_FILE_ID resolves an ID relative to any handle on the
+     * volume - the queried file's own handle serves as that anchor.
+     */
+    FindLinkData->VolumeHandle = FileHandle;
+    FileHandle = NULL;
+
+    /* Hand out the first name */
+    FindLinkData->CurrentInfo = &FindLinkData->LinksInfo->Entry;
+    Status = CopyLinkName(FindLinkData,
+                          FindLinkData->CurrentInfo,
+                          StringLength,
+                          LinkName);
+
+CleanupHandle:
+    if (!NT_SUCCESS(Status) && FindDataHandle != NULL)
+    {
+        if (FindLinkData->VolumeHandle != NULL)
+            NtClose(FindLinkData->VolumeHandle);
+        if (FindLinkData->LinksInfo != NULL)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, FindLinkData->LinksInfo);
+        RtlDeleteCriticalSection(&FindDataHandle->Lock);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, FindDataHandle);
+        FindDataHandle = NULL;
+    }
+
+Cleanup:
+    if (FileHandle) NtClose(FileHandle);
+    if (NtFilePath.Buffer) RtlFreeHeap(RtlGetProcessHeap(), 0, NtFilePath.Buffer);
+
+    if (NT_SUCCESS(Status))
+    {
+        return (HANDLE)FindDataHandle;
+    }
+    else
+    {
+        BaseSetLastNTError(Status);
+        return INVALID_HANDLE_VALUE;
+    }
+}
+
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+FindNextFileNameW(IN HANDLE hFindStream,
+                  IN OUT LPDWORD StringLength,
+                  OUT PWSTR LinkName)
+{
+    PFIND_DATA_HANDLE FindDataHandle = (PFIND_DATA_HANDLE)hFindStream;
+    PFIND_LINK_DATA FindLinkData;
+    PFILE_LINK_ENTRY_INFORMATION NextEntry;
+    NTSTATUS Status;
+
+    if (hFindStream == NULL || hFindStream == INVALID_HANDLE_VALUE ||
+        FindDataHandle->Type != FindLink)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (StringLength == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlEnterCriticalSection(&FindDataHandle->Lock);
+
+    FindLinkData = FindDataHandle->u.FindLinkData;
+
+    if (FindLinkData->CurrentInfo->NextEntryOffset == 0)
+    {
+        RtlLeaveCriticalSection(&FindDataHandle->Lock);
+        SetLastError(ERROR_HANDLE_EOF);
+        return FALSE;
+    }
+
+    NextEntry = (PFILE_LINK_ENTRY_INFORMATION)((ULONG_PTR)FindLinkData->CurrentInfo +
+                                               FindLinkData->CurrentInfo->NextEntryOffset);
+
+    Status = CopyLinkName(FindLinkData, NextEntry, StringLength, LinkName);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Do not advance: an ERROR_MORE_DATA retry must get this entry */
+        RtlLeaveCriticalSection(&FindDataHandle->Lock);
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    FindLinkData->CurrentInfo = NextEntry;
+
+    RtlLeaveCriticalSection(&FindDataHandle->Lock);
+    return TRUE;
 }
 
 /* EOF */

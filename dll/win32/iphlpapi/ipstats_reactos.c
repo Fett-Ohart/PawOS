@@ -62,6 +62,31 @@ BOOL isIpEntity( HANDLE tcpFile, TDIEntityID *ent ) {
             ent->tei_entity == CO_NL_ENTITY);
 }
 
+/* Whether the entity itself reports the given ENTITY_TYPE_ID type (e.g.
+ * CO_TL_TCP for a TCP transport entity). Unlike hasArp, this queries the
+ * entity that was passed in, not the AT_ENTITY sharing its instance number. */
+static BOOL hasEntityType( HANDLE tcpFile, TDIEntityID *ent, ULONG type ) {
+    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
+    DWORD returnSize, entityType;
+
+    req.ID.toi_class                = INFO_CLASS_GENERIC;
+    req.ID.toi_type                 = INFO_TYPE_PROVIDER;
+    req.ID.toi_id                   = ENTITY_TYPE_ID;
+    req.ID.toi_entity               = *ent;
+
+    if (!DeviceIoControl( tcpFile,
+                          IOCTL_TCP_QUERY_INFORMATION_EX,
+                          &req,
+                          sizeof(req),
+                          &entityType,
+                          sizeof(entityType),
+                          &returnSize,
+                          NULL ))
+        return FALSE;
+
+    return returnSize == sizeof(entityType) && entityType == type;
+}
+
 NTSTATUS getNthIpEntity( HANDLE tcpFile, DWORD index, TDIEntityID *ent ) {
     DWORD numEntities = 0;
     DWORD numRoutes = 0;
@@ -533,69 +558,61 @@ VOID HexDump( PCHAR Data, DWORD Len ) {
 
 RouteTable *getRouteTable(void)
 {
-    RouteTable *out_route_table;
-    DWORD numRoutes = getNumRoutes(), routesAdded = 0;
-    TDIEntityID ent;
+    RouteTable *out_route_table, *bigger;
+    DWORD numEntities, numRoutes, i, j;
+    TDIEntityID *entitySet;
+    IPRouteEntry *route_set;
+    RouteEntry *route;
     HANDLE tcpFile;
     NTSTATUS status = openTcpFile(&tcpFile, FILE_READ_DATA);
-    int i;
 
     if (!NT_SUCCESS(status))
-        return 0;
+        return NULL;
 
     TRACE("GETTING ROUTE TABLE\n");
 
-    out_route_table = HeapAlloc(GetProcessHeap(), 0,
-                                sizeof(RouteTable) +
-                                (sizeof(RouteEntry) * (numRoutes - 1)));
-    if (!out_route_table) {
+    status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
+    if (!NT_SUCCESS(status)) {
         closeTcpFile(tcpFile);
         return NULL;
     }
 
-    out_route_table->numRoutes = numRoutes;
+    /* Routes come and go while we look, for instance when a VPN connects, so
+     * there has to be room for what we get and not for what was there before.
+     */
+    out_route_table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(RouteTable));
 
-    for (i = 0; routesAdded < out_route_table->numRoutes; i++) {
-        int j;
-        IPRouteEntry *route_set;
+    for (i = 0; out_route_table && i < numEntities; i++) {
+        if (!isIpEntity(tcpFile, &entitySet[i]))
+            continue;
 
-        getNthIpEntity(tcpFile, i, &ent);
+        status = tdiGetRoutesForIpEntity(tcpFile, &entitySet[i], &route_set, &numRoutes);
+        if (!NT_SUCCESS(status))
+            continue;   /* this interface has just gone */
 
-        tdiGetRoutesForIpEntity(tcpFile, &ent, &route_set, &numRoutes);
-        if (!route_set) {
-            closeTcpFile(tcpFile);
+        TRACE("%lu routes in entity %lu\n", numRoutes, i);
+
+        bigger = HeapReAlloc(GetProcessHeap(), 0, out_route_table,
+                             FIELD_OFFSET(RouteTable, routes[out_route_table->numRoutes + numRoutes + 1]));
+        if (!bigger)
             HeapFree(GetProcessHeap(), 0, out_route_table);
-            return 0;
+        out_route_table = bigger;
+
+        for (j = 0; out_route_table && j < numRoutes; j++) {
+            route = &out_route_table->routes[out_route_table->numRoutes++];
+            route->dest = route_set[j].ire_dest;
+            route->mask = route_set[j].ire_mask;
+            route->gateway = route_set[j].ire_gw;
+            route->ifIndex = route_set[j].ire_index;
+            route->metric = route_set[j].ire_metric1;
         }
 
-        TRACE("%lu routes in instance %d\n", numRoutes, i);
-#if 0
-        HexDump(route_set,
-                sizeof(IPRouteEntry) *
-                snmpInfo.ipsi_numroutes);
-#endif
-
-        for (j = 0; j < numRoutes; j++) {
-            int routeNum = j + routesAdded;
-            out_route_table->routes[routeNum].dest =
-                route_set[j].ire_dest;
-            out_route_table->routes[routeNum].mask =
-                route_set[j].ire_mask;
-            out_route_table->routes[routeNum].gateway =
-                route_set[j].ire_gw;
-            out_route_table->routes[routeNum].ifIndex =
-                route_set[j].ire_index;
-            out_route_table->routes[routeNum].metric =
-                route_set[j].ire_metric1;
-        }
-
-        if (route_set) tdiFreeThingSet(route_set);
-
-        routesAdded += numRoutes;
+        tdiFreeThingSet(route_set);
     }
 
+    tdiFreeThingSet(entitySet);
     closeTcpFile(tcpFile);
-    TRACE("status = 0x%08lx, out_route_table = 0x%p\n", status, out_route_table);
+    TRACE("out_route_table = 0x%p\n", out_route_table);
     return out_route_table;
 }
 
@@ -692,7 +709,9 @@ PMIB_IPNETTABLE getArpTable(void)
                 &returnSize);
 
             if (status == STATUS_SUCCESS) {
-                for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
+                /* A neighbor may have appeared since the sizing pass; never
+                 * copy more rows than were allocated */
+                for (TmpIdx = 0; TmpIdx < returnSize && CurrIdx < totalNumber; TmpIdx++, CurrIdx++)
                     IpArpTable->table[CurrIdx] = AdapterArpTable[TmpIdx];
                 tdiFreeThingSet(AdapterArpTable);
             }
@@ -742,7 +761,7 @@ DWORD getNumUdpEntries(void)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasEntityType(tcpFile, &entitySet[i], CL_TL_UDP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,
@@ -799,7 +818,7 @@ PVOID getUdpTable(CLASS_TABLE Class)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == CL_TL_ENTITY && hasEntityType(tcpFile, &entitySet[i], CL_TL_UDP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,
@@ -813,7 +832,9 @@ PVOID getUdpTable(CLASS_TABLE Class)
                 &returnSize);
 
             if (status == STATUS_SUCCESS) {
-                for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
+                /* A socket may have appeared since the sizing pass; never
+                 * copy more rows than were allocated */
+                for (TmpIdx = 0; TmpIdx < returnSize && CurrIdx < totalNumber; TmpIdx++, CurrIdx++)
                     CopyMemory(Add2Ptr(IpUdpTable, UdpTcpTableCall[Class].UdpOffset + UdpTcpTableCall[Class].UdpSize * CurrIdx),
                                Add2Ptr(AdapterUdpTable, UdpTcpTableCall[Class].UdpSize * TmpIdx),
                                UdpTcpTableCall[Class].UdpSize);
@@ -850,7 +871,7 @@ DWORD getNumTcpEntries(void)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasEntityType(tcpFile, &entitySet[i], CO_TL_TCP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,
@@ -907,7 +928,7 @@ PVOID getTcpTable(CLASS_TABLE Class)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == CO_TL_ENTITY && hasEntityType(tcpFile, &entitySet[i], CO_TL_TCP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,
@@ -921,7 +942,9 @@ PVOID getTcpTable(CLASS_TABLE Class)
                 &returnSize);
 
             if (status == STATUS_SUCCESS) {
-                for (TmpIdx = 0; TmpIdx < returnSize; TmpIdx++, CurrIdx++)
+                /* A connection may have appeared since the sizing pass; never
+                 * copy more rows than were allocated */
+                for (TmpIdx = 0; TmpIdx < returnSize && CurrIdx < totalNumber; TmpIdx++, CurrIdx++)
                     CopyMemory(Add2Ptr(IpTcpTable, UdpTcpTableCall[Class].TcpOffset + UdpTcpTableCall[Class].TcpSize * CurrIdx),
                                Add2Ptr(AdapterTcpTable, UdpTcpTableCall[Class].TcpSize * TmpIdx),
                                UdpTcpTableCall[Class].TcpSize);

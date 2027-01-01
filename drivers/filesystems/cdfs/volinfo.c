@@ -59,10 +59,7 @@ CdQueryFsAttributeInfo (
     _Inout_ PULONG Length
     );
 
-#ifdef __REACTOS__
-#define PFILE_FS_SECTOR_SIZE_INFORMATION PVOID
-#endif
-
+#if (NTDDI_VERSION >= NTDDI_WIN8)
 NTSTATUS
 CdQueryFsSectorSizeInfo (
     _In_ PIRP_CONTEXT IrpContext,
@@ -70,6 +67,7 @@ CdQueryFsSectorSizeInfo (
     _Out_writes_bytes_(*Length) PFILE_FS_SECTOR_SIZE_INFORMATION Buffer,
     _Inout_ PULONG Length
     );
+#endif
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, CdCommonQueryVolInfo)
@@ -77,7 +75,9 @@ CdQueryFsSectorSizeInfo (
 #pragma alloc_text(PAGE, CdQueryFsDeviceInfo)
 #pragma alloc_text(PAGE, CdQueryFsSizeInfo)
 #pragma alloc_text(PAGE, CdQueryFsVolumeInfo)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
 #pragma alloc_text(PAGE, CdQueryFsSectorSizeInfo)
+#endif
 #endif
 
 
@@ -483,8 +483,6 @@ Return Value:
 
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER( Vcb );
-
     //
     //  Fill out the fixed portion of the buffer.
     //
@@ -493,7 +491,7 @@ Return Value:
                                    FILE_READ_ONLY_VOLUME |
                                    FILE_SUPPORTS_OPEN_BY_FILE_ID;
 
-    if (FlagOn( IrpContext->Vcb->VcbState, VCB_STATE_JOLIET )) {
+    if (FlagOn( Vcb->VcbState, VCB_STATE_JOLIET )) {
 
         SetFlag( Buffer->FileSystemAttributes, FILE_UNICODE_ON_DISK );
 
@@ -610,4 +608,3 @@ Return Value:
 }
 
 #endif
-

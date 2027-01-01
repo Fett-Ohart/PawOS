@@ -110,6 +110,8 @@ PspDumpProcessInfoClassName(
         DBG_PROCESS_INFO_CLASS(ProcessGroupInformation),
         DBG_PROCESS_INFO_CLASS(ProcessConsoleHostProcess),
         DBG_PROCESS_INFO_CLASS(ProcessWindowInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessHandleInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessHandleTable),
     };
 #undef DBG_PROCESS_INFO_CLASS
 
@@ -242,14 +244,19 @@ NtQueryInformationProcess(
         return Status;
     }
 
-    if (((ProcessInformationClass == ProcessCookie) ||
-         (ProcessInformationClass == ProcessImageInformation)) &&
+    if (((ProcessInformationClass == ProcessCookie)
+#if (NTDDI_VERSION < NTDDI_VISTA)
+         || (ProcessInformationClass == ProcessImageInformation)
+#endif
+        ) &&
         (ProcessHandle != NtCurrentProcess()))
     {
         /*
          * Retrieving the process cookie is only allowed for the calling process
          * itself! XP only allows NtCurrentProcess() as process handles even if
-         * a real handle actually represents the current process.
+         * a real handle actually represents the current process. The same
+         * restriction applied to ProcessImageInformation before Vista, which
+         * relaxed it to accept any process handle.
          */
         return STATUS_INVALID_PARAMETER;
     }
@@ -273,7 +280,11 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+#else
                                                PROCESS_QUERY_INFORMATION,
+#endif
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -410,7 +421,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -455,7 +466,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -493,9 +504,6 @@ NtQueryInformationProcess(
                 break;
             }
 
-            /* Set the return length */
-            Length = sizeof(HANDLE);
-
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
                                                PROCESS_QUERY_INFORMATION,
@@ -519,6 +527,9 @@ NtQueryInformationProcess(
             }
             _SEH2_END;
 
+            if (NT_SUCCESS(Status))
+                Length = sizeof(HANDLE);
+
             /* Dereference the process */
             ObDereferenceObject(Process);
             break;
@@ -538,7 +549,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -562,6 +573,61 @@ NtQueryInformationProcess(
             _SEH2_END;
 
             /* Dereference the process */
+            ObDereferenceObject(Process);
+            break;
+        }
+
+        case ProcessHandleInformation:
+        {
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            _SEH2_TRY
+            {
+                Status = ObQueryProcessHandleInformation(Process,
+                                                         ProcessInformation,
+                                                         ProcessInformationLength,
+                                                         ReturnLength);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Process);
+            break;
+        }
+
+        /* Only the values of the handles */
+        case ProcessHandleTable:
+        {
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            _SEH2_TRY
+            {
+                Status = ObQueryProcessHandleTable(Process,
+                                                   ProcessInformation,
+                                                   ProcessInformationLength,
+                                                   ReturnLength);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
             ObDereferenceObject(Process);
             break;
         }
@@ -622,11 +688,26 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+#else
                                                PROCESS_QUERY_INFORMATION,
+#endif
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
                                                NULL);
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+            if (Status == STATUS_ACCESS_DENIED)
+            {
+                Status = ObReferenceObjectByHandle(ProcessHandle,
+                                                   PROCESS_QUERY_INFORMATION,
+                                                   PsProcessType,
+                                                   PreviousMode,
+                                                   (PVOID*)&Process,
+                                                   NULL);
+            }
+#endif
             if (!NT_SUCCESS(Status)) break;
 
             /* Enter SEH for write safety */
@@ -642,10 +723,13 @@ NtQueryInformationProcess(
                 VmCounters->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
                 VmCounters->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
                 VmCounters->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                VmCounters->PagefileUsage = Process->QuotaUsage[PsPageFile] << PAGE_SHIFT;
-                VmCounters->PeakPagefileUsage = Process->QuotaPeak[PsPageFile] << PAGE_SHIFT;
-                //VmCounters->PrivateUsage = Process->CommitCharge << PAGE_SHIFT;
-                //
+                VmCounters->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+                VmCounters->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
+                if (ProcessInformationLength == sizeof(VM_COUNTERS_EX))
+                {
+                    ((PVM_COUNTERS_EX)VmCounters)->PrivateUsage =
+                        VmCounters->PagefileUsage;
+                }
 
                 /* Set the return length */
                 Length = ProcessInformationLength;
@@ -715,7 +799,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -821,7 +905,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -853,7 +937,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -912,8 +996,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-            // FIXME: Use PROCESS_QUERY_LIMITED_INFORMATION when implemented
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -1116,13 +1199,21 @@ NtQueryInformationProcess(
             /* Set the length required and validate it */
             Length = sizeof(SECTION_IMAGE_INFORMATION);
 
-            /* Indicate success */
-            Status = STATUS_SUCCESS;
+            /* Reference the target process (Vista+ allows any handle) */
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
 
             /* Enter SEH to protect write */
             _SEH2_TRY
             {
-                MmGetImageInformation((PSECTION_IMAGE_INFORMATION)ProcessInformation);
+                Status = MmGetImageInformationProcess((PSECTION_IMAGE_INFORMATION)ProcessInformation,
+                                                      Process);
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1130,6 +1221,9 @@ NtQueryInformationProcess(
                 Status = _SEH2_GetExceptionCode();
             }
             _SEH2_END;
+
+            /* Let go of the process */
+            ObDereferenceObject(Process);
             break;
 
         case ProcessDebugObjectHandle:
@@ -1141,9 +1235,6 @@ NtQueryInformationProcess(
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
             }
-
-            /* Set the return length */
-            Length = sizeof(HANDLE);
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
@@ -1165,6 +1256,7 @@ NtQueryInformationProcess(
             {
                 /* Return debug port's handle */
                 *(PHANDLE)ProcessInformation = DebugPort;
+                Length = sizeof(HANDLE);
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1176,6 +1268,7 @@ NtQueryInformationProcess(
                 Status = _SEH2_GetExceptionCode();
             }
             _SEH2_END;
+
             break;
         }
 
@@ -1264,7 +1357,7 @@ NtQueryInformationProcess(
 
             /* Reference the process */
             Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_INFORMATION,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
                                                PsProcessType,
                                                PreviousMode,
                                                (PVOID*)&Process,
@@ -1379,6 +1472,22 @@ NtQueryInformationProcess(
         case ProcessWorkingSetWatch:
             DPRINT1("WS Watch not implemented: %lu\n", ProcessInformationClass);
             Status = STATUS_NOT_IMPLEMENTED;
+            break;
+
+        case ProcessIoPriority:
+        case ProcessTlsInformation:
+        case ProcessCycleTime:
+        case ProcessPagePriority:
+        case ProcessThreadStackAllocation:
+        case ProcessWorkingSetWatchEx:
+        case ProcessImageFileMapping:
+        case ProcessAffinityUpdateMode:
+        case ProcessMemoryAllocationMode:
+            Status = STATUS_NOT_IMPLEMENTED;
+            break;
+
+        case ProcessInstrumentationCallback:
+            Status = STATUS_INVALID_INFO_CLASS;
             break;
 
         case ProcessPooledUsageAndLimits:
@@ -2023,10 +2132,26 @@ NtSetInformationProcess(
             /* Check if it's within job affinity limits */
             if (Process->Job)
             {
-                /* Not yet implemented */
-                UNIMPLEMENTED;
-                Status = STATUS_NOT_IMPLEMENTED;
-                break;
+                PEJOB Job = Process->Job;
+                ULONG_PTR JobAffinity = 0;
+
+                KeEnterGuardedRegion();
+                ExAcquireResourceSharedLite(&Job->JobLock, TRUE);
+
+                if (Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+                {
+                    JobAffinity = Job->Affinity;
+                }
+
+                ExReleaseResourceLite(&Job->JobLock);
+                KeLeaveGuardedRegion();
+
+                if ((JobAffinity != 0) &&
+                    ((Affinity & JobAffinity) != Affinity))
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
             }
 
             /* Make sure the process isn't dying */
@@ -2309,6 +2434,122 @@ NtSetInformationProcess(
             Status = STATUS_NOT_IMPLEMENTED;
             break;
 
+        case ProcessIoPriority:
+        case ProcessTlsInformation:
+        case ProcessCycleTime:
+        case ProcessPagePriority:
+        case ProcessWorkingSetWatchEx:
+        case ProcessImageFileMapping:
+        case ProcessAffinityUpdateMode:
+        case ProcessMemoryAllocationMode:
+            Status = STATUS_NOT_IMPLEMENTED;
+            break;
+
+        case ProcessThreadStackAllocation:
+        {
+            PPS_PROCESS_STACK_ALLOCATION_INFORMATION UserStackInfo;
+            PS_PROCESS_STACK_ALLOCATION_INFORMATION StackInfo;
+            PVOID StackBase = NULL;
+            SIZE_T RegionSize, FreeSize;
+
+            if (ProcessInformationLength == sizeof(StackInfo))
+            {
+                UserStackInfo = ProcessInformation;
+            }
+            else if (ProcessInformationLength ==
+                     sizeof(StackInfo) + 4 * sizeof(ULONG))
+            {
+                UserStackInfo = (PVOID)((PUCHAR)ProcessInformation +
+                                        4 * sizeof(ULONG));
+            }
+            else
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                if (PreviousMode != KernelMode)
+                {
+                    ProbeForWrite(UserStackInfo,
+                                  sizeof(*UserStackInfo),
+                                  sizeof(ULONG_PTR));
+                }
+                StackInfo = *UserStackInfo;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            RegionSize = StackInfo.ReserveSize;
+            Status = ZwAllocateVirtualMemory(ProcessHandle,
+                                             &StackBase,
+                                             StackInfo.ZeroBits,
+                                             &RegionSize,
+                                             MEM_RESERVE,
+                                             PAGE_READWRITE);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                UserStackInfo->StackBase = StackBase;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            if (!NT_SUCCESS(Status))
+            {
+                FreeSize = 0;
+                ZwFreeVirtualMemory(ProcessHandle,
+                                    &StackBase,
+                                    &FreeSize,
+                                    MEM_RELEASE);
+            }
+            break;
+        }
+
+        case ProcessInstrumentationCallback:
+        {
+#if defined(_M_AMD64)
+            PS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION CallbackInfo;
+
+            _SEH2_TRY
+            {
+                CallbackInfo = *(PPS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION)ProcessInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            if ((CallbackInfo.Version != 0) ||
+                (CallbackInfo.Reserved != 0) ||
+                ((CallbackInfo.Callback != NULL) &&
+                 ((ULONG_PTR)CallbackInfo.Callback > (ULONG_PTR)MmHighestUserAddress)))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            InterlockedExchangePointer((PVOID volatile *)&Process->InstrumentationCallback,
+                                       CallbackInfo.Callback);
+            Status = STATUS_SUCCESS;
+#else
+            Status = STATUS_NOT_SUPPORTED;
+#endif
+            break;
+        }
+        
         /* Anything else is invalid */
         default:
 #if DBG
@@ -2325,6 +2566,530 @@ NtSetInformationProcess(
 /*
  * @implemented
  */
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+#ifndef WOW64_CONTEXT_i386
+#define WOW64_CONTEXT_i386                 0x00010000
+#define WOW64_CONTEXT_CONTROL              (WOW64_CONTEXT_i386 | 0x00000001)
+#define WOW64_CONTEXT_INTEGER              (WOW64_CONTEXT_i386 | 0x00000002)
+#define WOW64_CONTEXT_SEGMENTS             (WOW64_CONTEXT_i386 | 0x00000004)
+#define WOW64_CONTEXT_FLOATING_POINT       (WOW64_CONTEXT_i386 | 0x00000008)
+#define WOW64_CONTEXT_DEBUG_REGISTERS      (WOW64_CONTEXT_i386 | 0x00000010)
+#define WOW64_CONTEXT_EXTENDED_REGISTERS   (WOW64_CONTEXT_i386 | 0x00000020)
+
+typedef struct _WOW64_FLOATING_SAVE_AREA
+{
+    ULONG ControlWord;
+    ULONG StatusWord;
+    ULONG TagWord;
+    ULONG ErrorOffset;
+    ULONG ErrorSelector;
+    ULONG DataOffset;
+    ULONG DataSelector;
+    UCHAR RegisterArea[80];
+    ULONG Cr0NpxState;
+} WOW64_FLOATING_SAVE_AREA, *PWOW64_FLOATING_SAVE_AREA;
+
+typedef struct _WOW64_CONTEXT
+{
+    ULONG ContextFlags;
+    ULONG Dr0;
+    ULONG Dr1;
+    ULONG Dr2;
+    ULONG Dr3;
+    ULONG Dr6;
+    ULONG Dr7;
+    WOW64_FLOATING_SAVE_AREA FloatSave;
+    ULONG SegGs;
+    ULONG SegFs;
+    ULONG SegEs;
+    ULONG SegDs;
+    ULONG Edi;
+    ULONG Esi;
+    ULONG Ebx;
+    ULONG Edx;
+    ULONG Ecx;
+    ULONG Eax;
+    ULONG Ebp;
+    ULONG Eip;
+    ULONG SegCs;
+    ULONG EFlags;
+    ULONG Esp;
+    ULONG SegSs;
+    UCHAR ExtendedRegisters[512];
+} WOW64_CONTEXT;
+#endif
+
+NTSTATUS
+NTAPI
+PsGetContextThread(
+    _In_ PETHREAD Thread,
+    _Inout_ PCONTEXT ThreadContext,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+NTSTATUS
+NTAPI
+PsSetContextThread(
+    _In_ PETHREAD Thread,
+    _Inout_ PCONTEXT ThreadContext,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+NTSTATUS
+NTAPI
+PspGetContextThreadInternal(
+    _In_ PETHREAD Thread,
+    _Inout_ PCONTEXT ThreadContext,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _In_ KPROCESSOR_MODE ContextMode);
+
+NTSTATUS
+NTAPI
+PspSetContextThreadInternal(
+    _In_ PETHREAD Thread,
+    _Inout_ PCONTEXT ThreadContext,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _In_ KPROCESSOR_MODE ContextMode);
+
+static VOID
+PspWow64FpuToFxSave(
+    _Out_ PXMM_SAVE_AREA32 FxSave,
+    _In_ const WOW64_FLOATING_SAVE_AREA *FloatSave)
+{
+    ULONG Index;
+
+    FxSave->ControlWord = (USHORT)FloatSave->ControlWord;
+    FxSave->StatusWord = (USHORT)FloatSave->StatusWord;
+    FxSave->ErrorOffset = FloatSave->ErrorOffset;
+    FxSave->ErrorSelector = (USHORT)FloatSave->ErrorSelector;
+    FxSave->ErrorOpcode = (USHORT)(FloatSave->ErrorSelector >> 16);
+    FxSave->DataOffset = FloatSave->DataOffset;
+    FxSave->DataSelector = (USHORT)FloatSave->DataSelector;
+    FxSave->TagWord = 0;
+
+    for (Index = 0; Index < 8; Index++)
+    {
+        if (((FloatSave->TagWord >> (Index * 2)) & 3) != 3)
+            FxSave->TagWord |= 1 << Index;
+
+        RtlCopyMemory(&FxSave->FloatRegisters[Index],
+                      &FloatSave->RegisterArea[10 * Index],
+                      10);
+    }
+}
+
+static VOID
+PspFxSaveToWow64Fpu(
+    _Out_ PWOW64_FLOATING_SAVE_AREA FloatSave,
+    _In_ const XMM_SAVE_AREA32 *FxSave)
+{
+    ULONG Index, Tag, StackTop;
+    const M128A *Register;
+
+    FloatSave->ControlWord = FxSave->ControlWord;
+    FloatSave->StatusWord = FxSave->StatusWord;
+    FloatSave->ErrorOffset = FxSave->ErrorOffset;
+    FloatSave->ErrorSelector = FxSave->ErrorSelector |
+                               (FxSave->ErrorOpcode << 16);
+    FloatSave->DataOffset = FxSave->DataOffset;
+    FloatSave->DataSelector = FxSave->DataSelector;
+    FloatSave->Cr0NpxState = FxSave->StatusWord | 0xffff0000;
+    FloatSave->TagWord = 0xffff0000;
+    StackTop = (FxSave->StatusWord >> 11) & 7;
+
+    for (Index = 0; Index < 8; Index++)
+    {
+        RtlCopyMemory(&FloatSave->RegisterArea[10 * Index],
+                      &FxSave->FloatRegisters[Index],
+                      10);
+
+        if (!(FxSave->TagWord & (1 << Index)))
+        {
+            Tag = 3;
+        }
+        else
+        {
+            Register = &FxSave->FloatRegisters[(Index - StackTop) & 7];
+            if ((Register->High & 0x7fff) == 0x7fff)
+                Tag = 2;
+            else if (!(Register->High & 0x7fff))
+                Tag = Register->Low ? 2 : 1;
+            else
+                Tag = (Register->Low >> 63) ? 0 : 2;
+        }
+
+        FloatSave->TagWord |= Tag << (2 * Index);
+    }
+}
+
+static VOID
+PspWow64ContextToContext(
+    _Out_ PCONTEXT Context,
+    _In_ const WOW64_CONTEXT *Wow64Context)
+{
+    ULONG Flags = Wow64Context->ContextFlags & 0xffff;
+
+    RtlZeroMemory(Context, sizeof(*Context));
+    Context->ContextFlags = CONTEXT_AMD64;
+
+    if (Flags & WOW64_CONTEXT_CONTROL)
+    {
+        Context->ContextFlags |= CONTEXT_CONTROL;
+        Context->Rip = Wow64Context->Eip;
+        Context->Rsp = Wow64Context->Esp;
+        /* 32-bit code runs with these selectors only */
+        Context->SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+        Context->SegSs = KGDT64_R3_DATA | RPL_MASK;
+        Context->EFlags = Wow64Context->EFlags;
+    }
+
+    if (Flags & WOW64_CONTEXT_INTEGER)
+    {
+        Context->ContextFlags |= CONTEXT_INTEGER;
+        Context->Rax = Wow64Context->Eax;
+        Context->Rbx = Wow64Context->Ebx;
+        Context->Rcx = Wow64Context->Ecx;
+        Context->Rdx = Wow64Context->Edx;
+        Context->Rsi = Wow64Context->Esi;
+        Context->Rdi = Wow64Context->Edi;
+        Context->Rbp = Wow64Context->Ebp;
+    }
+
+    if (Flags & WOW64_CONTEXT_SEGMENTS)
+    {
+        Context->ContextFlags |= CONTEXT_SEGMENTS;
+        Context->SegDs = Wow64Context->SegDs;
+        Context->SegEs = Wow64Context->SegEs;
+        Context->SegFs = Wow64Context->SegFs;
+        Context->SegGs = Wow64Context->SegGs;
+    }
+
+    if (Flags & WOW64_CONTEXT_DEBUG_REGISTERS)
+    {
+        Context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+        Context->Dr0 = Wow64Context->Dr0;
+        Context->Dr1 = Wow64Context->Dr1;
+        Context->Dr2 = Wow64Context->Dr2;
+        Context->Dr3 = Wow64Context->Dr3;
+        Context->Dr6 = Wow64Context->Dr6;
+        Context->Dr7 = Wow64Context->Dr7;
+    }
+
+    if (Flags & WOW64_CONTEXT_EXTENDED_REGISTERS)
+    {
+        Context->ContextFlags |= CONTEXT_FLOATING_POINT;
+        RtlCopyMemory(&Context->FltSave,
+                      Wow64Context->ExtendedRegisters,
+                      sizeof(Context->FltSave));
+    }
+    else if (Flags & WOW64_CONTEXT_FLOATING_POINT)
+    {
+        Context->ContextFlags |= CONTEXT_FLOATING_POINT;
+        PspWow64FpuToFxSave(&Context->FltSave, &Wow64Context->FloatSave);
+    }
+}
+
+/*
+ * The 32-bit state a WoW64 thread left when it entered 64-bit code (a system
+ * call): wow64.dll keeps it in the thread's CPU area, TEB TlsSlots[1]
+ * (WOW64_TLS_CPURESERVED): WOW64_CPURESERVED { USHORT Flags; USHORT Machine; }
+ * followed by the WOW64_CONTEXT. Copies the control, integer and segment
+ * registers the caller asked for.
+ */
+static BOOLEAN
+PspGetWow64SavedContext(
+    _In_ PETHREAD Thread,
+    _Inout_ PWOW64_CONTEXT Wow64Context,
+    _In_ ULONG Wow64Flags)
+{
+    struct
+    {
+        USHORT Flags;
+        USHORT Machine;
+        WOW64_CONTEXT Context;
+    } *CpuArea;
+    WOW64_CONTEXT Saved;
+    PTEB Teb = Thread->Tcb.Teb;
+    KAPC_STATE ApcState;
+    BOOLEAN Found = FALSE;
+
+    if (!Teb)
+        return FALSE;
+
+    KeStackAttachProcess(&THREAD_TO_PROCESS(Thread)->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        ProbeForRead(&Teb->TlsSlots[1], sizeof(PVOID), sizeof(PVOID));
+        CpuArea = Teb->TlsSlots[1];
+        if (CpuArea)
+        {
+            ProbeForRead(CpuArea, sizeof(*CpuArea), sizeof(ULONG));
+            if (CpuArea->Machine == IMAGE_FILE_MACHINE_I386)
+            {
+                RtlCopyMemory(&Saved, &CpuArea->Context, sizeof(Saved));
+                Found = TRUE;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Found = FALSE;
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    /* Nothing saved yet: the thread has not made a system call */
+    if (!Found || (Saved.ContextFlags & WOW64_CONTEXT_i386) != WOW64_CONTEXT_i386)
+        return FALSE;
+
+    Wow64Flags &= 0xffff;
+    if (Wow64Flags & WOW64_CONTEXT_CONTROL)
+    {
+        Wow64Context->Eip = Saved.Eip;
+        Wow64Context->Esp = Saved.Esp;
+        Wow64Context->Ebp = Saved.Ebp;
+        Wow64Context->SegCs = Saved.SegCs;
+        Wow64Context->SegSs = Saved.SegSs;
+        Wow64Context->EFlags = Saved.EFlags;
+    }
+
+    if (Wow64Flags & WOW64_CONTEXT_INTEGER)
+    {
+        Wow64Context->Ebp = Saved.Ebp;
+        Wow64Context->Eax = Saved.Eax;
+        Wow64Context->Ebx = Saved.Ebx;
+        Wow64Context->Ecx = Saved.Ecx;
+        Wow64Context->Edx = Saved.Edx;
+        Wow64Context->Esi = Saved.Esi;
+        Wow64Context->Edi = Saved.Edi;
+    }
+
+    if (Wow64Flags & WOW64_CONTEXT_SEGMENTS)
+    {
+        Wow64Context->SegDs = Saved.SegDs;
+        Wow64Context->SegEs = Saved.SegEs;
+        Wow64Context->SegFs = Saved.SegFs;
+        Wow64Context->SegGs = Saved.SegGs;
+    }
+
+    /* A floating point state set while in the call, not loaded yet */
+    if ((Saved.ContextFlags & WOW64_CONTEXT_EXTENDED_REGISTERS) == WOW64_CONTEXT_EXTENDED_REGISTERS)
+    {
+        if (Wow64Flags & (WOW64_CONTEXT_FLOATING_POINT & 0xffff))
+            PspFxSaveToWow64Fpu(&Wow64Context->FloatSave, (PXMM_SAVE_AREA32)Saved.ExtendedRegisters);
+        if (Wow64Flags & (WOW64_CONTEXT_EXTENDED_REGISTERS & 0xffff))
+            RtlCopyMemory(Wow64Context->ExtendedRegisters, Saved.ExtendedRegisters,
+                          sizeof(Saved.ExtendedRegisters));
+    }
+
+    return TRUE;
+}
+
+/* WOW64_CPURESERVED.Flags: the 32-bit context in the CPU area was changed */
+#define PSP_WOW64_CPURESERVED_FLAG_RESET_STATE 1
+/* ... and its integer registers too: Eax is not the result of the call */
+#define PSP_WOW64_CPURESERVED_FLAG_RESET_INTEGER 2
+
+/*
+ * Set the 32-bit state of a WoW64 thread that is in 64-bit code (a system
+ * call): it goes to the thread's CPU area with the RESET_STATE flag, and
+ * KiWow64SystemCall32 (wow64.dll) loads it when the call returns, as on
+ * Windows. FxSave, if given, is the new x87/SSE state. Returns FALSE if the
+ * thread has no CPU area yet: it has not run any 32-bit code.
+ */
+static BOOLEAN
+PspSetWow64SavedContext(
+    _In_ PETHREAD Thread,
+    _In_ const WOW64_CONTEXT *Wow64Context,
+    _In_opt_ const XMM_SAVE_AREA32 *FxSave)
+{
+    struct
+    {
+        USHORT Flags;
+        USHORT Machine;
+        WOW64_CONTEXT Context;
+    } *CpuArea;
+    ULONG Flags = Wow64Context->ContextFlags & 0xffff;
+    PTEB Teb = Thread->Tcb.Teb;
+    KAPC_STATE ApcState;
+    BOOLEAN Done = FALSE;
+
+    if (!Teb)
+        return FALSE;
+
+    KeStackAttachProcess(&THREAD_TO_PROCESS(Thread)->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        ProbeForRead(&Teb->TlsSlots[1], sizeof(PVOID), sizeof(PVOID));
+        CpuArea = Teb->TlsSlots[1];
+        if (CpuArea)
+        {
+            ProbeForWrite(CpuArea, sizeof(*CpuArea), sizeof(ULONG));
+            if (CpuArea->Machine == IMAGE_FILE_MACHINE_I386 &&
+                (CpuArea->Context.ContextFlags & WOW64_CONTEXT_i386) == WOW64_CONTEXT_i386)
+            {
+                if (Flags & WOW64_CONTEXT_CONTROL)
+                {
+                    CpuArea->Context.Eip = Wow64Context->Eip;
+                    CpuArea->Context.Esp = Wow64Context->Esp;
+                    CpuArea->Context.Ebp = Wow64Context->Ebp;
+                    CpuArea->Context.EFlags = (Wow64Context->EFlags & EFLAGS_USER_SANITIZE) |
+                                              EFLAGS_INTERRUPT_MASK;
+                }
+
+                if (Flags & WOW64_CONTEXT_INTEGER)
+                {
+                    CpuArea->Context.Eax = Wow64Context->Eax;
+                    CpuArea->Context.Ebx = Wow64Context->Ebx;
+                    CpuArea->Context.Ecx = Wow64Context->Ecx;
+                    CpuArea->Context.Edx = Wow64Context->Edx;
+                    CpuArea->Context.Esi = Wow64Context->Esi;
+                    CpuArea->Context.Edi = Wow64Context->Edi;
+                    CpuArea->Context.Ebp = Wow64Context->Ebp;
+                    CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_INTEGER;
+                }
+
+                /* The selectors of 32-bit code are fixed (CS 0x23, FS 0x53...) */
+
+                if (FxSave)
+                {
+                    RtlCopyMemory(CpuArea->Context.ExtendedRegisters, FxSave, sizeof(*FxSave));
+                    CpuArea->Context.ContextFlags |= WOW64_CONTEXT_EXTENDED_REGISTERS;
+                }
+
+                /* The debug registers are not in the CPU area */
+                if ((Flags & (WOW64_CONTEXT_CONTROL | WOW64_CONTEXT_INTEGER) & 0xffff) || FxSave)
+                    CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_STATE;
+                Done = TRUE;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Done = FALSE;
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    return Done;
+}
+
+/*
+ * A new WoW64 thread that starts with a start thunk of the 32-bit kernel32 is
+ * at the 64-bit counterpart of the thunk, with the start routine in rcx and its
+ * parameter in rdx, until wow64.dll translates that to the thunk, eax and ebx.
+ */
+static BOOLEAN
+PspIsWow64ThreadAtStartThunk(
+    _In_ PETHREAD Thread,
+    _In_ const CONTEXT *Context)
+{
+    return (Context->SegCs == (KGDT64_R3_CODE | RPL_MASK)) &&
+           (Context->Rip == (ULONG_PTR)Thread->StartAddress);
+}
+
+/*
+ * Set the 32-bit state of such a thread. NativeContext is its current context,
+ * Context the new one. With another eip than the one of the thread, it does not
+ * start with the thunk but right there, in 32-bit code.
+ */
+static VOID
+PspSetWow64StartContext(
+    _Inout_ PCONTEXT Context,
+    _In_ const CONTEXT *NativeContext)
+{
+    BOOLEAN Control = (Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL;
+    BOOLEAN Integer = (Context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER;
+
+    /* The selectors of 32-bit code are fixed */
+    Context->ContextFlags &= ~(CONTEXT_SEGMENTS & ~CONTEXT_AMD64);
+
+    if (!Control || (Context->Rip == (ULONG)NativeContext->Rip))
+    {
+        if (Control)
+        {
+            Context->Rip = NativeContext->Rip;
+            Context->SegCs = NativeContext->SegCs;
+            Context->SegSs = NativeContext->SegSs;
+        }
+
+        if (Integer)
+        {
+            Context->Rcx = Context->Rax;
+            Context->Rdx = Context->Rbx;
+        }
+    }
+    else if (!Integer)
+    {
+        /* Keep the registers, but where 32-bit code expects them */
+        Context->ContextFlags |= CONTEXT_INTEGER;
+        Context->Rax = NativeContext->Rcx;
+        Context->Rbx = NativeContext->Rdx;
+        Context->Rcx = 0;
+        Context->Rdx = 0;
+        Context->Rsi = 0;
+        Context->Rdi = 0;
+        Context->Rbp = 0;
+    }
+}
+
+static VOID
+PspContextToWow64Context(
+    _Out_ PWOW64_CONTEXT Wow64Context,
+    _In_ const CONTEXT *Context,
+    _In_ ULONG Wow64Flags)
+{
+    ULONG Flags = Wow64Flags & 0xffff;
+
+    RtlZeroMemory(Wow64Context, sizeof(*Wow64Context));
+    Wow64Context->ContextFlags = WOW64_CONTEXT_i386 | Flags;
+
+    if (Flags & WOW64_CONTEXT_CONTROL)
+    {
+        Wow64Context->Eip = (ULONG)Context->Rip;
+        Wow64Context->Esp = (ULONG)Context->Rsp;
+        Wow64Context->SegCs = Context->SegCs;
+        Wow64Context->SegSs = Context->SegSs;
+        Wow64Context->EFlags = Context->EFlags;
+    }
+
+    if (Flags & WOW64_CONTEXT_INTEGER)
+    {
+        Wow64Context->Eax = (ULONG)Context->Rax;
+        Wow64Context->Ebx = (ULONG)Context->Rbx;
+        Wow64Context->Ecx = (ULONG)Context->Rcx;
+        Wow64Context->Edx = (ULONG)Context->Rdx;
+        Wow64Context->Esi = (ULONG)Context->Rsi;
+        Wow64Context->Edi = (ULONG)Context->Rdi;
+        Wow64Context->Ebp = (ULONG)Context->Rbp;
+    }
+
+    if (Flags & WOW64_CONTEXT_SEGMENTS)
+    {
+        Wow64Context->SegDs = Context->SegDs;
+        Wow64Context->SegEs = Context->SegEs;
+        Wow64Context->SegFs = Context->SegFs;
+        Wow64Context->SegGs = Context->SegGs;
+    }
+
+    if (Flags & WOW64_CONTEXT_DEBUG_REGISTERS)
+    {
+        Wow64Context->Dr0 = (ULONG)Context->Dr0;
+        Wow64Context->Dr1 = (ULONG)Context->Dr1;
+        Wow64Context->Dr2 = (ULONG)Context->Dr2;
+        Wow64Context->Dr3 = (ULONG)Context->Dr3;
+        Wow64Context->Dr6 = (ULONG)Context->Dr6;
+        Wow64Context->Dr7 = (ULONG)Context->Dr7;
+    }
+
+    if (Flags & WOW64_CONTEXT_FLOATING_POINT)
+        PspFxSaveToWow64Fpu(&Wow64Context->FloatSave, &Context->FltSave);
+
+    if (Flags & WOW64_CONTEXT_EXTENDED_REGISTERS)
+        RtlCopyMemory(Wow64Context->ExtendedRegisters,
+                      &Context->FltSave,
+                      sizeof(Context->FltSave));
+}
+#endif
+
 NTSTATUS
 NTAPI
 NtSetInformationThread(
@@ -2361,6 +3126,102 @@ NtSetInformationThread(
     /* Check what kind of information class this is */
     switch (ThreadInformationClass)
     {
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+        case ThreadWow64Context:
+        {
+            WOW64_CONTEXT Wow64Context;
+            CONTEXT Context;
+            CONTEXT NativeContext;
+
+            if (ThreadInformationLength != sizeof(Wow64Context))
+                return STATUS_INFO_LENGTH_MISMATCH;
+
+            _SEH2_TRY
+            {
+                if (PreviousMode != KernelMode)
+                    ProbeForRead(ThreadInformation, sizeof(Wow64Context), sizeof(ULONG));
+                RtlCopyMemory(&Wow64Context, ThreadInformation, sizeof(Wow64Context));
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            }
+            _SEH2_END;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            if (Thread->SystemThread)
+            {
+                Status = STATUS_INVALID_HANDLE;
+            }
+            else if (!THREAD_TO_PROCESS(Thread)->Wow64Process)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else
+            {
+                RtlZeroMemory(&NativeContext, sizeof(NativeContext));
+                NativeContext.ContextFlags = CONTEXT_CONTROL |
+                                             CONTEXT_INTEGER |
+                                             CONTEXT_FLOATING_POINT;
+                Status = PspGetContextThreadInternal(Thread,
+                                                     &NativeContext,
+                                                     KernelMode,
+                                                     UserMode);
+                if (NT_SUCCESS(Status))
+                {
+                    PXMM_SAVE_AREA32 FxSave = NULL;
+
+                    PspWow64ContextToContext(&Context, &Wow64Context);
+
+                    /* The x87 part alone replaces that of the current state */
+                    if ((Wow64Context.ContextFlags & WOW64_CONTEXT_EXTENDED_REGISTERS) ==
+                        WOW64_CONTEXT_EXTENDED_REGISTERS)
+                    {
+                        FxSave = &Context.FltSave;
+                    }
+                    else if ((Wow64Context.ContextFlags & WOW64_CONTEXT_FLOATING_POINT) ==
+                             WOW64_CONTEXT_FLOATING_POINT)
+                    {
+                        FxSave = &Context.FltSave;
+                        RtlCopyMemory(FxSave, &NativeContext.FltSave, sizeof(*FxSave));
+                        PspWow64FpuToFxSave(FxSave, &Wow64Context.FloatSave);
+                    }
+
+                    if (PspIsWow64ThreadAtStartThunk(Thread, &NativeContext))
+                    {
+                        PspSetWow64StartContext(&Context, &NativeContext);
+                    }
+                    else if (NativeContext.SegCs == (KGDT64_R3_CODE | RPL_MASK))
+                    {
+                        /* In 64-bit code: the thread is in a system call. Its
+                           32-bit state is in the CPU area until the call returns.
+                           Without one it has not run 32-bit code yet. */
+                        PspSetWow64SavedContext(Thread, &Wow64Context, FxSave);
+                        Context.ContextFlags &= CONTEXT_AMD64 |
+                                                CONTEXT_DEBUG_REGISTERS;
+                    }
+
+                    if (Context.ContextFlags & ~CONTEXT_AMD64)
+                        Status = PspSetContextThreadInternal(Thread,
+                                                            &Context,
+                                                            KernelMode,
+                                                            UserMode);
+                }
+            }
+
+            ObDereferenceObject(Thread);
+            return Status;
+        }
+#endif
+
         /* Thread priority */
         case ThreadPriority:
         {
@@ -2531,7 +3392,7 @@ NtSetInformationThread(
                 break;
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = (PEPROCESS)Thread->ThreadsProcess;
 
             /* Try to acquire rundown */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
@@ -2539,6 +3400,9 @@ NtSetInformationThread(
                 /* Lock it */
                 KeEnterCriticalRegion();
                 ExAcquirePushLockShared(&Process->ProcessLock);
+
+                if (Affinity == ~(KAFFINITY)0)
+                    Affinity = Process->Pcb.Affinity;
 
                 /* Combine masks */
                 CombinedAffinity = Affinity & Process->Pcb.Affinity;
@@ -2655,12 +3519,42 @@ NtSetInformationThread(
             break;
         }
 
+        case ThreadEnableAlignmentFaultFixup:
+        {
+            BOOLEAN EnableFixup;
+
+            _SEH2_TRY
+            {
+                EnableFixup = *(PUCHAR)ThreadInformation != 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            Thread->Tcb.AutoAlignment = EnableFixup;
+            ObDereferenceObject(Thread);
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
         case ThreadIdealProcessor:
         {
-            ULONG_PTR IdealProcessor;
+            ULONG IdealProcessor;
 
             /* Check buffer length */
-            if (ThreadInformationLength != sizeof(ULONG_PTR))
+            if (ThreadInformationLength != sizeof(ULONG))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
@@ -2670,7 +3564,7 @@ NtSetInformationThread(
             _SEH2_TRY
             {
                 /* Get the priority */
-                IdealProcessor = *(PULONG_PTR)ThreadInformation;
+                IdealProcessor = *(PULONG)ThreadInformation;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -2681,7 +3575,7 @@ NtSetInformationThread(
             _SEH2_END;
 
             /* Validate it */
-            if (IdealProcessor > MAXIMUM_PROCESSORS)
+            if (IdealProcessor >= MAXIMUM_PROCESSORS)
             {
                 /* Fail */
                 Status = STATUS_INVALID_PARAMETER;
@@ -2699,8 +3593,8 @@ NtSetInformationThread(
                 break;
 
             /* Set the ideal */
-            Status = KeSetIdealProcessorThread(&Thread->Tcb,
-                                               (CCHAR)IdealProcessor);
+            KeSetIdealProcessorThread(&Thread->Tcb, (CCHAR)IdealProcessor);
+            Status = STATUS_SUCCESS;
 
             /* Get the TEB and protect the thread */
             Teb = Thread->Tcb.Teb;
@@ -2718,12 +3612,51 @@ NtSetInformationThread(
             break;
         }
 
+        case ThreadIdealProcessorEx:
+        {
+            PROCESSOR_NUMBER ProcessorNumber;
+
+            _SEH2_TRY
+            {
+                ProcessorNumber = *(PPROCESSOR_NUMBER)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            if (ProcessorNumber.Group != 0 ||
+                ProcessorNumber.Reserved != 0 ||
+                ProcessorNumber.Number >= MAXIMUM_PROCESSORS)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            KeSetIdealProcessorThread(&Thread->Tcb,
+                                      (CCHAR)ProcessorNumber.Number);
+            ObDereferenceObject(Thread);
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
         case ThreadPriorityBoost:
         {
-            ULONG_PTR DisableBoost;
+            ULONG DisableBoost;
 
             /* Check buffer length */
-            if (ThreadInformationLength != sizeof(ULONG_PTR))
+            if (ThreadInformationLength != sizeof(ULONG))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
@@ -2733,7 +3666,7 @@ NtSetInformationThread(
             _SEH2_TRY
             {
                 /* Get the priority */
-                DisableBoost = *(PULONG_PTR)ThreadInformation;
+                DisableBoost = *(PULONG)ThreadInformation;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -2807,7 +3740,7 @@ NtSetInformationThread(
             }
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = (PEPROCESS)Thread->ThreadsProcess;
 
             /* Loop the threads */
             ProcThread = PsGetNextProcessThread(Process, NULL);
@@ -3081,6 +4014,153 @@ NtQueryInformationThread(
     /* Check what kind of information class this is */
     switch (ThreadInformationClass)
     {
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+        case ThreadWow64Context:
+        {
+            WOW64_CONTEXT Wow64Context;
+            CONTEXT Context;
+            ULONG Wow64Flags;
+
+            Length = sizeof(Wow64Context);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                if (PreviousMode != KernelMode)
+                {
+                    ProbeForRead(ThreadInformation, sizeof(ULONG), sizeof(ULONG));
+                    ProbeForWrite(ThreadInformation, Length, sizeof(ULONG));
+                }
+                Wow64Flags = ((PWOW64_CONTEXT)ThreadInformation)->ContextFlags;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            }
+            _SEH2_END;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_GET_CONTEXT,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            if (Thread->SystemThread)
+            {
+                Status = STATUS_INVALID_HANDLE;
+            }
+            else if (!THREAD_TO_PROCESS(Thread)->Wow64Process)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else
+            {
+                RtlZeroMemory(&Context, sizeof(Context));
+                Context.ContextFlags = CONTEXT_CONTROL |
+                    (Wow64Flags & (CONTEXT_INTEGER |
+                                   CONTEXT_SEGMENTS |
+                                   CONTEXT_DEBUG_REGISTERS));
+                if (Wow64Flags & (WOW64_CONTEXT_FLOATING_POINT |
+                                  WOW64_CONTEXT_EXTENDED_REGISTERS))
+                {
+                    Context.ContextFlags |= CONTEXT_FLOATING_POINT;
+                }
+
+                Status = PspGetContextThreadInternal(Thread,
+                                                     &Context,
+                                                     KernelMode,
+                                                     UserMode);
+                if (NT_SUCCESS(Status))
+                {
+                    PspContextToWow64Context(&Wow64Context, &Context, Wow64Flags);
+                    if (Context.SegCs == (KGDT64_R3_CODE | RPL_MASK) &&
+                        PspGetWow64SavedContext(Thread, &Wow64Context, Wow64Flags))
+                    {
+                        /* In a system call: the 32-bit state it left */
+                    }
+                    else if (Context.SegCs == (KGDT64_R3_CODE | RPL_MASK))
+                    {
+                        if (Wow64Flags & WOW64_CONTEXT_CONTROL)
+                        {
+                            Wow64Context.SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+                            Wow64Context.SegSs = KGDT64_R3_DATA | RPL_MASK;
+                            Wow64Context.EFlags = 0x202;
+                        }
+
+                        if (Wow64Flags & (WOW64_CONTEXT_INTEGER & 0xffff))
+                        {
+                            if (PspIsWow64ThreadAtStartThunk(Thread, &Context))
+                            {
+                                Wow64Context.Eax = (ULONG)Context.Rcx;
+                                Wow64Context.Ebx = (ULONG)Context.Rdx;
+
+                                /* The first thread gets the PEB: the 32-bit one */
+                                if (Context.Rdx == (ULONG_PTR)THREAD_TO_PROCESS(Thread)->Peb)
+                                    Wow64Context.Ebx += ROUND_TO_PAGES(sizeof(PEB));
+                            }
+
+                            Wow64Context.Ebp = 0;
+                            Wow64Context.Ecx = 0;
+                            Wow64Context.Edx = 0;
+                            Wow64Context.Esi = 0;
+                            Wow64Context.Edi = 0;
+                        }
+
+                        if (Wow64Flags & WOW64_CONTEXT_SEGMENTS)
+                        {
+                            Wow64Context.SegDs = KGDT64_R3_DATA | RPL_MASK;
+                            Wow64Context.SegEs = KGDT64_R3_DATA | RPL_MASK;
+                            Wow64Context.SegFs = KGDT64_R3_CMTEB | RPL_MASK;
+                            Wow64Context.SegGs = KGDT64_R3_DATA | RPL_MASK;
+                        }
+
+                        if (Wow64Flags & WOW64_CONTEXT_FLOATING_POINT)
+                        {
+                            RtlZeroMemory(&Wow64Context.FloatSave,
+                                          sizeof(Wow64Context.FloatSave));
+                            Wow64Context.FloatSave.ControlWord = 0x27f;
+                            Wow64Context.FloatSave.TagWord = 0xffff;
+                        }
+
+                        if (Wow64Flags & WOW64_CONTEXT_EXTENDED_REGISTERS)
+                        {
+                            PXMM_SAVE_AREA32 FxSave;
+
+                            RtlZeroMemory(Wow64Context.ExtendedRegisters,
+                                          sizeof(Wow64Context.ExtendedRegisters));
+                            FxSave = (PXMM_SAVE_AREA32)Wow64Context.ExtendedRegisters;
+                            FxSave->ControlWord = 0x27f;
+                            FxSave->TagWord = 0xff;
+                            FxSave->MxCsr = 0x1f80;
+                        }
+                    }
+                }
+            }
+
+            ObDereferenceObject(Thread);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                RtlCopyMemory(ThreadInformation, &Wow64Context, Length);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
+#endif
+
         /* Basic thread information */
         case ThreadBasicInformation:
         {
@@ -3097,12 +4177,26 @@ NtQueryInformationThread(
             }
 
             /* Reference the thread */
-            Status = ObReferenceObjectByHandle(ThreadHandle,
-                                               THREAD_QUERY_LIMITED_INFORMATION,
-                                               PsThreadType,
-                                               PreviousMode,
-                                               (PVOID*)&Thread,
-                                               NULL);
+            if ((ThreadHandle == NtCurrentThread()) ||
+                ((ULONG_PTR)ThreadHandle == (ULONG_PTR)(ULONG)-2))
+            {
+                Thread = PsGetCurrentThread();
+                ObReferenceObject(Thread);
+                Status = STATUS_SUCCESS;
+            }
+            else
+            {
+                Status = ObReferenceObjectByHandle(ThreadHandle,
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                                                   THREAD_QUERY_LIMITED_INFORMATION,
+#else
+                                                   THREAD_QUERY_INFORMATION,
+#endif
+                                                   PsThreadType,
+                                                   PreviousMode,
+                                                   (PVOID*)&Thread,
+                                                   NULL);
+            }
             if (!NT_SUCCESS(Status))
                 break;
 
@@ -3113,7 +4207,11 @@ NtQueryInformationThread(
                 ThreadBasicInfo->ExitStatus = Thread->ExitStatus;
                 ThreadBasicInfo->TebBaseAddress = (PVOID)Thread->Tcb.Teb;
                 ThreadBasicInfo->ClientId = Thread->Cid;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity.Mask;
+#else
                 ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity;
+#endif
                 ThreadBasicInfo->Priority = Thread->Tcb.Priority;
                 ThreadBasicInfo->BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
             }
@@ -3218,6 +4316,46 @@ NtQueryInformationThread(
             _SEH2_END;
 
             /* Dereference the thread */
+            ObDereferenceObject(Thread);
+            break;
+        }
+
+        case ThreadIdealProcessorEx:
+        {
+            PPROCESSOR_NUMBER ProcessorNumber = ThreadInformation;
+
+            Length = sizeof(*ProcessorNumber);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                                               THREAD_QUERY_LIMITED_INFORMATION,
+#else
+                                               THREAD_QUERY_INFORMATION,
+#endif
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                ProcessorNumber->Group = 0;
+                ProcessorNumber->Number = Thread->Tcb.IdealProcessor;
+                ProcessorNumber->Reserved = 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
             ObDereferenceObject(Thread);
             break;
         }
@@ -3525,7 +4663,9 @@ NtQueryInformationThread(
         {
             PUNICODE_STRING ThreadName;
 
-            /* Reference the thread */
+            /* Reference the thread. Querying a thread name only requires
+             * THREAD_QUERY_LIMITED_INFORMATION on Windows (reading a name is
+             * benign), so accept the limited right here. */
             Status = ObReferenceObjectByHandle(ThreadHandle,
                                                THREAD_QUERY_LIMITED_INFORMATION,
                                                PsThreadType,
@@ -3568,7 +4708,12 @@ NtQueryInformationThread(
                 }
                 else
                 {
-                    RtlInitEmptyUnicodeString(&NameInfo->ThreadName, NULL, 0);
+                    /* Even for an empty name, Windows points the string buffer
+                     * right past the returned UNICODE_STRING (it does not leave
+                     * it NULL), so mirror the non-empty branch with a zero length. */
+                    NameInfo->ThreadName.Length =
+                    NameInfo->ThreadName.MaximumLength = 0;
+                    NameInfo->ThreadName.Buffer = (PWCH)(&NameInfo->ThreadName + 1);
                 }
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -3585,6 +4730,229 @@ NtQueryInformationThread(
             break;
         }
 #endif /* (NTDDI_VERSION >= NTDDI_WIN10_RS1) || defined(__REACTOS__) */
+
+        /* Single ULONG values */
+        case ThreadIoPriority:
+        case ThreadPagePriority:
+        case ThreadActualBasePriority:
+        case ThreadCpuAccountingInformation:
+        case ThreadSuspendCount:
+        case ThreadHeterogeneousCpuPolicy:
+        case ThreadDynamicCodePolicyInfo:
+        case ThreadExplicitCaseSensitivity:
+        case ThreadSubsystemInformation:
+        {
+            ULONG Value;
+
+            Length = sizeof(ULONG);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               (ThreadInformationClass == ThreadCpuAccountingInformation) ?
+                                                   THREAD_QUERY_INFORMATION : THREAD_QUERY_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            switch (ThreadInformationClass)
+            {
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                case ThreadIoPriority:
+                    Value = Thread->ThreadIoPriority;
+                    break;
+
+                case ThreadPagePriority:
+                    Value = Thread->ThreadPagePriority;
+                    break;
+#else
+                /* The NT 5.2 ETHREAD has no priority fields; every thread
+                 * keeps the defaults it would have started with. */
+                case ThreadIoPriority:
+                    Value = IoPriorityNormal;
+                    break;
+
+                case ThreadPagePriority:
+                    Value = 5; // MEMORY_PRIORITY_NORMAL
+                    break;
+#endif
+
+                case ThreadActualBasePriority:
+                    Value = Thread->Tcb.BasePriority;
+                    break;
+
+                case ThreadSuspendCount:
+                    Value = (UCHAR)Thread->Tcb.SuspendCount;
+                    break;
+
+                /* No CPU rate accounting, heterogeneous scheduling policy
+                 * (KHeteroCpuPolicyAll), dynamic code opt-out or explicit
+                 * case sensitivity; every thread is a Win32 thread. */
+                default:
+                    Value = 0;
+                    break;
+            }
+
+            _SEH2_TRY
+            {
+                *(PULONG)ThreadInformation = Value;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+
+        case ThreadCycleTime:
+        {
+            PTHREAD_CYCLE_TIME_INFORMATION CycleTimeInfo = ThreadInformation;
+            ULONG64 Accumulated, CycleStamp;
+
+            Length = sizeof(*CycleTimeInfo);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_QUERY_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            /* Like Windows, include the cycles of the current quantum */
+            Accumulated = KeQueryTotalCycleTimeThread(&Thread->Tcb, &CycleStamp);
+
+            _SEH2_TRY
+            {
+                CycleTimeInfo->AccumulatedCycles = Accumulated;
+                CycleTimeInfo->CurrentCycleCount = CycleStamp;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+
+        case ThreadGroupInformation:
+        case ThreadActualGroupAffinity:
+        {
+            PGROUP_AFFINITY GroupAffinity = ThreadInformation;
+
+            Length = sizeof(*GroupAffinity);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_QUERY_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                RtlZeroMemory(GroupAffinity, sizeof(*GroupAffinity));
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                GroupAffinity->Mask = Thread->Tcb.Affinity.Mask;
+                GroupAffinity->Group = Thread->Tcb.Affinity.Group;
+#else
+                GroupAffinity->Mask = Thread->Tcb.Affinity;
+#endif
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+
+        case ThreadSelectedCpuSets:
+        {
+            /* CPU sets are not supported, so no thread has any selected */
+            Length = 0;
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_QUERY_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (NT_SUCCESS(Status))
+                ObDereferenceObject(Thread);
+            break;
+        }
+
+        case ThreadSystemThreadInformation:
+        {
+            PSYSTEM_THREAD_INFORMATION ThreadInfo = ThreadInformation;
+
+            Length = sizeof(*ThreadInfo);
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_QUERY_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                RtlZeroMemory(ThreadInfo, sizeof(*ThreadInfo));
+                ThreadInfo->KernelTime.QuadPart = UInt32x32To64(Thread->Tcb.KernelTime, KeMaximumIncrement);
+                ThreadInfo->UserTime.QuadPart = UInt32x32To64(Thread->Tcb.UserTime, KeMaximumIncrement);
+                ThreadInfo->CreateTime.QuadPart = Thread->CreateTime.QuadPart;
+                ThreadInfo->WaitTime = Thread->Tcb.WaitTime;
+                ThreadInfo->StartAddress = Thread->StartAddress;
+                ThreadInfo->ClientId = Thread->Cid;
+                ThreadInfo->Priority = Thread->Tcb.Priority;
+                ThreadInfo->BasePriority = Thread->Tcb.BasePriority;
+                ThreadInfo->ContextSwitches = Thread->Tcb.ContextSwitches;
+                ThreadInfo->ThreadState = Thread->Tcb.State;
+                ThreadInfo->WaitReason = Thread->Tcb.WaitReason;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
 
         /* Anything else */
         default:

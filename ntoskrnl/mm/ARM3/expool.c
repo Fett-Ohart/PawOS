@@ -94,6 +94,151 @@ ExpEncodePoolLink(IN PLIST_ENTRY Link)
     return (PLIST_ENTRY)((ULONG_PTR)Link | 1);
 }
 
+#if DBG
+//
+// Pool free-history ring buffer.
+//
+// When ExpCheckPoolHeader / ExpCheckPoolLinks detects pool corruption,
+// the producer (the freer or allocator that overran the header of an
+// adjacent block) is usually long gone -- only the consistency walk's
+// stack is live. Record every free in a small ring so the kdb log
+// shows which recent freer is closest in address to the corrupt block;
+// in practice that is the corruptor or its immediate neighbour.
+//
+// Always emitted in DBG so the helper is callable from header / link
+// validators. The ring is small (POOL_BLOCK_SIZE-aligned, ~2 KB) and
+// not consulted on the success path.
+//
+
+#define EXP_FREE_HISTORY_SIZE 128
+
+typedef struct _EXP_FREE_HISTORY_ENTRY
+{
+    ULONG  Sequence;
+    PVOID  Block;
+    ULONG  Tag;
+    USHORT BlockSize;
+    PVOID  Caller;
+} EXP_FREE_HISTORY_ENTRY, *PEXP_FREE_HISTORY_ENTRY;
+
+static volatile LONG ExpFreeHistoryIndex = -1;
+static EXP_FREE_HISTORY_ENTRY ExpFreeHistory[EXP_FREE_HISTORY_SIZE];
+
+static
+VOID
+ExpRecordPoolFree(
+    _In_ PVOID Block,
+    _In_ ULONG Tag,
+    _In_ USHORT BlockSize,
+    _In_ PVOID Caller)
+{
+    LONG Sequence;
+    PEXP_FREE_HISTORY_ENTRY Entry;
+
+    Sequence = InterlockedIncrement(&ExpFreeHistoryIndex);
+    Entry = &ExpFreeHistory[Sequence & (EXP_FREE_HISTORY_SIZE - 1)];
+
+    Entry->Sequence  = (ULONG)Sequence;
+    Entry->Block     = Block;
+    Entry->Tag       = Tag;
+    Entry->BlockSize = BlockSize;
+    Entry->Caller    = Caller;
+}
+
+VOID
+NTAPI
+ExpDumpRecentPoolFrees(
+    _In_opt_ PVOID NearBlock)
+{
+    LONG i, Head;
+    PEXP_FREE_HISTORY_ENTRY Entry;
+    BOOLEAN NearHit;
+
+    Head = ExpFreeHistoryIndex;
+    if (Head < 0) return;
+
+    DPRINT1("Recent ExFreePoolWithTag calls (newest first, ** = within "
+            "64KiB of %p):\n", NearBlock);
+    for (i = 0; i < EXP_FREE_HISTORY_SIZE; i++)
+    {
+        LONG Idx = (Head - i) & (EXP_FREE_HISTORY_SIZE - 1);
+        Entry = &ExpFreeHistory[Idx];
+        if (Entry->Block == NULL) continue;
+
+        NearHit = NearBlock != NULL &&
+            ((ULONG_PTR)Entry->Block + 0x10000 >= (ULONG_PTR)NearBlock) &&
+            ((ULONG_PTR)Entry->Block <= (ULONG_PTR)NearBlock + 0x10000);
+
+        DPRINT1("  %s seq=%lu blk=%p tag=%.4s blocksize=%u caller=%p\n",
+                NearHit ? "**" : "  ",
+                Entry->Sequence, Entry->Block,
+                (char *)&Entry->Tag, Entry->BlockSize, Entry->Caller);
+    }
+}
+
+//
+// Validate the safe-unlink invariant on a pool freelist entry. Called
+// from the unlink fast paths so that a corrupt freelist neighbour is
+// caught the first time it is observed, instead of waiting for a full
+// ExpCheckPoolBlocks walk (which loses the live stack).
+//
+static
+VOID
+ExpAssertPoolUnlinkable(
+    _In_ PLIST_ENTRY Entry,
+    _In_ PCSTR Operation)
+{
+    PLIST_ENTRY Flink, Blink;
+
+    Flink = ExpDecodePoolLink(Entry->Flink);
+    Blink = ExpDecodePoolLink(Entry->Blink);
+
+    //
+    // Pointer-sized alignment only: neighbours can be either another
+    // POOL_FREE_BLOCK (16-byte aligned) or a POOL_DESCRIPTOR.ListHeads[]
+    // LIST_ENTRY sentinel embedded in a struct, which is not guaranteed
+    // 16-byte aligned. The bug we want to catch had odd-byte misalignment
+    // (+9, +0x29), so pointer-size alignment still flags it.
+    //
+    if (((ULONG_PTR)Flink & (sizeof(PVOID) - 1)) ||
+        ((ULONG_PTR)Blink & (sizeof(PVOID) - 1)))
+    {
+        DPRINT1("Pool freelist %s: misaligned neighbour pointers on "
+                "entry %p Flink=%p Blink=%p\n",
+                Operation, Entry, Flink, Blink);
+        ExpDumpRecentPoolFrees(Entry);
+        DbgBreakPoint();
+    }
+
+    if ((ExpDecodePoolLink(Flink->Blink) != Entry) ||
+        (ExpDecodePoolLink(Blink->Flink) != Entry))
+    {
+        DPRINT1("Pool freelist %s: safe-unlink violation on entry %p "
+                "Flink=%p Flink->Blink=%p Blink=%p Blink->Flink=%p\n",
+                Operation, Entry,
+                Flink, ExpDecodePoolLink(Flink->Blink),
+                Blink, ExpDecodePoolLink(Blink->Flink));
+        ExpDumpRecentPoolFrees(Entry);
+        DbgBreakPoint();
+    }
+}
+
+//
+// Break into kdb with the live consistency-walker stack intact so the
+// caller is visible, then dump recent frees so the producer is in
+// the log. Caller follows up with KeBugCheckEx.
+//
+static
+VOID
+ExpPoolBugCheckBreak(_In_opt_ PVOID Subject)
+{
+    DPRINT1("Pool corruption detected near %p. Breaking to debugger.\n",
+            Subject);
+    ExpDumpRecentPoolFrees(Subject);
+    DbgBreakPoint();
+}
+#endif /* DBG */
+
 VOID
 NTAPI
 ExpCheckPoolLinks(IN PLIST_ENTRY ListHead)
@@ -101,6 +246,22 @@ ExpCheckPoolLinks(IN PLIST_ENTRY ListHead)
     if ((ExpDecodePoolLink(ExpDecodePoolLink(ListHead->Flink)->Blink) != ListHead) ||
         (ExpDecodePoolLink(ExpDecodePoolLink(ListHead->Blink)->Flink) != ListHead))
     {
+#if DBG
+        //
+        // Break into kdb with the live stack first so the caller doing
+        // the list manipulation is visible; KeBugCheckEx tears down the
+        // CONTEXT and leaves the kdb walker with a single frame.
+        //
+        DPRINT1("Pool freelist consistency violation on head %p: "
+                "Flink=%p Flink->Blink=%p Blink=%p Blink->Flink=%p\n",
+                ListHead,
+                ExpDecodePoolLink(ListHead->Flink),
+                ExpDecodePoolLink(ExpDecodePoolLink(ListHead->Flink)->Blink),
+                ExpDecodePoolLink(ListHead->Blink),
+                ExpDecodePoolLink(ExpDecodePoolLink(ListHead->Blink)->Flink));
+        ExpDumpRecentPoolFrees(ListHead);
+        DbgBreakPoint();
+#endif
         KeBugCheckEx(BAD_POOL_HEADER,
                      3,
                      (ULONG_PTR)ListHead,
@@ -128,6 +289,9 @@ NTAPI
 ExpRemovePoolEntryList(IN PLIST_ENTRY Entry)
 {
     PLIST_ENTRY Blink, Flink;
+#if DBG
+    ExpAssertPoolUnlinkable(Entry, "RemoveEntry");
+#endif
     Flink = ExpDecodePoolLink(Entry->Flink);
     Blink = ExpDecodePoolLink(Entry->Blink);
     Flink->Blink = ExpEncodePoolLink(Blink);
@@ -140,6 +304,9 @@ ExpRemovePoolHeadList(IN PLIST_ENTRY ListHead)
 {
     PLIST_ENTRY Entry, Flink;
     Entry = ExpDecodePoolLink(ListHead->Flink);
+#if DBG
+    ExpAssertPoolUnlinkable(Entry, "RemoveHead");
+#endif
     Flink = ExpDecodePoolLink(Entry->Flink);
     ListHead->Flink = ExpEncodePoolLink(Flink);
     Flink->Blink = ExpEncodePoolLink(ListHead);
@@ -152,6 +319,9 @@ ExpRemovePoolTailList(IN PLIST_ENTRY ListHead)
 {
     PLIST_ENTRY Entry, Blink;
     Entry = ExpDecodePoolLink(ListHead->Blink);
+#if DBG
+    ExpAssertPoolUnlinkable(Entry, "RemoveTail");
+#endif
     Blink = ExpDecodePoolLink(Entry->Blink);
     ListHead->Blink = ExpEncodePoolLink(Blink);
     Blink->Flink = ExpEncodePoolLink(ListHead);
@@ -204,6 +374,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
         if (PAGE_ALIGN(Entry) != PAGE_ALIGN(PreviousEntry))
         {
             /* Something is awry */
+#if DBG
+            ExpPoolBugCheckBreak(Entry);
+#endif
             KeBugCheckEx(BAD_POOL_HEADER,
                          6,
                          (ULONG_PTR)PreviousEntry,
@@ -218,6 +391,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
             DPRINT1("PreviousEntry BlockSize %lu, tag %.4s. Entry PreviousSize %lu, tag %.4s\n",
                     PreviousEntry->BlockSize, (char *)&PreviousEntry->PoolTag,
                     Entry->PreviousSize, (char *)&Entry->PoolTag);
+#if DBG
+            ExpPoolBugCheckBreak(Entry);
+#endif
             KeBugCheckEx(BAD_POOL_HEADER,
                          5,
                          (ULONG_PTR)PreviousEntry,
@@ -228,6 +404,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
     else if (PAGE_ALIGN(Entry) != Entry)
     {
         /* If there's no block before us, we are the first block, so we should be on a page boundary */
+#if DBG
+        ExpPoolBugCheckBreak(Entry);
+#endif
         KeBugCheckEx(BAD_POOL_HEADER,
                      7,
                      0,
@@ -251,6 +430,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
             DPRINT1("Entry tag %.4s\n",
                     (char *)&Entry->PoolTag);
         }
+#if DBG
+        ExpPoolBugCheckBreak(Entry);
+#endif
         KeBugCheckEx(BAD_POOL_HEADER,
                      8,
                      0,
@@ -268,6 +450,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
         if (PAGE_ALIGN(Entry) != PAGE_ALIGN(NextEntry))
         {
             /* Something is messed up */
+#if DBG
+            ExpPoolBugCheckBreak(Entry);
+#endif
             KeBugCheckEx(BAD_POOL_HEADER,
                          9,
                          (ULONG_PTR)NextEntry,
@@ -282,6 +467,9 @@ ExpCheckPoolHeader(IN PPOOL_HEADER Entry)
             DPRINT1("Entry BlockSize %lu, tag %.4s. NextEntry PreviousSize %lu, tag %.4s\n",
                     Entry->BlockSize, (char *)&Entry->PoolTag,
                     NextEntry->PreviousSize, (char *)&NextEntry->PoolTag);
+#if DBG
+            ExpPoolBugCheckBreak(Entry);
+#endif
             KeBugCheckEx(BAD_POOL_HEADER,
                          5,
                          (ULONG_PTR)NextEntry,
@@ -1857,7 +2045,7 @@ ExReturnPoolQuota(IN PVOID P)
     USHORT BlockSize;
     PEPROCESS Process;
 
-    if ((ExpPoolFlags & POOL_FLAG_SPECIAL_POOL) &&
+    if ((ExpPoolFlags & EXP_POOL_FLAG_SPECIAL_POOL) &&
         (MmIsSpecialPoolAddress(P)))
     {
         return;
@@ -1920,8 +2108,18 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     //
     ASSERT(Tag != 0);
     ASSERT(Tag != ' GIB');
-    ASSERT(NumberOfBytes != 0);
     ExpCheckPoolIrqlLevel(PoolType, NumberOfBytes, NULL);
+
+    //
+    // Drivers do ask for nothing at times, and get a small block on Windows
+    //
+    if (NumberOfBytes == 0) NumberOfBytes = 1;
+
+    //
+    // ReactOS pool is executable: the no-execute types (NonPagedPoolNx and
+    // friends) are plain nonpaged pool here
+    //
+    PoolType &= ~POOL_NX_ALLOCATION;
 
     //
     // Not supported in ReactOS
@@ -1931,12 +2129,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     //
     // Check if verifier or special pool is enabled
     //
-    if (ExpPoolFlags & (POOL_FLAG_VERIFIER | POOL_FLAG_SPECIAL_POOL))
+    if (ExpPoolFlags & (EXP_POOL_FLAG_VERIFIER | EXP_POOL_FLAG_SPECIAL_POOL))
     {
         //
         // For verifier, we should call the verification routine
         //
-        if (ExpPoolFlags & POOL_FLAG_VERIFIER)
+        if (ExpPoolFlags & EXP_POOL_FLAG_VERIFIER)
         {
             DPRINT1("Driver Verifier is not yet supported\n");
         }
@@ -1945,7 +2143,7 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         // For special pool, we check if this is a suitable allocation and do
         // the special allocation if needed
         //
-        if (ExpPoolFlags & POOL_FLAG_SPECIAL_POOL)
+        if (ExpPoolFlags & EXP_POOL_FLAG_SPECIAL_POOL)
         {
             //
             // Check if this is a special pool allocation
@@ -2018,12 +2216,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
             // This flag requests printing failures, and can also further specify
             // breaking on failures
             //
-            if (ExpPoolFlags & POOL_FLAG_DBGPRINT_ON_FAILURE)
+            if (ExpPoolFlags & EXP_POOL_FLAG_DBGPRINT_ON_FAILURE)
             {
                 DPRINT1("EX: ExAllocatePool (%lu, 0x%x) returning NULL\n",
                         NumberOfBytes,
                         OriginalType);
-                if (ExpPoolFlags & POOL_FLAG_CRASH_ON_FAILURE) DbgBreakPoint();
+                if (ExpPoolFlags & EXP_POOL_FLAG_CRASH_ON_FAILURE) DbgBreakPoint();
             }
 
             //
@@ -2089,9 +2287,16 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         //
         // Try popping it from the per-CPU lookaside list
         //
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        /* At Vista+, GENERAL_LOOKASIDE_POOL is inline, not P/L pointer pair */
+        LookasideList = (PoolType == PagedPool) ?
+                         (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[i - 1] :
+                         (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[i - 1];
+#else
         LookasideList = (PoolType == PagedPool) ?
                          Prcb->PPPagedLookasideList[i - 1].P :
                          Prcb->PPNPagedLookasideList[i - 1].P;
+#endif
         LookasideList->TotalAllocates++;
         Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         if (!Entry)
@@ -2099,9 +2304,15 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
             //
             // We failed, try popping it from the global list
             //
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            LookasideList = (PoolType == PagedPool) ?
+                             (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[i - 1] :
+                             (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[i - 1];
+#else
             LookasideList = (PoolType == PagedPool) ?
                              Prcb->PPPagedLookasideList[i - 1].L :
                              Prcb->PPNPagedLookasideList[i - 1].L;
+#endif
             LookasideList->TotalAllocates++;
             Entry = (PPOOL_HEADER)InterlockedPopEntrySList(&LookasideList->ListHead);
         }
@@ -2360,12 +2571,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         // This flag requests printing failures, and can also further specify
         // breaking on failures
         //
-        if (ExpPoolFlags & POOL_FLAG_DBGPRINT_ON_FAILURE)
+        if (ExpPoolFlags & EXP_POOL_FLAG_DBGPRINT_ON_FAILURE)
         {
             DPRINT1("EX: ExAllocatePool (%lu, 0x%x) returning NULL\n",
                     NumberOfBytes,
                     OriginalType);
-            if (ExpPoolFlags & POOL_FLAG_CRASH_ON_FAILURE) DbgBreakPoint();
+            if (ExpPoolFlags & EXP_POOL_FLAG_CRASH_ON_FAILURE) DbgBreakPoint();
         }
 
         //
@@ -2451,7 +2662,22 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
                          OriginalType);
 
     //
-    // And return the pool allocation
+    // And return the pool allocation.
+    //
+    // Note that we deliberately do NOT walk the page here. Both branches above
+    // already validated it: the first one under the pool lock, and the second
+    // one on a page whose free fragment was never published. By this point the
+    // lock has been dropped and the fragment is on PoolDesc->ListHeads[], so
+    // another processor may already be splitting it. ExpCheckPoolBlocks() is
+    // not atomic with respect to that split -- it would observe the window in
+    //
+    //     Entry->BlockSize -= i;
+    //     Entry = POOL_NEXT_BLOCK(Entry);
+    //     Entry->PreviousSize = FragmentEntry->BlockSize;
+    //
+    // between the two stores, read the shrunk BlockSize together with a
+    // PreviousSize that has not been updated yet, and report a bogus
+    // BAD_POOL_HEADER for a page that is perfectly consistent.
     //
     Entry->PoolTag = Tag;
     return POOL_FREE_BLOCK(Entry);
@@ -2509,17 +2735,17 @@ ExFreePoolWithTag(IN PVOID P,
     //
     // Check if any of the debug flags are enabled
     //
-    if (ExpPoolFlags & (POOL_FLAG_CHECK_TIMERS |
-                        POOL_FLAG_CHECK_WORKERS |
-                        POOL_FLAG_CHECK_RESOURCES |
-                        POOL_FLAG_VERIFIER |
-                        POOL_FLAG_CHECK_DEADLOCK |
-                        POOL_FLAG_SPECIAL_POOL))
+    if (ExpPoolFlags & (EXP_POOL_FLAG_CHECK_TIMERS |
+                        EXP_POOL_FLAG_CHECK_WORKERS |
+                        EXP_POOL_FLAG_CHECK_RESOURCES |
+                        EXP_POOL_FLAG_VERIFIER |
+                        EXP_POOL_FLAG_CHECK_DEADLOCK |
+                        EXP_POOL_FLAG_SPECIAL_POOL))
     {
         //
         // Check if special pool is enabled
         //
-        if (ExpPoolFlags & POOL_FLAG_SPECIAL_POOL)
+        if (ExpPoolFlags & EXP_POOL_FLAG_SPECIAL_POOL)
         {
             //
             // Check if it was allocated from a special pool
@@ -2530,7 +2756,7 @@ ExFreePoolWithTag(IN PVOID P,
                 // Was deadlock verification also enabled? We can do some extra
                 // checks at this point
                 //
-                if (ExpPoolFlags & POOL_FLAG_CHECK_DEADLOCK)
+                if (ExpPoolFlags & EXP_POOL_FLAG_CHECK_DEADLOCK)
                 {
                     DPRINT1("Verifier not yet supported\n");
                 }
@@ -2620,16 +2846,16 @@ ExFreePoolWithTag(IN PVOID P,
         //
         // Check if any of the debug flags are enabled
         //
-        if (ExpPoolFlags & (POOL_FLAG_CHECK_TIMERS |
-                            POOL_FLAG_CHECK_WORKERS |
-                            POOL_FLAG_CHECK_RESOURCES |
-                            POOL_FLAG_CHECK_DEADLOCK))
+        if (ExpPoolFlags & (EXP_POOL_FLAG_CHECK_TIMERS |
+                            EXP_POOL_FLAG_CHECK_WORKERS |
+                            EXP_POOL_FLAG_CHECK_RESOURCES |
+                            EXP_POOL_FLAG_CHECK_DEADLOCK))
         {
             //
             // Was deadlock verification also enabled? We can do some extra
             // checks at this point
             //
-            if (ExpPoolFlags & POOL_FLAG_CHECK_DEADLOCK)
+            if (ExpPoolFlags & EXP_POOL_FLAG_CHECK_DEADLOCK)
             {
                 DPRINT1("Verifier not yet supported\n");
             }
@@ -2702,6 +2928,15 @@ ExFreePoolWithTag(IN PVOID P,
                          BlockSize * POOL_BLOCK_SIZE,
                          Entry->PoolType - 1);
 
+#if DBG
+    //
+    // Record this free in the diagnostic ring so that, when the pool
+    // consistency check later trips on a corrupt neighbour, the
+    // closest-by-address recent freer is visible in the kdb log.
+    //
+    ExpRecordPoolFree(P, Tag, (USHORT)BlockSize, _ReturnAddress());
+#endif
+
     //
     // Release pool quota, if any
     //
@@ -2733,9 +2968,15 @@ ExFreePoolWithTag(IN PVOID P,
         //
         // Try pushing it into the per-CPU lookaside list
         //
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        LookasideList = (PoolType == PagedPool) ?
+                         (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[BlockSize - 1] :
+                         (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[BlockSize - 1];
+#else
         LookasideList = (PoolType == PagedPool) ?
                          Prcb->PPPagedLookasideList[BlockSize - 1].P :
                          Prcb->PPNPagedLookasideList[BlockSize - 1].P;
+#endif
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {
@@ -2747,9 +2988,15 @@ ExFreePoolWithTag(IN PVOID P,
         //
         // We failed, try to push it into the global lookaside list
         //
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        LookasideList = (PoolType == PagedPool) ?
+                         (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[BlockSize - 1] :
+                         (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[BlockSize - 1];
+#else
         LookasideList = (PoolType == PagedPool) ?
                          Prcb->PPPagedLookasideList[BlockSize - 1].L :
                          Prcb->PPNPagedLookasideList[BlockSize - 1].L;
+#endif
         LookasideList->TotalFrees++;
         if (ExQueryDepthSList(&LookasideList->ListHead) < LookasideList->Depth)
         {
@@ -2960,6 +3207,74 @@ ExAllocatePoolWithQuota(IN POOL_TYPE PoolType,
  */
 PVOID
 NTAPI
+ExAllocatePool2(
+    _In_ POOL_FLAGS Flags,
+    _In_ SIZE_T NumberOfBytes,
+    _In_ ULONG Tag)
+{
+    const POOL_FLAGS TypeFlags = POOL_FLAG_NON_PAGED |
+                                 POOL_FLAG_NON_PAGED_EXECUTE |
+                                 POOL_FLAG_PAGED;
+    const POOL_FLAGS KnownRequiredFlags = TypeFlags |
+                                          POOL_FLAG_USE_QUOTA |
+                                          POOL_FLAG_UNINITIALIZED |
+                                          POOL_FLAG_SESSION |
+                                          POOL_FLAG_CACHE_ALIGNED |
+                                          POOL_FLAG_RAISE_ON_FAILURE;
+    const POOL_FLAGS RequiredFlagsMask = (POOL_FLAG_REQUIRED_END << 1) - 1;
+    POOL_FLAGS Type = Flags & TypeFlags;
+    POOL_TYPE PoolType;
+    PVOID Buffer;
+
+    /* Exactly one pool type, no unknown required flag (unknown optional
+     * flags are ignored), and a non-zero tag */
+    if ((Type == 0) || (Type & (Type - 1)) ||
+        (Flags & RequiredFlagsMask & ~KnownRequiredFlags) ||
+        (Tag == 0))
+    {
+        DPRINT1("ExAllocatePool2: invalid flags 0x%I64x or tag 0x%lx\n", Flags, Tag);
+        if (Flags & POOL_FLAG_RAISE_ON_FAILURE)
+            ExRaiseStatus(STATUS_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    /* ReactOS pool is executable, so NX and executable pools are the same */
+    PoolType = (Type == POOL_FLAG_PAGED) ? PagedPool : NonPagedPool;
+    if (Flags & POOL_FLAG_CACHE_ALIGNED)
+        PoolType += CACHE_ALIGNED_POOL_MASK;
+    if (Flags & POOL_FLAG_SESSION)
+        PoolType += SESSION_POOL_MASK;
+
+    if (Flags & POOL_FLAG_USE_QUOTA)
+    {
+        Buffer = ExAllocatePoolWithQuotaTag(PoolType | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                            NumberOfBytes,
+                                            Tag);
+    }
+    else
+    {
+        Buffer = ExAllocatePoolWithTag(PoolType, NumberOfBytes, Tag);
+    }
+
+    if (Buffer == NULL)
+    {
+        if (Flags & POOL_FLAG_RAISE_ON_FAILURE)
+            ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+        return NULL;
+    }
+
+    /* Unlike the older allocators, memory is zeroed by default */
+    if (!(Flags & POOL_FLAG_UNINITIALIZED))
+        RtlZeroMemory(Buffer, NumberOfBytes);
+
+    return Buffer;
+}
+
+/*
+ * @implemented
+ */
+PVOID
+NTAPI
 ExAllocatePoolWithTagPriority(IN POOL_TYPE PoolType,
                               IN SIZE_T NumberOfBytes,
                               IN ULONG Tag,
@@ -3044,7 +3359,7 @@ ExAllocatePoolWithQuotaTag(IN POOL_TYPE PoolType,
         // Also if special pool is enabled, and this was allocated from there,
         // we won't touch it either
         //
-        if ((ExpPoolFlags & POOL_FLAG_SPECIAL_POOL) &&
+        if ((ExpPoolFlags & EXP_POOL_FLAG_SPECIAL_POOL) &&
             (MmIsSpecialPoolAddress(Buffer)))
         {
             return Buffer;

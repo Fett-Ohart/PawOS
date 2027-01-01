@@ -1,0 +1,8 @@
+Name: GNU libiconv
+By: Bruno Haible and the Free Software Foundation
+For: Understands letters from all languages, for Paw Guard.
+Web: https://www.gnu.org/software/libiconv/
+License: GNU Lesser General Public License, version 2.1 or later
+Text: LGPL-2.1.txt
+
+Copyright (C) 1999-2024 Free Software Foundation, Inc.

@@ -25,6 +25,7 @@ UNICODE_STRING ImageExecOptionsString = RTL_CONSTANT_STRING(L"\\Registry\\Machin
 UNICODE_STRING Wow64OptionsString = RTL_CONSTANT_STRING(L"");
 UNICODE_STRING NtDllString = RTL_CONSTANT_STRING(L"ntdll.dll");
 UNICODE_STRING Kernel32String = RTL_CONSTANT_STRING(L"kernel32.dll");
+UNICODE_STRING Wow64String = RTL_CONSTANT_STRING(L"wow64.dll");
 const UNICODE_STRING LdrpDotLocal = RTL_CONSTANT_STRING(L".Local");
 
 BOOLEAN LdrpInLdrInit;
@@ -51,6 +52,7 @@ RTL_BITMAP TlsExpansionBitMap;
 RTL_BITMAP FlsBitMap;
 BOOLEAN LdrpImageHasTls;
 LIST_ENTRY LdrpTlsList;
+BOOLEAN LdrpStaticTlsInitialized;
 ULONG LdrpNumberOfTlsEntries;
 ULONG LdrpNumberOfProcessors;
 PVOID NtDllBase;
@@ -97,6 +99,11 @@ extern BOOLEAN RtlpUse16ByteSLists;
 
 #ifdef _M_AMD64
 extern ULONG NTAPI RtlGetCurrentDirectory_U_RtlpMsysDecoy(ULONG MaximumLength, PWSTR Buffer);
+VOID (*LdrpWow64LdrpInitialize)(PVOID) = NULL;
+BOOLEAN (*LdrpWow64PassExceptionToGuest)(PCONTEXT, PVOID) = NULL;
+ANSI_STRING LdrpWow64LdrpInitializeImportName = RTL_CONSTANT_STRING("Wow64LdrpInitialize");
+ANSI_STRING LdrpWow64PassExceptionToGuestImportName = RTL_CONSTANT_STRING("Wow64PassExceptionToGuest");
+PVOID LdrpWow64BaseAddress = NULL;
 #endif
 
 #ifdef _WIN64
@@ -105,7 +112,105 @@ extern ULONG NTAPI RtlGetCurrentDirectory_U_RtlpMsysDecoy(ULONG MaximumLength, P
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 #endif
 
+/* Dumps the exception record when a DLL init routine faults, so roaming
+ * process-startup AVs (kernel32/shell32 DLL_PROCESS_ATTACH deaths seen on
+ * SMP hardware) identify the faulting address and access type instead of
+ * being swallowed by the handler. */
+static
+LONG
+LdrpInitRoutineExceptionFilter(
+    _In_ PEXCEPTION_POINTERS ExceptionPointers,
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    PEXCEPTION_RECORD Record = ExceptionPointers->ExceptionRecord;
+    ULONG i;
+
+    DbgPrint("LDR: init-routine exception 0x%lX in %wZ (base %p) at %p, %lu params\n",
+             Record->ExceptionCode,
+             &LdrEntry->BaseDllName,
+             LdrEntry->DllBase,
+             Record->ExceptionAddress,
+             Record->NumberParameters);
+    for (i = 0; i < Record->NumberParameters && i < EXCEPTION_MAXIMUM_PARAMETERS; i++)
+    {
+        DbgPrint("LDR:   ExceptionInformation[%lu] = %p\n",
+                 i, (PVOID)Record->ExceptionInformation[i]);
+    }
+#ifdef _M_AMD64
+    DbgPrint("LDR:   rip=%p rsp=%p rax=%p rcx=%p rdx=%p r8=%p r9=%p\n",
+             (PVOID)ExceptionPointers->ContextRecord->Rip,
+             (PVOID)ExceptionPointers->ContextRecord->Rsp,
+             (PVOID)ExceptionPointers->ContextRecord->Rax,
+             (PVOID)ExceptionPointers->ContextRecord->Rcx,
+             (PVOID)ExceptionPointers->ContextRecord->Rdx,
+             (PVOID)ExceptionPointers->ContextRecord->R8,
+             (PVOID)ExceptionPointers->ContextRecord->R9);
+#endif
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 /* FUNCTIONS *****************************************************************/
+
+#ifdef _M_AMD64
+
+BOOLEAN
+LdrpTryWow64Exception(PCONTEXT Context, PVOID Ptr2)
+{
+    if (LdrpWow64PassExceptionToGuest != NULL &&
+        Context->SegCs == 0x23)
+    {
+        return LdrpWow64PassExceptionToGuest(Context, Ptr2);
+    }
+    
+    return FALSE;
+}
+
+static
+NTSTATUS
+LdrpLoadWow64(VOID)
+{
+    NTSTATUS Status;
+    
+    DPRINT1("Loading WOW64.DLL\n");
+    
+    if (LdrpWow64LdrpInitialize != NULL)
+    {
+        return STATUS_SUCCESS;
+    }
+    
+    Status = LdrLoadDll(NULL, NULL, &Wow64String, &LdrpWow64BaseAddress);
+    
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("LDR: Unable to load %wZ, Status=0x%08lx\n", &Wow64String, Status);
+        return Status;
+    }
+    
+    Status = LdrGetProcedureAddress(LdrpWow64BaseAddress,
+                                    &LdrpWow64LdrpInitializeImportName,
+                                    0,
+                                    (PVOID*)&LdrpWow64LdrpInitialize);
+                                    
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("LDR: Unable to find WOW64 init function, Status=0x%08lx\n", Status);
+        return Status;
+    }
+    
+    Status = LdrGetProcedureAddress(LdrpWow64BaseAddress,
+                                    &LdrpWow64PassExceptionToGuestImportName,
+                                    0,
+                                    (PVOID*)&LdrpWow64PassExceptionToGuest);
+                                    
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("LDR: Unable to find WOW64 exception passing function, Status=0x%08lx\n", Status);
+        return Status;
+    }
+    
+    return STATUS_SUCCESS;
+}
+#endif
 
 /*
  * @implemented
@@ -514,6 +619,9 @@ LdrpInitializeThread(IN PCONTEXT Context)
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
     NTSTATUS Status;
     PVOID EntryPoint;
+#ifdef _M_AMD64
+    PIMAGE_NT_HEADERS NtHeader;
+#endif
 
     DPRINT("LdrpInitializeThread() called for %wZ (%p/%p)\n",
             &LdrpImageEntry->BaseDllName,
@@ -531,8 +639,31 @@ LdrpInitializeThread(IN PCONTEXT Context)
         DPRINT1("Warning: Unable to allocate ActivationContextStack\n");
     }
 
+#ifdef _M_AMD64 
+    /* Get the NT Headers */
+    NtHeader = RtlImageNtHeader(Peb->ImageBaseAddress);
+    
+    /* FIXME */
+    if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
+    {
+        Status = LdrpLoadWow64();
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Loading WOW64 failed\n");
+            ASSERT(FALSE);
+        }
+        
+        /* The 32-bit thread does not come back: do not keep the loader
+           lock, or no other thread of the process gets initialized. */
+        RtlLeaveCriticalSection(&LdrpLoaderLock);
+        LdrpWow64LdrpInitialize(Context);
+        return;
+    }
+#endif
+
     /* Make sure we are not shutting down */
-    if (LdrpShutdownInProgress) goto Exit;
+    if (LdrpShutdownInProgress)
+        goto Exit;
 
     /* Allocate TLS */
     LdrpAllocateTls();
@@ -663,7 +794,7 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
     ULONG BreakOnDllLoad;
     PTEB OldTldTeb;
-    BOOLEAN DllStatus;
+    BOOLEAN DllStatus, AttachRaised;
 
     DPRINT("LdrpRunInitializeRoutines() called for %wZ (%p/%p)\n",
         &LdrpImageEntry->BaseDllName,
@@ -789,6 +920,21 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
         /* Move to next entry */
         i++;
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        /* A DLL loaded after the process' static TLS was set up gets its
+         * TLS here; LdrpInitializeTls picks up the ones loaded before */
+        if (LdrpStaticTlsInitialized && !Context && !LdrEntry->TlsIndex)
+        {
+            Status = LdrpHandleTlsData(LdrEntry);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("LDR: Failed to set up TLS for \"%wZ\" (Status 0x%08lx)\n",
+                        &LdrEntry->BaseDllName, Status);
+                goto Quickie;
+            }
+        }
+#endif
+
         /* Get its entrypoint */
         EntryPoint = LdrEntry->EntryPoint;
 
@@ -839,10 +985,11 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
             RtlActivateActivationContextUnsafeFast(&ActCtx,
                                                    LdrEntry->EntryPointActivationContext);
 
+            AttachRaised = FALSE;
             _SEH2_TRY
             {
                 /* Check if it has TLS */
-                if (LdrEntry->TlsIndex && Context)
+                if (LdrEntry->TlsIndex)
                 {
                     /* Call TLS */
                     LdrpCallTlsInitializers(LdrEntry, DLL_PROCESS_ATTACH);
@@ -859,9 +1006,10 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
                                                 DLL_PROCESS_ATTACH,
                                                 Context);
             }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            _SEH2_EXCEPT(LdrpInitRoutineExceptionFilter(_SEH2_GetExceptionInformation(), LdrEntry))
             {
                 DllStatus = FALSE;
+                AttachRaised = TRUE;
                 DPRINT1("WARNING: Exception 0x%x during LdrpCallInitRoutine(DLL_PROCESS_ATTACH) for %wZ\n",
                         _SEH2_GetExceptionCode(), &LdrEntry->BaseDllName);
             }
@@ -873,8 +1021,10 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
             /* Save the Current DLL Initializer */
             LdrpCurrentDllInitializer = OldInitializer;
 
-            /* Mark the entry as processed */
-            LdrEntry->Flags |= LDRP_PROCESS_ATTACH_CALLED;
+            /* Mark the entry as processed. A DLL whose attach raised gets no
+             * DLL_PROCESS_DETACH; one that returned FALSE does. */
+            if (!AttachRaised)
+                LdrEntry->Flags |= LDRP_PROCESS_ATTACH_CALLED;
 
             /* Fail if DLL init failed */
             if (!DllStatus)
@@ -985,7 +1135,11 @@ LdrShutdownProcess(VOID)
 
 #if (NTDDI_VERSION < NTDDI_VISTA)
     /* Cleanup trace logging data (Etw) */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    if (SharedUserData->SharedDataFlags)
+#else
     if (SharedUserData->TraceLogging)
+#endif
     {
         /* FIXME */
         DPRINT1("We don't support Etw yet.\n");
@@ -1106,7 +1260,11 @@ LdrShutdownThread(VOID)
 
 #if (NTDDI_VERSION < NTDDI_VISTA)
     /* Cleanup trace logging data (Etw) */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    if (SharedUserData->SharedDataFlags)
+#else
     if (SharedUserData->TraceLogging)
+#endif
     {
         /* FIXME */
         DPRINT1("We don't support Etw yet.\n");
@@ -1242,7 +1400,7 @@ LdrShutdownThread(VOID)
 
         for (n = 1; n <= FlsHighIndex; ++n)
         {
-            lpCallback = NtCurrentPeb()->FlsCallback[n];
+            lpCallback = FLS_GET_CALLBACK(NtCurrentPeb(), n);
             if (lpCallback && pFlsData->Data[n])
             {
                 lpCallback(pFlsData->Data[n]);
@@ -1332,6 +1490,7 @@ LdrpInitializeTls(VOID)
     }
 
     /* Done setting up TLS, allocate entries */
+    LdrpStaticTlsInitialized = TRUE;
     return LdrpAllocateTls();
 }
 
@@ -1351,8 +1510,8 @@ LdrpAllocateTls(VOID)
 
     /* Allocate the vector array */
     TlsVector = RtlAllocateHeap(RtlGetProcessHeap(),
-                                    0,
-                                    LdrpNumberOfTlsEntries * sizeof(PVOID));
+                                HEAP_ZERO_MEMORY,
+                                LdrpNumberOfTlsEntries * sizeof(PVOID));
     if (!TlsVector) return STATUS_NO_MEMORY;
     Teb->ThreadLocalStoragePointer = TlsVector;
 
@@ -1369,8 +1528,9 @@ LdrpAllocateTls(VOID)
         TlsDataSize = TlsData->TlsDirectory.EndAddressOfRawData -
                       TlsData->TlsDirectory.StartAddressOfRawData;
         TlsVector[TlsData->TlsDirectory.Characteristics] = RtlAllocateHeap(RtlGetProcessHeap(),
-                                                                           0,
-                                                                           TlsDataSize);
+                                                                           HEAP_ZERO_MEMORY,
+                                                                           TlsDataSize +
+                                                                           TlsData->TlsDirectory.SizeOfZeroFill);
         if (!TlsVector[TlsData->TlsDirectory.Characteristics])
         {
             /* Out of memory */
@@ -1397,6 +1557,194 @@ LdrpAllocateTls(VOID)
     /* Done */
     return STATUS_SUCCESS;
 }
+
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+
+/* Hands each thread of the process (the TEB of it) to the callback. Called
+ * with the loader lock held, so no thread changes its TLS vector meanwhile. */
+static
+NTSTATUS
+LdrpForEachThreadTeb(
+    _In_ NTSTATUS (*Callback)(PTEB Teb, PVOID Context),
+    _In_ PVOID Context)
+{
+    THREAD_BASIC_INFORMATION BasicInfo;
+    HANDLE Thread = NULL, NextThread;
+    NTSTATUS Status;
+
+    while (NT_SUCCESS(NtGetNextThread(NtCurrentProcess(),
+                                      Thread,
+                                      THREAD_QUERY_LIMITED_INFORMATION,
+                                      0,
+                                      0,
+                                      &NextThread)))
+    {
+        if (Thread) NtClose(Thread);
+        Thread = NextThread;
+
+        Status = NtQueryInformationThread(Thread,
+                                          ThreadBasicInformation,
+                                          &BasicInfo,
+                                          sizeof(BasicInfo),
+                                          NULL);
+        if (!NT_SUCCESS(Status) || !BasicInfo.TebBaseAddress)
+            continue;
+
+        Status = Callback(BasicInfo.TebBaseAddress, Context);
+        if (!NT_SUCCESS(Status))
+        {
+            NtClose(Thread);
+            return Status;
+        }
+    }
+
+    if (Thread) NtClose(Thread);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+LdrpAddTlsSlot(
+    _In_ PTEB Teb,
+    _In_ PVOID Context)
+{
+    PLDRP_TLS_DATA TlsData = Context;
+    ULONG Index = TlsData->TlsDirectory.Characteristics;
+    SIZE_T RawSize, ZeroSize;
+    PVOID *OldVector, *NewVector;
+    PVOID Data;
+
+    RawSize = TlsData->TlsDirectory.EndAddressOfRawData -
+              TlsData->TlsDirectory.StartAddressOfRawData;
+    ZeroSize = TlsData->TlsDirectory.SizeOfZeroFill;
+
+    Data = RtlAllocateHeap(RtlGetProcessHeap(), 0, RawSize + ZeroSize);
+    NewVector = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, (Index + 1) * sizeof(PVOID));
+    if (!Data || !NewVector)
+    {
+        if (Data) RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
+        if (NewVector) RtlFreeHeap(RtlGetProcessHeap(), 0, NewVector);
+        return STATUS_NO_MEMORY;
+    }
+
+    RtlCopyMemory(Data, (PVOID)TlsData->TlsDirectory.StartAddressOfRawData, RawSize);
+    RtlZeroMemory((PUCHAR)Data + RawSize, ZeroSize);
+
+    OldVector = Teb->ThreadLocalStoragePointer;
+    if (OldVector)
+        RtlCopyMemory(NewVector, OldVector, Index * sizeof(PVOID));
+    NewVector[Index] = Data;
+
+    /* The thread may be reading through the old vector right now, so it is
+     * not freed */
+    InterlockedExchangePointer(&Teb->ThreadLocalStoragePointer, NewVector);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+LdrpRemoveTlsSlot(
+    _In_ PTEB Teb,
+    _In_ PVOID Context)
+{
+    ULONG Index = PtrToUlong(Context);
+    PVOID *Vector = Teb->ThreadLocalStoragePointer;
+    PVOID Data;
+
+    if (Vector && (Data = InterlockedExchangePointer(&Vector[Index], NULL)))
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
+
+    return STATUS_SUCCESS;
+}
+
+/* Gives a DLL loaded after process initialization its TLS slot in every
+ * thread, as Windows does since Vista */
+NTSTATUS
+NTAPI
+LdrpHandleTlsData(
+    _Inout_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    PIMAGE_TLS_DIRECTORY TlsDirectory;
+    PLDRP_TLS_DATA TlsData;
+    NTSTATUS Status;
+    ULONG Size;
+
+    TlsDirectory = RtlImageDirectoryEntryToData(LdrEntry->DllBase,
+                                                TRUE,
+                                                IMAGE_DIRECTORY_ENTRY_TLS,
+                                                &Size);
+    if (!TlsDirectory)
+        return STATUS_SUCCESS;
+
+    TlsData = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(LDRP_TLS_DATA));
+    if (!TlsData)
+        return STATUS_NO_MEMORY;
+
+    TlsData->TlsDirectory = *TlsDirectory;
+    TlsData->TlsDirectory.Characteristics = LdrpNumberOfTlsEntries;
+
+    if (ShowSnaps)
+    {
+        DPRINT1("LDR: Tls Found in %wZ at %p, index %lu\n",
+                &LdrEntry->BaseDllName, TlsDirectory, TlsData->TlsDirectory.Characteristics);
+    }
+
+    Status = LdrpForEachThreadTeb(LdrpAddTlsSlot, TlsData);
+    if (!NT_SUCCESS(Status))
+    {
+        LdrpForEachThreadTeb(LdrpRemoveTlsSlot,
+                             UlongToPtr(TlsData->TlsDirectory.Characteristics));
+        RtlFreeHeap(RtlGetProcessHeap(), 0, TlsData);
+        return Status;
+    }
+
+    *(PLONG)TlsData->TlsDirectory.AddressOfIndex = TlsData->TlsDirectory.Characteristics;
+    LdrpNumberOfTlsEntries++;
+    InsertTailList(&LdrpTlsList, &TlsData->TlsLinks);
+    LdrpImageHasTls = TRUE;
+    LdrEntry->TlsIndex = -1;
+    return STATUS_SUCCESS;
+}
+
+/* Frees the TLS slot of a DLL that is about to be unmapped. Its index is not
+ * reused. */
+VOID
+NTAPI
+LdrpReleaseTlsData(
+    _Inout_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    PLIST_ENTRY NextEntry;
+    PLDRP_TLS_DATA TlsData;
+    ULONG Size;
+    PIMAGE_TLS_DIRECTORY TlsDirectory;
+
+    if (!LdrEntry->TlsIndex)
+        return;
+
+    TlsDirectory = RtlImageDirectoryEntryToData(LdrEntry->DllBase,
+                                                TRUE,
+                                                IMAGE_DIRECTORY_ENTRY_TLS,
+                                                &Size);
+    if (!TlsDirectory)
+        return;
+
+    for (NextEntry = LdrpTlsList.Flink; NextEntry != &LdrpTlsList; NextEntry = NextEntry->Flink)
+    {
+        TlsData = CONTAINING_RECORD(NextEntry, LDRP_TLS_DATA, TlsLinks);
+        if (TlsData->TlsDirectory.AddressOfIndex != TlsDirectory->AddressOfIndex)
+            continue;
+
+        RemoveEntryList(&TlsData->TlsLinks);
+        LdrpForEachThreadTeb(LdrpRemoveTlsSlot,
+                             UlongToPtr(TlsData->TlsDirectory.Characteristics));
+        RtlFreeHeap(RtlGetProcessHeap(), 0, TlsData);
+        break;
+    }
+
+    LdrEntry->TlsIndex = 0;
+}
+
+#endif
 
 VOID
 NTAPI
@@ -1664,6 +2012,25 @@ LdrpInitializeProcessCompat(PVOID pProcessActctx, PVOID* pOldShimData)
     if (ContextCompatInfo->ElementCount == 0)
         return;
 
+    /* A program that says it knows Windows 10 gets told it is there, like on Windows.
+       Many of them only then ask for newer things (dark looks, for example).
+       GetVersionEx and RtlGetVersion read these fields. */
+    for (n = 0; n < ContextCompatInfo->ElementCount; ++n)
+    {
+        if (ContextCompatInfo->Elements[n].Type == ACTCTX_COMPATIBILITY_ELEMENT_TYPE_OS &&
+            RtlCompareMemory(&ContextCompatInfo->Elements[n].Id, &COMPAT_GUID_WIN10, sizeof(GUID)) == sizeof(GUID) &&
+            !LdrpDisableProcessCompatGuidDetection())
+        {
+            PPEB Peb = NtCurrentPeb();
+
+            Peb->OSMajorVersion = 10;
+            Peb->OSMinorVersion = 0;
+            Peb->OSBuildNumber = 19045;
+            Peb->OSCSDVersion = 0;
+            break;
+        }
+    }
+
     /* Search for known GUIDs, starting from oldest to newest.
        Note that on Windows it is somewhat reversed, starting from the latest known
        version, going down. But we are not Windows, trying to allow a lower version,
@@ -1710,7 +2077,7 @@ LdrpInitializeProcessCompat(PVOID pProcessActctx, PVOID* pOldShimData)
 
                 /* Store the lowest found version, and bail out. */
                 pShimData->dwRosProcessCompatVersion = KnownCompatGuids[cur].Version;
-                DPRINT1("LdrpInitializeProcessCompat: Found guid for winver 0x%x in manifest from %wZ\n",
+                DPRINT("LdrpInitializeProcessCompat: Found guid for winver 0x%x in manifest from %wZ\n",
                         KnownCompatGuids[cur].Version,
                         &(NtCurrentPeb()->ProcessParameters->ImagePathName));
                 return;
@@ -1805,6 +2172,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     UNICODE_STRING CurrentDirectory;
     HANDLE OptionsKey;
     ULONG HeapFlags;
+    SIZE_T HeapReserve, HeapCommit;
     PIMAGE_NT_HEADERS NtHeader;
     LPWSTR NtDllName = NULL;
     NTSTATUS Status, ImportStatus;
@@ -1904,6 +2272,11 @@ LdrpInitializeProcess(IN PCONTEXT Context,
                                               TRUE,
                                               IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                               &ConfigSize);
+
+    /* A 32-bit image in a 64-bit process has the 32-bit layout; the 32-bit ntdll
+     * applies it. Read with our layout, pointers would end up as heap flags. */
+    if (NtHeader->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
+        LoadConfig = NULL;
 
     /* Setup the Heap Parameters */
     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));
@@ -2036,12 +2409,29 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         HeapFlags |= HEAP_CREATE_ALIGN_16;
     }
 
+    /* The image of a WoW64 process has a 32-bit optional header, in which
+       the heap sizes are 32 bits wide and sit at other offsets */
+#ifdef _WIN64
+    if (NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+    {
+        PIMAGE_NT_HEADERS32 NtHeader32 = (PIMAGE_NT_HEADERS32)NtHeader;
+
+        HeapReserve = NtHeader32->OptionalHeader.SizeOfHeapReserve;
+        HeapCommit = NtHeader32->OptionalHeader.SizeOfHeapCommit;
+    }
+    else
+#endif
+    {
+        HeapReserve = NtHeader->OptionalHeader.SizeOfHeapReserve;
+        HeapCommit = NtHeader->OptionalHeader.SizeOfHeapCommit;
+    }
+
     /* Setup the Heap */
     RtlInitializeHeapManager();
     Peb->ProcessHeap = RtlCreateHeap(HeapFlags,
                                      NULL,
-                                     NtHeader->OptionalHeader.SizeOfHeapReserve,
-                                     NtHeader->OptionalHeader.SizeOfHeapCommit,
+                                     HeapReserve,
+                                     HeapCommit,
                                      NULL,
                                      &HeapParameters);
 
@@ -2100,7 +2490,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     FullPath.MaximumLength = sizeof(StringBuffer);
     RtlInitUnicodeString(&NtSystemRoot, SharedUserData->NtSystemRoot);
     RtlAppendUnicodeStringToString(&FullPath, &NtSystemRoot);
+#ifdef BUILD_WOW6432
+    /* The 32-bit ntdll is the one in SysWOW64 */
+    RtlAppendUnicodeToString(&FullPath, L"\\SysWOW64\\");
+#else
     RtlAppendUnicodeToString(&FullPath, L"\\System32\\");
+#endif
 
     /* Open the Known DLLs directory */
     RtlInitUnicodeString(&KnownDllString, L"\\KnownDlls");
@@ -2301,6 +2696,22 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Initialize Wine's active context implementation for the current process */
     RtlpInitializeActCtx(&OldShimData);
 
+#ifdef _M_AMD64
+    if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
+    {
+        Status = LdrpLoadWow64();
+        if (!NT_SUCCESS(Status))
+        {
+             DPRINT1("Loading WOW64 failed\n");
+            return Status;
+        }
+        
+        _InterlockedIncrement(&LdrpProcessInitialized);
+        LdrpWow64LdrpInitialize(Context);
+        return STATUS_SUCCESS;
+    }
+#endif
+
     /* Set the current directory */
     Status = RtlSetCurrentDirectory_U(&CurrentDirectory);
     if (!NT_SUCCESS(Status))
@@ -2384,6 +2795,40 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         Kernel32BaseQueryModuleData = FunctionAddress;
     }
 
+    /*
+     * Load the shim engine BEFORE walking the EXE's import descriptor.
+     *
+     * The shim-engine DLL (apphelp) has to be loaded with CallInit=TRUE so
+     * its own transitive deps (msvcrt etc.) get their DllMains run before
+     * SE_InstallBeforeInit calls into them. That CallInit pass calls
+     * LdrpRunInitializeRoutines(NULL), which iterates EVERY pending entry
+     * on InInitializationOrderModuleList -- not just apphelp's deps.
+     *
+     * If LdrpWalkImportDescriptor ran first, the EXE's static imports
+     * (e.g. msys-2.0.dll for an msys2 binary) would already be parked on
+     * that list, and the shim engine load would call their DllMains with
+     * lpReserved == NULL. Per the documented PE convention, lpReserved is
+     * non-NULL for static loads and NULL only for runtime LoadLibrary
+     * calls; passing NULL here makes Cygwin/msys2 think it was loaded
+     * dynamically and take the early-return path out of dll_crt0_1, which
+     * crashes the process at the noreturn boundary in cygwin_crt0().
+     *
+     * Loading the shim engine first means only apphelp's own dependency
+     * chain is on the pending list when CallInit=TRUE fires; the EXE's
+     * static imports come in afterwards via LdrpWalkImportDescriptor and
+     * are dispatched by the LdrpRunInitializeRoutines(Context) call below
+     * with lpReserved == Context (non-NULL), matching Windows.
+     */
+    if (OldShimData)
+    {
+        Peb->AppCompatInfo = NULL;
+        LdrpLoadShimEngine(OldShimData, &ImagePathName, OldShimData);
+    }
+    else
+    {
+        DPRINT("Querying app compat hacks is missing!\n");
+    }
+
     /* Walk the IAT and load all the DLLs */
     ImportStatus = LdrpWalkImportDescriptor(LdrpDefaultPath.Buffer, LdrpImageEntry);
 
@@ -2439,9 +2884,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Check whether all static imports were properly loaded and return here */
     if (!NT_SUCCESS(ImportStatus)) return ImportStatus;
 
-    /* Following two calls are for Vista+ support, required for winesync */
-    /* Initialize the keyed event for condition variables */
-    RtlpInitializeKeyedEvent();
+    /* Initialize Vista+ thread pooling */
     RtlpInitializeThreadPooling();
 
     /* Initialize TLS */
@@ -2523,20 +2966,6 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         }
     }
 
-    /* Check if we had Shim Data */
-    if (OldShimData)
-    {
-        /* Load the Shim Engine */
-        Peb->AppCompatInfo = NULL;
-        LdrpLoadShimEngine(OldShimData, &ImagePathName, OldShimData);
-    }
-    else
-    {
-        /* Check for Application Compatibility Goo */
-        //LdrQueryApplicationCompatibilityGoo(hKey);
-        DPRINT("Querying app compat hacks is missing!\n");
-    }
-
     /*
      * FIXME: Check for special images, SecuROM, SafeDisc and other NX-
      * incompatible images.
@@ -2565,6 +2994,9 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         /* Call it */
         Peb->PostProcessInitRoutine();
     }
+
+    /* From here on the program's own modules can be found without the loader lock */
+    LdrpRememberPinnedModules();
 
     /* Close the key if we have one opened */
     if (OptionsKey) NtClose(OptionsKey);

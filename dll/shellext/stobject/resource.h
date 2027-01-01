@@ -36,6 +36,20 @@
 #define IDS_VOL_RUN               257
 #define IDS_VOL_MUTED             258
 
+#define IDS_CAMERA_WANTS          350
+#define IDS_CAMERA_ONCE           351
+#define IDS_CAMERA_YES            352
+#define IDS_CAMERA_NO             353
+#define IDS_CAMERA_ON             354
+#define IDS_CAMERA_BLOCKED        355
+#define IDS_CAMERA_CHANGE         356
+#define IDS_CAMERA_OFF            357
+#define IDS_CAMERA_PROGRAMS       358
+#define IDS_CAMERA_SOMEBODY       359
+
+#define IDI_CAMERA                450
+#define IDI_CAMERA_NO             451
+
 #define IDS_KEYS_STICKY           330
 #define IDS_KEYS_MOUSE            331
 #define IDS_KEYS_FILTER           332
@@ -57,16 +71,18 @@
 #define IDI_HOTPLUG_ERR           420
 #define IDI_HOTPLUG_OK            421
 
-#define IDI_MOUSE_DISABLED        440
-#define IDI_MOUSE_NOBTN           441
-#define IDI_MOUSE_L_ACTIVE        442
-#define IDI_MOUSE_L_DOWN          443
-#define IDI_MOUSE_R_ACTIVE        444
-#define IDI_MOUSE_R_DOWN          445
-#define IDI_MOUSE_LR_ACTIVE       446
-#define IDI_MOUSE_LR_DOWN         447
-#define IDI_MOUSE_L_ACTIVE_R_DOWN 448
-#define IDI_MOUSE_R_ACTIVE_L_DOWN 449
+#define IDI_WIRELESS_DISCONNECTED 430
+#define IDI_WIRELESS_1            431
+#define IDI_WIRELESS_2            432
+#define IDI_WIRELESS_3            433
+#define IDI_WIRELESS_4            434
+
+#define IDS_WIRELESS_NOT_CONNECTED   340
+#define IDS_WIRELESS_CONNECTED_TO    341
+#define IDS_WIRELESS_HIDDEN_NETWORK  342
+#define IDS_WIRELESS_VIEW_NETWORKS   343
+#define IDS_WIRELESS_OPEN_CONNECTIONS 344
+
 
 
 #define IDR_SYSTRAY               11001

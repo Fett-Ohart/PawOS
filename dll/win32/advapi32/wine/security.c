@@ -49,6 +49,7 @@ static const WELLKNOWNSID WellKnownSids[] =
     { {0,0}, WinLocalSid, { SID_REVISION, 1, { SECURITY_LOCAL_SID_AUTHORITY }, { SECURITY_LOCAL_RID } } },
     { {'C','O'}, WinCreatorOwnerSid, { SID_REVISION, 1, { SECURITY_CREATOR_SID_AUTHORITY }, { SECURITY_CREATOR_OWNER_RID } } },
     { {'C','G'}, WinCreatorGroupSid, { SID_REVISION, 1, { SECURITY_CREATOR_SID_AUTHORITY }, { SECURITY_CREATOR_GROUP_RID } } },
+    { {'O','W'}, WinCreatorOwnerRightsSid, { SID_REVISION, 1, { SECURITY_CREATOR_SID_AUTHORITY }, { SECURITY_CREATOR_OWNER_RIGHTS_RID } } },
     { {0,0}, WinCreatorOwnerServerSid, { SID_REVISION, 1, { SECURITY_CREATOR_SID_AUTHORITY }, { SECURITY_CREATOR_OWNER_SERVER_RID } } },
     { {0,0}, WinCreatorGroupServerSid, { SID_REVISION, 1, { SECURITY_CREATOR_SID_AUTHORITY }, { SECURITY_CREATOR_GROUP_SERVER_RID } } },
     { {0,0}, WinNtAuthoritySid, { SID_REVISION, 0, { SECURITY_NT_AUTHORITY }, { SECURITY_NULL_RID } } },
@@ -70,6 +71,7 @@ static const WELLKNOWNSID WellKnownSids[] =
     { {'N','S'}, WinNetworkServiceSid, { SID_REVISION, 1, { SECURITY_NT_AUTHORITY }, { SECURITY_NETWORK_SERVICE_RID } } },
     { {0,0}, WinBuiltinDomainSid, { SID_REVISION, 1, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID } } },
     { {'B','A'}, WinBuiltinAdministratorsSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS } } },
+    { {'A','C'}, (WELL_KNOWN_SID_TYPE)84 /* WinBuiltinAnyPackageSid */, { SID_REVISION, 2, { {0,0,0,0,0,15} }, { 2, 1 } } }, /* every app package */
     { {'B','U'}, WinBuiltinUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS } } },
     { {'B','G'}, WinBuiltinGuestsSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_GUESTS } } },
     { {'P','U'}, WinBuiltinPowerUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_POWER_USERS } } },
@@ -87,8 +89,8 @@ static const WELLKNOWNSID WellKnownSids[] =
     { {0,0}, WinThisOrganizationSid, { SID_REVISION, 1, { SECURITY_NT_AUTHORITY }, { SECURITY_THIS_ORGANIZATION_RID } } },
     { {0,0}, WinOtherOrganizationSid, { SID_REVISION, 1, { SECURITY_NT_AUTHORITY }, { SECURITY_OTHER_ORGANIZATION_RID } } },
     { {0,0}, WinBuiltinIncomingForestTrustBuildersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_INCOMING_FOREST_TRUST_BUILDERS  } } },
-    { {0,0}, WinBuiltinPerfMonitoringUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_MONITORING_USERS } } },
-    { {0,0}, WinBuiltinPerfLoggingUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_LOGGING_USERS } } },
+    { {'M','U'}, WinBuiltinPerfMonitoringUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_MONITORING_USERS } } },
+    { {'L','U'}, WinBuiltinPerfLoggingUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_LOGGING_USERS } } },
     { {0,0}, WinBuiltinAuthorizationAccessSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_AUTHORIZATIONACCESS } } },
     { {0,0}, WinBuiltinTerminalServerLicenseServersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_TS_LICENSE_SERVERS } } },
     { {0,0}, WinBuiltinDCOMUsersSid, { SID_REVISION, 2, { SECURITY_NT_AUTHORITY }, { SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_DCOM_USERS } } },
@@ -415,12 +417,56 @@ GetTokenInformation(HANDLE TokenHandle,
                     PDWORD ReturnLength)
 {
     NTSTATUS Status;
+    HANDLE OpenedToken = NULL;
+
+    /* Windows 8 introduced pseudo token handles alongside the process and
+     * thread pseudo handles.  The NT token syscalls do not interpret these;
+     * expand them in the Win32 wrapper before querying the token. */
+    if (TokenHandle == (HANDLE)(LONG_PTR)-4)
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &OpenedToken))
+            return FALSE;
+        TokenHandle = OpenedToken;
+    }
+    else if (TokenHandle == (HANDLE)(LONG_PTR)-5)
+    {
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, &OpenedToken))
+            return FALSE;
+        TokenHandle = OpenedToken;
+    }
+    else if (TokenHandle == (HANDLE)(LONG_PTR)-6)
+    {
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &OpenedToken))
+        {
+            if (GetLastError() != ERROR_NO_TOKEN ||
+                !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &OpenedToken))
+                return FALSE;
+        }
+        TokenHandle = OpenedToken;
+    }
 
     Status = NtQueryInformationToken(TokenHandle,
                                      TokenInformationClass,
                                      TokenInformation,
                                      TokenInformationLength,
                                      (PULONG)ReturnLength);
+    if (OpenedToken) CloseHandle(OpenedToken);
+    if ((Status == STATUS_INVALID_INFO_CLASS || Status == STATUS_INVALID_PARAMETER) &&
+        TokenInformationClass == TokenElevationType &&
+        TokenInformationLength >= sizeof(TOKEN_ELEVATION_TYPE))
+    {
+        *(PTOKEN_ELEVATION_TYPE)TokenInformation = TokenElevationTypeDefault;
+        *ReturnLength = sizeof(TOKEN_ELEVATION_TYPE);
+        return TRUE;
+    }
+    if ((Status == STATUS_INVALID_INFO_CLASS || Status == STATUS_INVALID_PARAMETER) &&
+        TokenInformationClass == TokenElevation &&
+        TokenInformationLength >= sizeof(TOKEN_ELEVATION))
+    {
+        ((PTOKEN_ELEVATION)TokenInformation)->TokenIsElevated = FALSE;
+        *ReturnLength = sizeof(TOKEN_ELEVATION);
+        return TRUE;
+    }
     if (!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));
@@ -1976,6 +2022,33 @@ AddAuditAccessAce(PACL pAcl,
  * @implemented
  */
 BOOL WINAPI
+AddMandatoryAce(PACL pAcl,
+                DWORD dwAceRevision,
+                DWORD AceFlags,
+                DWORD MandatoryPolicy,
+                PSID pLabelSid)
+{
+    NTSTATUS Status;
+
+    Status = RtlAddMandatoryAce(pAcl,
+                                dwAceRevision,
+                                AceFlags,
+                                MandatoryPolicy,
+                                SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                pLabelSid);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL WINAPI
 AddAuditAccessAceEx(PACL pAcl,
                     DWORD dwAceRevision,
                     DWORD AceFlags,
@@ -2031,7 +2104,7 @@ LookupAccountNameA(LPCSTR SystemName,
                                             *hReferencedDomainNameLength * sizeof(WCHAR));
 
     ret = LookupAccountNameW(lpSystemW.Buffer,
-                             lpAccountW.Buffer,
+                             AccountName ? lpAccountW.Buffer : NULL,
                              Sid,
                              SidLength,
                              lpReferencedDomainNameW,
@@ -2834,11 +2907,38 @@ static BOOL ParseStringAclToAcl(LPCWSTR StringAcl, LPDWORD lpdwFlags,
         StringAcl++;
 
         /* Parse ACE account sid */
-        if (ParseStringSidToSid(StringAcl, pAce ? &pAce->SidStart : NULL, &sidlen))
-	{
+        {
+            LPCWSTR sid_start = StringAcl;
+            LPCWSTR sid_end;
+            WCHAR *sid_token;
+            DWORD sid_token_len;
+
             while (*StringAcl && *StringAcl != ')')
                 StringAcl++;
-	}
+
+            sid_end = StringAcl;
+            while (sid_end > sid_start && sid_end[-1] == ' ')
+                sid_end--;
+
+            sid_token_len = sid_end - sid_start;
+            sid_token = heap_alloc((sid_token_len + 1) * sizeof(WCHAR));
+            if (!sid_token)
+            {
+                error = ERROR_NOT_ENOUGH_MEMORY;
+                goto lerr;
+            }
+
+            memcpy(sid_token, sid_start, sid_token_len * sizeof(WCHAR));
+            sid_token[sid_token_len] = 0;
+
+            if (!ParseStringSidToSid(sid_token, pAce ? &pAce->SidStart : NULL, &sidlen))
+            {
+                heap_free(sid_token);
+                goto lerr;
+            }
+
+            heap_free(sid_token);
+        }
 
         if (*StringAcl != ')')
             goto lerr;
@@ -3264,7 +3364,8 @@ static BOOL DumpAce(LPVOID pace, WCHAR **pwptr, ULONG *plen)
     static const WCHAR closebr = ')';
     static const WCHAR semicolon = ';';
 
-    if (((PACE_HEADER)pace)->AceType > SYSTEM_ALARM_ACE_TYPE || ((PACE_HEADER)pace)->AceSize < sizeof(ACCESS_ALLOWED_ACE))
+    if ((((PACE_HEADER)pace)->AceType > SYSTEM_ALARM_ACE_TYPE &&
+         ((PACE_HEADER)pace)->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) || ((PACE_HEADER)pace)->AceSize < sizeof(ACCESS_ALLOWED_ACE))
     {
         SetLastError(ERROR_INVALID_ACL);
         return FALSE;
@@ -3286,6 +3387,9 @@ static BOOL DumpAce(LPVOID pace, WCHAR **pwptr, ULONG *plen)
         case SYSTEM_ALARM_ACE_TYPE:
             DumpString(SDDL_ALARM, -1, pwptr, plen);
             break;
+        case SYSTEM_MANDATORY_LABEL_ACE_TYPE:
+            DumpString(SDDL_MANDATORY_LABEL, -1, pwptr, plen);
+            break;
     }
     DumpString(&semicolon, 1, pwptr, plen);
 
@@ -3304,7 +3408,17 @@ static BOOL DumpAce(LPVOID pace, WCHAR **pwptr, ULONG *plen)
     if (piace->Header.AceFlags & FAILED_ACCESS_ACE_FLAG)
         DumpString(SDDL_AUDIT_FAILURE, -1, pwptr, plen);
     DumpString(&semicolon, 1, pwptr, plen);
-    DumpRights(piace->Mask, pwptr, plen);
+    if (piace->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+    {
+        if (piace->Mask & SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)
+            DumpString(SDDL_NO_WRITE_UP, -1, pwptr, plen);
+        if (piace->Mask & SYSTEM_MANDATORY_LABEL_NO_READ_UP)
+            DumpString(SDDL_NO_READ_UP, -1, pwptr, plen);
+        if (piace->Mask & SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP)
+            DumpString(SDDL_NO_EXECUTE_UP, -1, pwptr, plen);
+    }
+    else
+        DumpRights(piace->Mask, pwptr, plen);
     DumpString(&semicolon, 1, pwptr, plen);
     /* objects not supported */
     DumpString(&semicolon, 1, pwptr, plen);
@@ -3811,6 +3925,7 @@ CreateProcessWithLogonW(
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         WARN("Exception: %lx\n", RpcExceptionCode());
+        Response.dwError = RpcExceptionCode();
     }
     RpcEndExcept;
 
@@ -3831,7 +3946,17 @@ CreateProcessWithLogonW(
     TRACE("Response.dwThreadId %lu\n", Response.dwThreadId);
     TRACE("Response.dwError %lu\n", Response.dwError);
     if (Response.dwError != ERROR_SUCCESS)
+    {
         SetLastError(Response.dwError);
+    }
+    else
+    {
+        /* The service has put the handles into our process */
+        lpProcessInformation->hProcess = (HANDLE)Response.hProcess;
+        lpProcessInformation->hThread = (HANDLE)Response.hThread;
+        lpProcessInformation->dwProcessId = Response.dwProcessId;
+        lpProcessInformation->dwThreadId = Response.dwThreadId;
+    }
 
     TRACE("CreateProcessWithLogonW() done\n");
 
@@ -3951,11 +4076,11 @@ static DWORD ComputeStringSidSize(LPCWSTR StringSid)
         unsigned int i;
 
         for (i = 0; i < sizeof(WellKnownSids)/sizeof(WellKnownSids[0]); i++)
-            if (!strncmpW(WellKnownSids[i].wstr, StringSid, 2))
+            if (!StringSid[2] && !_wcsnicmp(WellKnownSids[i].wstr, StringSid, 2))
                 return GetSidLengthRequired(WellKnownSids[i].Sid.SubAuthorityCount);
 
         for (i = 0; i < sizeof(WellKnownRids)/sizeof(WellKnownRids[0]); i++)
-            if (!strncmpW(WellKnownRids[i].wstr, StringSid, 2))
+            if (!StringSid[2] && !_wcsnicmp(WellKnownRids[i].wstr, StringSid, 2))
             {
                 MAX_SID local;
                 ADVAPI_GetComputerSid(&local);
@@ -4061,7 +4186,7 @@ static BOOL ParseStringSidToSid(LPCWSTR StringSid, PSID pSid, LPDWORD cBytes)
         pisid->Revision = SDDL_REVISION;
 
         for (i = 0; i < sizeof(WellKnownSids)/sizeof(WellKnownSids[0]); i++)
-            if (!strncmpW(WellKnownSids[i].wstr, StringSid, 2))
+            if (!StringSid[2] && !_wcsnicmp(WellKnownSids[i].wstr, StringSid, 2))
             {
                 DWORD j;
                 pisid->SubAuthorityCount = WellKnownSids[i].Sid.SubAuthorityCount;
@@ -4072,7 +4197,7 @@ static BOOL ParseStringSidToSid(LPCWSTR StringSid, PSID pSid, LPDWORD cBytes)
             }
 
         for (i = 0; i < sizeof(WellKnownRids)/sizeof(WellKnownRids[0]); i++)
-            if (!strncmpW(WellKnownRids[i].wstr, StringSid, 2))
+            if (!StringSid[2] && !_wcsnicmp(WellKnownRids[i].wstr, StringSid, 2))
             {
                 ADVAPI_GetComputerSid(pisid);
                 pisid->SubAuthority[pisid->SubAuthorityCount] = WellKnownRids[i].Rid;
@@ -4176,16 +4301,62 @@ BOOL WINAPI GetWindowsAccountDomainSid( PSID sid, PSID domain_sid, DWORD *size )
     return TRUE;
 }
 
-/*
- * @unimplemented
- */
 BOOL
 WINAPI
 EqualDomainSid(IN PSID pSid1,
                IN PSID pSid2,
                OUT BOOL* pfEqual)
 {
-    UNIMPLEMENTED;
+    MAX_SID BuiltinSid, DomainSid1, DomainSid2;
+    DWORD Size;
+
+    if (!pSid1 || !pSid2 || !IsValidSid(pSid1) || !IsValidSid(pSid2))
+    {
+        SetLastError(ERROR_INVALID_SID);
+        return FALSE;
+    }
+
+    if (!pfEqual)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Size = sizeof(DomainSid1);
+    if (GetWindowsAccountDomainSid(pSid1, &DomainSid1, &Size))
+    {
+        Size = sizeof(DomainSid2);
+        if (GetWindowsAccountDomainSid(pSid2, &DomainSid2, &Size))
+        {
+            *pfEqual = EqualSid(&DomainSid1, &DomainSid2);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+
+    Size = sizeof(BuiltinSid);
+    if (!CreateWellKnownSid(WinBuiltinDomainSid, NULL, &BuiltinSid, &Size))
+        return FALSE;
+
+    if (RtlCompareMemory(GetSidIdentifierAuthority(pSid1)->Value,
+                         BuiltinSid.IdentifierAuthority.Value,
+                         sizeof(BuiltinSid.IdentifierAuthority.Value)) == sizeof(BuiltinSid.IdentifierAuthority.Value) &&
+        RtlCompareMemory(GetSidIdentifierAuthority(pSid2)->Value,
+                         BuiltinSid.IdentifierAuthority.Value,
+                         sizeof(BuiltinSid.IdentifierAuthority.Value)) == sizeof(BuiltinSid.IdentifierAuthority.Value))
+    {
+        if (*GetSidSubAuthorityCount(pSid1) != 0 &&
+            *GetSidSubAuthorityCount(pSid2) != 0 &&
+            (*GetSidSubAuthority(pSid1, 0) == SECURITY_BUILTIN_DOMAIN_RID ||
+             *GetSidSubAuthority(pSid2, 0) == SECURITY_BUILTIN_DOMAIN_RID))
+        {
+            *pfEqual = EqualSid(pSid1, pSid2);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+
+    SetLastError(ERROR_NON_DOMAIN_SID);
     return FALSE;
 }
 

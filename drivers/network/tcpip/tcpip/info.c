@@ -34,6 +34,26 @@ VOID AddEntity(ULONG EntityType, PVOID Context, ULONG Flags)
          }
     }
 
+    if (EntityCount >= EntityMax)
+    {
+        /* The table is full, move to one twice the size */
+        TDIEntityInfo *NewList = ExAllocatePoolWithTag(NonPagedPool,
+                                                       2 * EntityMax * sizeof(*NewList),
+                                                       TDI_ENTITY_TAG);
+        if (!NewList)
+        {
+            /* The object works without an entry, it's just not listed */
+            TcpipReleaseSpinLock(&EntityListLock, OldIrql);
+            DbgPrint("TCPIP: no memory to list entity %lx\n", EntityType);
+            return;
+        }
+
+        RtlCopyMemory(NewList, EntityList, EntityCount * sizeof(*NewList));
+        ExFreePoolWithTag(EntityList, TDI_ENTITY_TAG);
+        EntityList = NewList;
+        EntityMax *= 2;
+    }
+
     EntityList[EntityCount].tei_entity = EntityType;
     EntityList[EntityCount].tei_instance = Instance;
     EntityList[EntityCount].context = Context;
@@ -50,15 +70,20 @@ VOID RemoveEntityByContext(PVOID Context)
 
    TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
 
-   for (i = 0; i < EntityCount; i++) {
+   for (i = 0; i < EntityCount; ) {
 	if( EntityList[i].context == Context ) {
 	    if( i != EntityCount - 1 ) {
 		memcpy( &EntityList[i],
 			&EntityList[--EntityCount],
 			sizeof(EntityList[i]) );
+		/* The slot now holds the entry moved from the end, which may
+		 * also match Context (an interface registers several entities
+		 * sharing the same context), so re-examine it without advancing. */
 	    } else {
 		EntityCount--;
 	    }
+	} else {
+	    i++;
 	}
     }
 
@@ -421,6 +446,12 @@ TDI_STATUS InfoTdiSetInformationEx
                 {
                     switch (ID->toi_id)
                     {
+                        case IF_MIB_STATS_ID:
+                            if (ID->toi_entity.tei_entity != IF_ENTITY ||
+                                !(EntityListContext = GetContext(ID->toi_entity)))
+                                return TDI_INVALID_PARAMETER;
+                            return InfoTdiSetInterfaceMIB(EntityListContext, Buffer, BufferSize);
+
                         case IP_MIB_ARPTABLE_ENTRY_ID:
                             if (ID->toi_type != INFO_TYPE_PROVIDER)
                                 return TDI_INVALID_PARAMETER;

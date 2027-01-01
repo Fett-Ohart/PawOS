@@ -9,6 +9,31 @@
 
 #include "icif.h"
 
+typedef struct _PS_PROCESS_CYCLE_TIME_INFORMATION
+{
+    ULONGLONG AccumulatedCycles;
+    ULONGLONG CurrentCycleCount;
+} PS_PROCESS_CYCLE_TIME_INFORMATION, *PPS_PROCESS_CYCLE_TIME_INFORMATION;
+
+typedef struct _PS_PAGE_PRIORITY_INFORMATION
+{
+    ULONG PagePriority;
+} PS_PAGE_PRIORITY_INFORMATION, *PPS_PAGE_PRIORITY_INFORMATION;
+
+typedef struct _PS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION
+{
+    ULONG Version;
+    ULONG Reserved;
+    PVOID Callback;
+} PS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION, *PPS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION;
+
+typedef struct _PS_PROCESS_STACK_ALLOCATION_INFORMATION
+{
+    SIZE_T ReserveSize;
+    SIZE_T ZeroBits;
+    PVOID StackBase;
+} PS_PROCESS_STACK_ALLOCATION_INFORMATION, *PPS_PROCESS_STACK_ALLOCATION_INFORMATION;
+
 //
 // Process Information Classes
 //
@@ -294,7 +319,12 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     ),
 
     /* ProcessIoPriority */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
 
     /* ProcessExecuteFlags */
     IQS_SAME
@@ -305,7 +335,12 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     ),
 
     /* ProcessTlsInformation */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG_PTR,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_SET
+    ),
 
     /* ProcessCookie */
     IQS_SAME
@@ -324,19 +359,48 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     ),
 
     /* ProcessCycleTime */
-    IQS_NONE,
+    IQS_SAME
+    (
+        PS_PROCESS_CYCLE_TIME_INFORMATION,
+        ULONGLONG,
+        ICIF_QUERY
+    ),
 
     /* ProcessPagePriority */
-    IQS_NONE,
+    IQS_SAME
+    (
+        PS_PAGE_PRIORITY_INFORMATION,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
 
     /* ProcessInstrumentationCallback */
-    IQS_NONE,
+    IQS
+    (
+        PS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION,
+        ULONG_PTR,
+        PS_PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_SET
+    ),
 
     /* ProcessThreadStackAllocation */
-    IQS_NONE,
+    IQS
+    (
+        PS_PROCESS_STACK_ALLOCATION_INFORMATION,
+        ULONG_PTR,
+        PS_PROCESS_STACK_ALLOCATION_INFORMATION,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_SET | ICIF_SET_SIZE_VARIABLE
+    ),
 
     /* ProcessWorkingSetWatchEx */
-    IQS_NONE,
+    IQS_SAME
+    (
+        PROCESS_WS_WATCH_INFORMATION,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_SET | ICIF_SET_SIZE_VARIABLE
+    ),
 
     /* ProcessImageFileNameWin32 */
     IQS_SAME
@@ -347,13 +411,76 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     ),
 
     /* ProcessImageFileMapping */
-    IQS_NONE,
+    IQS_SAME
+    (
+        HANDLE,
+        ULONG_PTR,
+        ICIF_QUERY
+    ),
 
     /* ProcessAffinityUpdateMode */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
 
     /* ProcessMemoryAllocationMode */
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
+
+    /* ProcessGroupInformation */
     IQS_NONE,
+
+    /* ProcessTokenVirtualizationEnabled */
+    IQS_NONE,
+
+    /* ProcessConsoleHostProcess */
+    IQS_NONE,
+
+    /* ProcessWindowInformation */
+    IQS_NONE,
+
+    /* ProcessHandleInformation */
+    IQS_SAME
+    (
+        PROCESS_HANDLE_SNAPSHOT_INFORMATION,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE
+    ),
+
+    /* ProcessMitigationPolicy */
+    IQS_NONE,
+
+    /* ProcessDynamicFunctionTableInformation */
+    IQS_NONE,
+
+    /* ProcessHandleCheckingMode */
+    IQS_NONE,
+
+    /* ProcessKeepAliveCount */
+    IQS_NONE,
+
+    /* ProcessRevokeFileHandles */
+    IQS_NONE,
+
+    /* ProcessWorkingSetControl */
+    IQS_NONE,
+
+    /* ProcessHandleTable */
+    IQS
+    (
+        UCHAR,
+        ULONG,
+        UCHAR,
+        UCHAR,
+        ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE
+    ),
 };
 
 //
@@ -471,7 +598,7 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     /* ThreadIdealProcessor */
     IQS_SAME
     (
-        ULONG_PTR,
+        ULONG,
         ULONG,
         ICIF_SET
     ),
@@ -481,7 +608,7 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     (
         ULONG,
         ULONG,
-        ULONG_PTR,
+        ULONG,
         ULONG,
         ICIF_QUERY | ICIF_SET
     ),
@@ -509,9 +636,11 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
 #else
         0,
 #endif
-        sizeof(ULONG), // UCHAR
+        sizeof(BOOLEAN), /* Query value is a BOOLEAN: 1-byte alignment */
         0, /* No size for Set */
-        sizeof(ULONG),
+        sizeof(BOOLEAN), /* Set takes no buffer; align to BOOLEAN so the
+                          * length check (length != 0) fires instead of a
+                          * spurious STATUS_DATATYPE_MISALIGNMENT */
 #if (NTDDI_VERSION >= NTDDI_VISTA)
         ICIF_QUERY |
 #endif
@@ -542,57 +671,134 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
         ICIF_QUERY
     ),
 
-    /* ThreadLastSystemCall */
+    /* ThreadLastSystemCall (covered by probelib special-case) */
     IQS_NONE,
 
     /* ThreadIoPriority */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
 
     /* ThreadCycleTime */
-    IQS_NONE,
+    IQS_SAME
+    (
+        THREAD_CYCLE_TIME_INFORMATION,
+        ULONG,
+        ICIF_QUERY
+    ),
 
     /* ThreadPagePriority */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
 
     /* ThreadActualBasePriority */
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
+
+    /* ThreadTebInformation (covered by probelib special-case) */
     IQS_NONE,
 
-    /* ThreadTebInformation */
+    /* ThreadCSwitchMon -- no table entry on Windows */
     IQS_NONE,
 
-    /* ThreadCSwitchMon */
-    IQS_NONE,
-
-// TODO: Specify the probing info when implementing these classes (see commit 60aad33ed0 PR #8487)
-// and adjust rostests/apitests/ntdll/probelib.c!QuerySetThreadValidator() as necessary.
-#if 1
     // Windows 7
-    /* ThreadCSwitchPmu */
+    /* ThreadCSwitchPmu -- no table entry on Windows */
     IQS_NONE,
-    /* ThreadWow64Context */
-    IQS_NONE,
+    /* ThreadWow64Context (sizeof(WOW64_CONTEXT), ULONG alignment) */
+    {
+        716,
+        sizeof(ULONG),
+        716,
+        sizeof(ULONG),
+        ICIF_QUERY | ICIF_SET
+    },
+
     /* ThreadGroupInformation */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    IQS_SAME
+    (
+        GROUP_AFFINITY,
+        ULONGLONG,
+        ICIF_QUERY | ICIF_SET
+    ),
+#else
     IQS_NONE,
+#endif
+
     /* ThreadUmsInformation */
     IQS_NONE,
     /* ThreadCounterProfiling */
     IQS_NONE,
+
     /* ThreadIdealProcessorEx */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    IQS_SAME
+    (
+        PROCESSOR_NUMBER,
+        USHORT,
+        ICIF_QUERY | ICIF_SET
+    ),
+#else
     IQS_NONE,
+#endif
 
     // Windows 8
     /* ThreadCpuAccountingInformation */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
 
     // Windows 8.1
     /* ThreadSuspendCount */
+#if (NTDDI_VERSION >= NTDDI_WINBLUE)
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
+#endif
 
     // Windows 10
     /* ThreadHeterogeneousCpuPolicy */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        ULONG, // KHETERO_CPU_POLICY
+        ULONG,
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
+#endif
+
     /* ThreadContainerId */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        GUID,
+        ULONG, // GUID's natural alignment is that of its leading ULONG (Data1)
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
+#endif
 
     /* ThreadNameInformation */
     IQS_SAME
@@ -602,31 +808,139 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
         ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE
     ),
 
-    /* ThreadSelectedCpuSets */
+    /* ThreadSelectedCpuSets (variable) */
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE
+    ),
+
+    /* ThreadSystemThreadInformation (Win10+; SYSTEM_THREAD_INFORMATION, query-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        SYSTEM_THREAD_INFORMATION,
+        ULONGLONG,
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
-    /* ThreadSystemThreadInformation */
-    IQS_NONE,
+#endif
+
     /* ThreadActualGroupAffinity */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        GROUP_AFFINITY,
+        ULONGLONG,
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
+#endif
 
     /* ThreadDynamicCodePolicyInfo */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
+#else
     IQS_NONE,
+#endif
+
     /* ThreadExplicitCaseSensitivity */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
+#else
     IQS_NONE,
-    /* ThreadWorkOnBehalfTicket */
+#endif
+
+    /* ThreadWorkOnBehalfTicket (Win10+; ALPC_WORK_ON_BEHALF_TICKET, 8 bytes, query + set) */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        ULONGLONG, // ALPC_WORK_ON_BEHALF_TICKET (2x ULONG)
+        ULONG,
+        ICIF_QUERY | ICIF_SET
+    ),
+#else
     IQS_NONE,
-    /* ThreadSubsystemInformation */
+#endif
+
+    /* ThreadSubsystemInformation (Win10+; SUBSYSTEM_INFORMATION_TYPE == ULONG, query-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
+#else
     IQS_NONE,
-    /* ThreadDbgkWerReportActive */
+#endif
+
+    /* ThreadDbgkWerReportActive (Win10+; BOOLEAN, set-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS
+    (
+        CHAR,
+        CHAR,
+        BOOLEAN,
+        UCHAR,
+        ICIF_SET
+    ),
+#else
     IQS_NONE,
-    /* ThreadAttachContainer */
+#endif
+
+    /* ThreadAttachContainer (Win10+; HANDLE, set-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    IQS_SAME
+    (
+        HANDLE,
+        ULONGLONG,
+        ICIF_SET
+    ),
+#else
     IQS_NONE,
-    /* ThreadManageWritesToExecutableMemory */
+#endif
+
+    /* ThreadManageWritesToExecutableMemory (variable; covered by probelib special-case) */
     IQS_NONE,
-    /* ThreadPowerThrottlingState */
+
+    /* ThreadPowerThrottlingState (Win10 RS3+; THREAD_POWER_THROTTLING_STATE, 12 bytes, set-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+    {
+        0,
+        sizeof(ULONG),
+        3 * sizeof(ULONG), // THREAD_POWER_THROTTLING_STATE (Version, ControlMask, StateMask)
+        sizeof(ULONG),
+        ICIF_SET
+    },
+#else
     IQS_NONE,
-    /* ThreadWorkloadClass */
+#endif
+
+    /* ThreadWorkloadClass (Win10 RS5+; THREAD_WORKLOAD_CLASS == ULONG, set-only) */
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS5)
+    IQS_SAME
+    (
+        ULONG, // THREAD_WORKLOAD_CLASS
+        ULONG,
+        ICIF_SET
+    ),
+#else
     IQS_NONE,
+#endif
     /* ThreadCreateStateChange */
     IQS_NONE,
     /* ThreadApplyStateChange */
@@ -637,5 +951,4 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     IQS_NONE,
     /* ThreadEffectivePagePriority */
     IQS_NONE,
-#endif
 };

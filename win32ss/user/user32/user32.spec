@@ -4,6 +4,13 @@
 @ stdcall AdjustWindowRect(ptr long long)
 @ stdcall AdjustWindowRectEx(ptr long long long)
 @ stdcall -version=0xA00+ AdjustWindowRectExForDpi(ptr long long long long)
+@ stdcall -version=0x602+ AreDpiAwarenessContextsEqual(ptr ptr)
+@ stdcall -version=0x602+ EnableNonClientDpiScaling(long)
+@ stdcall -version=0xA00+ GetDpiFromDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ GetSystemDpiForProcess(ptr)
+@ stdcall -version=0x602+ PhysicalToLogicalPointForPerMonitorDPI(long ptr)
+@ stdcall -version=0x602+ GetThreadDpiAwarenessContext()
+@ stdcall -version=0x602+ GetPointerDeviceRects(long ptr ptr)
 @ stdcall AlignRects(ptr long long long)
 @ stdcall AllowForegroundActivation()
 @ stdcall AllowSetForegroundWindow(long)
@@ -256,6 +263,7 @@
 @ stdcall GetAppCompatFlags(long)
 @ stdcall GetAppCompatFlags2(long)
 @ stdcall GetAsyncKeyState(long)
+@ stdcall -version=0xA00+ GetAwarenessFromDpiAwarenessContext(ptr)
 @ stdcall -version=0x602+ GetAutoRotationState(ptr)
 @ stdcall GetCapture()
 @ stdcall GetCaretBlinkTime() NtUserGetCaretBlinkTime
@@ -353,14 +361,16 @@
 @ stdcall GetOpenClipboardWindow() NtUserGetOpenClipboardWindow
 @ stdcall GetParent(long)
 @ stdcall -stub -version=0x602+ GetPointerCursorId(long ptr)
-@ stdcall -stub -version=0x602+ GetPointerDevice(ptr ptr)
-@ stdcall -stub -version=0x602+ GetPointerFrameTouchInfo(long ptr ptr)
-@ stdcall -stub -version=0x602+ GetPointerFrameTouchInfoHistory(long ptr ptr ptr)
+@ stdcall -version=0x602+ GetPointerFrameTouchInfo(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerFrameTouchInfoHistory(long ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
-@ stdcall -stub -version=0x602+ GetPointerPenInfo(long ptr)
-@ stdcall -stub -version=0x602+ GetPointerPenInfoHistory(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerPenInfo(long ptr)
+@ stdcall -version=0x602+ GetPointerPenInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerDevice(ptr ptr)
+@ stdcall -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
+@ stdcall -version=0xA00+ IsWindowArranged(ptr)
 @ stdcall -version=0x601+ GetPointerDevices(ptr ptr)
 @ stdcall -version=0x602+ GetPointerType(long ptr)
 @ stdcall GetPriorityClipboardFormat(ptr long) NtUserGetPriorityClipboardFormat
@@ -400,6 +410,7 @@
 @ stdcall -version=0x601+ GetTouchInputInfo(long long ptr long)
 @ stdcall GetUpdateRect(long ptr long)
 @ stdcall GetUpdateRgn(long long long)
+@ stdcall -version=0x600+ GetUpdatedClipboardFormats(ptr long ptr)
 @ stdcall GetUserObjectInformationA(long long ptr long ptr)
 @ stdcall GetUserObjectInformationW(long long ptr long ptr) NtUserGetObjectInformation
 @ stdcall GetUserObjectSecurity (long ptr ptr long ptr)
@@ -408,7 +419,7 @@
 @ stdcall GetWindowContextHelpId(long)
 @ stdcall GetWindowDC(long) NtUserGetWindowDC
 @ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr)
-@ stdcall -version=0xA00+ -stub GetWindowDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ GetWindowDpiAwarenessContext(ptr)
 @ stdcall -version=0xA00+ -stub GetWindowDpiHostingBehavior(ptr)
 @ stdcall GetWindowInfo(long ptr)
 @ stdcall GetWindowLongA(long long)
@@ -445,7 +456,6 @@
 @ stdcall InitializeLpkHooks(ptr)
 @ stdcall -stub -version=0x602+ InitializeTouchInjection(long long)
 @ stdcall InitializeWin32EntryTable(ptr)
-@ stdcall -stub -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
 @ stdcall InsertMenuA(long long long long ptr)
 @ stdcall InsertMenuItemA(long long long ptr)
 @ stdcall InsertMenuItemW(long long long ptr)
@@ -482,7 +492,7 @@
 @ stdcall IsSETEnabled()
 @ stdcall IsServerSideWindow(long)
 @ stdcall -version=0x601+ IsTouchWindow(long ptr)
-@ stdcall -stub -version=0xA00+ IsValidDpiAwarenessContext(long)
+@ stdcall -version=0xA00+ IsValidDpiAwarenessContext(long)
 @ stdcall IsWinEventHookInstalled(long)
 @ stdcall IsWindow(long)
 @ stdcall IsWindowEnabled(long)
@@ -522,7 +532,17 @@
 @ stdcall LockWindowUpdate(long) NtUserLockWindowUpdate
 @ stdcall LockWorkStation() NtUserLockWorkStation
 @ stdcall -version=0x600+ LogicalToPhysicalPoint(long ptr)
-@ stdcall -stub -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
+@ stdcall -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
+@ stdcall -version=0x600+ PhysicalToLogicalPoint(long ptr) LogicalToPhysicalPoint
+@ stdcall -version=0x600+ GetPhysicalCursorPos(ptr) GetCursorPos
+@ stdcall -version=0x600+ SetPhysicalCursorPos(long long) SetCursorPos
+@ stdcall -version=0x600+ WindowFromPhysicalPoint(int64) WindowFromPoint
+@ stdcall -version=0x602+ RegisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ RegisterPointerInputTargetEx(ptr long long)
+@ stdcall -version=0x602+ UnregisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ UnregisterPointerInputTargetEx(ptr long)
+@ stdcall -version=0x600+ GhostWindowFromHungWindow(ptr)
+@ stdcall -version=0x600+ HungWindowFromGhostWindow(ptr)
 @ stdcall LookupIconIdFromDirectory(ptr long)
 @ stdcall LookupIconIdFromDirectoryEx(ptr long long long long)
 @ stdcall MBToWCSEx(long str long wstr long long)
@@ -652,8 +672,8 @@
 @ stdcall SetCaretBlinkTime(long)
 @ stdcall SetCaretPos(long long)
 @ stdcall SetClassLongA(long long long)
-@ stdcall -arch=x86_64 SetClassLongPtrA(ptr long ptr)
-@ stdcall -arch=x86_64 SetClassLongPtrW(ptr long ptr)
+@ stdcall -arch=x86_64,arm64 SetClassLongPtrA(ptr long ptr)
+@ stdcall -arch=x86_64,arm64 SetClassLongPtrW(ptr long ptr)
 @ stdcall SetClassLongW(long long long)
 @ stdcall SetClassWord(long long long) ; Direct call NtUserSetClassWord
 @ stdcall SetClipboardData(long long)
@@ -662,7 +682,7 @@
 @ stdcall SetCursor(long) NtUserSetCursor
 @ stdcall SetCursorContents(ptr ptr) NtUserSetCursorContents
 @ stdcall SetCursorPos(long long)
-@ stdcall -version=0x602+ SetCoalescableTimer(ptr ptr long int64 long)
+@ stdcall -version=0x602+ SetCoalescableTimer(ptr ptr long ptr long)
 # SetDbgTag
 @ stdcall SetDebugErrorLevel(long)
 @ stdcall SetDeskWallpaper(ptr)
@@ -713,7 +733,7 @@
 @ stdcall SetSystemTimer(long long long ptr) NtUserSetSystemTimer
 @ stdcall SetTaskmanWindow (long)
 @ stdcall SetThreadDesktop(long) NtUserSetThreadDesktop
-@ stdcall -stub  -version=0xA00+ SetThreadDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ SetThreadDpiAwarenessContext(ptr)
 @ stdcall -stub -version=0xA00+ SetThreadDpiHostingBehavior(ptr)
 @ stdcall SetTimer(long long long ptr) NtUserSetTimer
 @ stdcall SetUserObjectInformationA(long long ptr long) NtUserSetObjectInformation
@@ -747,14 +767,15 @@
 @ stdcall ShowWindowAsync(long long) NtUserShowWindowAsync
 @ stdcall -version=0x600+ ShutdownBlockReasonCreate(long wstr)
 @ stdcall -version=0x600+ ShutdownBlockReasonDestroy(long)
-@ stdcall -stub -version=0x602+ SkipPointerFrameMessages(long)
+@ stdcall -version=0x602+ SkipPointerFrameMessages(long)
 @ stdcall SoftModalMessageBox(ptr)
 @ stdcall SubtractRect(ptr ptr ptr)
 @ stdcall SwapMouseButton(long)
 @ stdcall SwitchDesktop(long) NtUserSwitchDesktop
 @ stdcall SwitchToThisWindow(long long)
+@ stdcall -version=0x600+ SoundSentry() NtUserSoundSentry
 @ stdcall SystemParametersInfoA(long long ptr long)
-@ stdcall -stub -version=0xA00+ SystemParametersInfoForDpi(long long ptr long long)
+@ stdcall -version=0xA00+ SystemParametersInfoForDpi(long long ptr long long)
 @ stdcall SystemParametersInfoW(long long ptr long)
 @ stdcall TabbedTextOutA(long long long str long long ptr long)
 @ stdcall TabbedTextOutW(long long long wstr long long ptr long)

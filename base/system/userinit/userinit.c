@@ -176,6 +176,10 @@ GetShell(
     }
 }
 
+/* The shell that was started, and how */
+static HANDLE hShellProcess = NULL;
+static WCHAR ShellCommand[MAX_PATH];
+
 static BOOL
 StartProcess(
     _In_ PCWSTR CommandLine,
@@ -199,7 +203,22 @@ StartProcess(
     {
         DWORD PathSize = _countof(ProfilePath);
         if (GetUserProfileDirectoryW(hToken, ProfilePath, &PathSize))
-            WorkingDir = ProfilePath;
+        {
+            /* Use the profile directory only if it actually exists;
+             * CreateProcessW fails with ERROR_DIRECTORY on an invalid
+             * working directory (e.g. an unmaterialized profile when
+             * running from read-only media) */
+            DWORD Attribs = GetFileAttributesW(ProfilePath);
+            if (Attribs != INVALID_FILE_ATTRIBUTES &&
+                (Attribs & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                WorkingDir = ProfilePath;
+            }
+            else
+            {
+                WARN("Profile directory '%s' is not accessible\n", debugstr_w(ProfilePath));
+            }
+        }
         CloseHandle(hToken);
     }
 
@@ -218,9 +237,81 @@ StartProcess(
         return FALSE;
     }
 
-    CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+
+    /* Only shells are started here. Keep this one's handle for WatchShell. */
+    if (hShellProcess)
+        CloseHandle(hShellProcess);
+    hShellProcess = pi.hProcess;
+    if (CommandLine != ShellCommand)
+        StringCchCopyW(ShellCommand, ARRAYSIZE(ShellCommand), CommandLine);
     return TRUE;
+}
+
+/*
+ * Waits for the shell, and starts it again if it crashed. Without that a crash
+ * (a full memory is enough) leaves an empty screen: no taskbar, no Start menu,
+ * and no way back for somebody who doesn't know about Task Manager. A shell
+ * that ends in an orderly way (0), or is ended by the user (1), stays ended.
+ *
+ * This is for the live system only, where nobody logged on. Everywhere else
+ * Winlogon does it, with the token of the user (LN_SHELL_EXITED).
+ */
+static VOID
+WatchShell(
+    _In_opt_ PVOID pEnvironment)
+{
+    DWORD ExitCode, Started, Failures = 0;
+    DWORD Type, Value = 1, Size = sizeof(Value);
+    HKEY hKey;
+
+    /* The switch for this has always been there: 0 is off */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, L"AutoRestartShell", NULL, &Type,
+                             (LPBYTE)&Value, &Size) != ERROR_SUCCESS || Type != REG_DWORD)
+        {
+            Value = 1;
+        }
+        RegCloseKey(hKey);
+    }
+    if (!Value)
+        return;
+
+    while (hShellProcess)
+    {
+        Started = GetTickCount();
+        if (WaitForSingleObject(hShellProcess, INFINITE) != WAIT_OBJECT_0 ||
+            !GetExitCodeProcess(hShellProcess, &ExitCode))
+        {
+            break;
+        }
+
+        /* A crash ends with the exception's code, with 128 if the system
+         * had to end it, or with 3 after "Abort" in an assertion's box */
+        if (ExitCode == 0 || ExitCode == 1 ||
+            ExitCode == 0xC000013A /* Ctrl+C */ ||
+            GetSystemMetrics(SM_SHUTTINGDOWN))
+        {
+            break;
+        }
+
+        /* Don't go on forever with one that never lasts */
+        if (GetTickCount() - Started > 60 * 1000)
+            Failures = 0;
+
+        ERR("The shell crashed (%lx)\n", ExitCode);
+        do
+        {
+            if (++Failures > 20)
+                return;
+            Sleep(Failures < 5 ? 2000 : 15 * 1000);
+            if (GetSystemMetrics(SM_SHUTTINGDOWN))
+                return;
+        } while (!StartProcess(ShellCommand, pEnvironment));
+    }
 }
 
 static BOOL
@@ -574,6 +665,10 @@ Quit:
 }
 
 
+/* Maximum number of times the LiveCD main menu is re-shown after a failure
+ * to start the shell or the installer, before userinit gives up. */
+#define LIVECD_MAX_RESTARTS 3
+
 int WINAPI
 wWinMain(IN HINSTANCE hInst,
          IN HINSTANCE hPrevInstance,
@@ -582,6 +677,7 @@ wWinMain(IN HINSTANCE hInst,
 {
     BOOL bIsLiveCD, Success = TRUE;
     STATE State;
+    UINT RestartCount = 0;
 
     hInstance = hInst;
 
@@ -620,14 +716,17 @@ Restart:
                      GetLastError());
             }
             Success = StartShell(pEnvironment);
-            if (pEnvironment)
-                DestroyEnvironmentBlock(pEnvironment);
             if (Success)
             {
                 NotifyLogon();
                 if (bIsLiveCD)
+                {
                     PlayStartSound();
+                    WatchShell(pEnvironment);
+                }
             }
+            if (pEnvironment)
+                DestroyEnvironmentBlock(pEnvironment);
             break;
         }
 
@@ -652,9 +751,21 @@ Restart:
     /*
      * In LiveCD mode, go back to the main menu if we failed
      * to either start the shell or the installer.
+     *
+     * This must be bounded.  The menu only gives the user another chance when
+     * the pages can actually be shown; if RunLiveCD() cannot create its
+     * dialogs it sets NextPage to DONE and returns immediately, so a failing
+     * StartShell() would send us straight back here with nothing in between.
+     * That spins forever, and each pass re-runs SetUserSettings() and
+     * RunLiveCD() -- including InitLogo(), which is over 100,000 GetPixel()
+     * round trips into win32k.  Give up after a few attempts instead.
      */
-    if (bIsLiveCD && !Success)
+    if (bIsLiveCD && !Success && ++RestartCount <= LIVECD_MAX_RESTARTS)
         goto Restart;
+
+    if (!Success)
+        ERR("Giving up after %u attempt(s) to start the shell or installer\n",
+            RestartCount);
 
     return 0;
 }

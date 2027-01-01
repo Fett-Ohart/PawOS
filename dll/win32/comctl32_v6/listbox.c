@@ -705,7 +705,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
             {
                 SIZE sz;
                 GetTextExtentPoint32(hdc, item_str, lstrlenW(item_str), &sz);
-                rc.right = min(sz.cx, rc.right);
+                rc.right = min(rect->left + 1 + sz.cx + 2, rc.right); /* the last letter may lean out a bit */
             }
             ExtTextOutW( hdc, rect->left + 1, rect->top,
                          ETO_OPAQUE | ETO_CLIPPED, &rc, item_str,

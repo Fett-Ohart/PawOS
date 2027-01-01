@@ -38,7 +38,7 @@
 C_ASSERT(UACPINT_PCI_ROOT_CAPS_LENGTH == 0x24);
 
 /* The WDK only declares the reset interface from Windows 10 on */
-#if (NTDDI_VERSION < NTDDI_WINTHRESHOLD)
+#if (UACPINT_NTDDI < NTDDI_WINTHRESHOLD)
 
 #define DEVICE_RESET_INTERFACE_VERSION 1
 

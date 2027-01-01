@@ -28,6 +28,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
 
 typedef struct _NAME_SERVER_LIST_PRIVATE {
     UINT NumServers;
+    UINT MaxServers;
     IP_ADDR_STRING * pCurrent;
 } NAME_SERVER_LIST_PRIVATE, *PNAME_SERVER_LIST_PRIVATE;
 
@@ -160,6 +161,52 @@ EnumNameServers(
     return ERROR_SUCCESS;
 }
 
+typedef struct _INTERFACE_ORDER
+{
+    DWORD Metric;
+    WCHAR Name[64];
+} INTERFACE_ORDER, *PINTERFACE_ORDER;
+
+/*
+ * Reads what decides about an interface's name servers.
+ *
+ * InterfaceMetric: the lowest is asked first, without one it comes last.
+ * VpnCard: a VPN connection's card. It counts only while its volatile subkey "Up" exists, so
+ *   that name servers left over from a power cut are never asked. With "OnlyNameServers" there,
+ *   everything goes through the VPN, and other networks shall not learn the names being looked up.
+ */
+static
+BOOL
+QueryInterfaceOrder(
+    HKEY hInterface,
+    PINTERFACE_ORDER Order,
+    PBOOL Only)
+{
+    DWORD Value, Size, Type;
+    HKEY hUp;
+
+    *Only = FALSE;
+    Size = sizeof(Value);
+    if (RegQueryValueExW(hInterface, L"InterfaceMetric", NULL, &Type, (LPBYTE)&Value, &Size) == ERROR_SUCCESS &&
+        Type == REG_DWORD && Value != 0)
+        Order->Metric = Value;
+    else
+        Order->Metric = MAXDWORD;
+
+    Size = sizeof(Value);
+    if (RegQueryValueExW(hInterface, L"VpnCard", NULL, &Type, (LPBYTE)&Value, &Size) != ERROR_SUCCESS ||
+        Type != REG_DWORD || !Value)
+        return TRUE;
+
+    if (RegOpenKeyExW(hInterface, L"Up", 0, KEY_READ, &hUp) != ERROR_SUCCESS)
+        return FALSE;
+    Size = sizeof(Value);
+    *Only = RegQueryValueExW(hUp, L"OnlyNameServers", NULL, &Type, (LPBYTE)&Value, &Size) == ERROR_SUCCESS &&
+            Type == REG_DWORD && Value != 0;
+    RegCloseKey(hUp);
+    return TRUE;
+}
+
 LSTATUS
 EnumInterfaces(
     ENUM_INTERFACE_CALLBACK CallbackRoutine,
@@ -167,75 +214,64 @@ EnumInterfaces(
 {
     HKEY hKey, hInterface;
     LSTATUS Status;
-    DWORD NumInterfaces, InterfaceNameLen, Index, Length;
-    LPWSTR InterfaceName;
+    DWORD NumInterfaces, Count = 0, Index, Place, Length;
+    PINTERFACE_ORDER Interfaces;
+    INTERFACE_ORDER Current;
+    BOOL Only, OnlySeen = FALSE;
 
     /* first open interface key */
     Status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces", 0, KEY_READ, &hKey);
-
-    /* check for success */
     if (Status != ERROR_SUCCESS)
-    {
-        /* failed to open interface key */
         return Status;
-    }
 
-    /* now get maximum interface name length and number of interfaces */
-    Status = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, &NumInterfaces, &InterfaceNameLen, NULL, NULL, NULL, NULL, NULL, NULL);
+    Status = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, &NumInterfaces, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     if (Status != ERROR_SUCCESS)
     {
-        /* failed to get key info */
         RegCloseKey(hKey);
         return Status;
     }
 
-    /* RegQueryInfoKey does not include terminating null */
-    InterfaceNameLen++;
-
-    /* allocate interface name */
-    InterfaceName = (LPWSTR) HeapAlloc(GetProcessHeap(), 0, InterfaceNameLen * sizeof(WCHAR));
-
-    if (!InterfaceName)
+    Interfaces = HeapAlloc(GetProcessHeap(), 0, (NumInterfaces + 1) * sizeof(*Interfaces));
+    if (!Interfaces)
     {
-        /* no memory */
         RegCloseKey(hKey);
         return ERROR_OUTOFMEMORY;
     }
 
-    /* no enumerate all interfaces */
-    for(Index = 0; Index < NumInterfaces; Index++)
+    /* put all interfaces in order */
+    for (Index = 0; Index < NumInterfaces; Index++)
     {
-        /* query interface name */
-        Length = InterfaceNameLen;
-        Status = RegEnumKeyExW(hKey, Index, InterfaceName, &Length, NULL, NULL, NULL, NULL);
-
-        if (Status == ERROR_SUCCESS)
+        Length = ARRAYSIZE(Current.Name);
+        if (RegEnumKeyExW(hKey, Index, Current.Name, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS ||
+            RegOpenKeyExW(hKey, Current.Name, 0, KEY_READ, &hInterface) != ERROR_SUCCESS)
+            continue;
+        if (QueryInterfaceOrder(hInterface, &Current, &Only) && (Only || !OnlySeen))
         {
-            /* make sure it is null terminated */
-            InterfaceName[Length] = L'\0';
-
-            /* now open child key */
-            Status = RegOpenKeyExW(hKey, InterfaceName, 0, KEY_READ, &hInterface);
-
-            if (Status == ERROR_SUCCESS)
+            if (Only && !OnlySeen)
             {
-                /* perform enumeration callback */
-                CallbackRoutine(hInterface, InterfaceName, InterfaceCallbackContext);
-
-                /* close interface key */
-                RegCloseKey(hInterface);
+                OnlySeen = TRUE;
+                Count = 0;
             }
+            for (Place = Count; Place > 0 && Interfaces[Place - 1].Metric > Current.Metric; Place--)
+                Interfaces[Place] = Interfaces[Place - 1];
+            Interfaces[Place] = Current;
+            Count++;
+        }
+        RegCloseKey(hInterface);
+    }
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (RegOpenKeyExW(hKey, Interfaces[Index].Name, 0, KEY_READ, &hInterface) == ERROR_SUCCESS)
+        {
+            CallbackRoutine(hInterface, Interfaces[Index].Name, InterfaceCallbackContext);
+            RegCloseKey(hInterface);
         }
     }
 
-    /* free interface name */
-    HeapFree(GetProcessHeap(), 0, InterfaceName);
-
-    /* close root interface key */
+    HeapFree(GetProcessHeap(), 0, Interfaces);
     RegCloseKey(hKey);
-
-    /* done */
-    return Status;
+    return ERROR_SUCCESS;
 }
 
 VOID
@@ -275,6 +311,10 @@ CreateNameServerListCallback(
 {
     /* get context */
     PNAME_SERVER_LIST_PRIVATE Data = (PNAME_SERVER_LIST_PRIVATE)CallbackContext;
+
+    /* a network may have come up since they were counted */
+    if (Data->NumServers >= Data->MaxServers)
+        return;
 
     /* convert to ansi ns string */
     if (WideCharToMultiByte(CP_ACP, 0, Server, -1, Data->pCurrent->IpAddress.String, 16, NULL, NULL))
@@ -361,6 +401,7 @@ getResInfo()
     if (PrivateNSEnum.NumServers)
     {
         /* initialize enumeration context */
+        PrivateNSEnum.MaxServers = PrivateNSEnum.NumServers;
         PrivateNSEnum.NumServers = 0;
         PrivateNSEnum.pCurrent = DnsList;
 

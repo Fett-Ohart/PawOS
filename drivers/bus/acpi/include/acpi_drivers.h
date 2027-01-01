@@ -121,13 +121,9 @@ void acpi_button_exit (void);
 #define ACPI_EC_DEVICE_NAME		"Embedded Controller"
 #define ACPI_EC_FILE_INFO		"info"
 
-#ifdef CONFIG_ACPI_EC
-
 int acpi_ec_ecdt_probe (void);
 int acpi_ec_init (void);
 void acpi_ec_exit (void);
-
-#endif
 
 
 /* --------------------------------------------------------------------------
@@ -279,6 +275,9 @@ void acpi_system_exit (void);
 #define ACPI_THERMAL_MODE_ACTIVE	0x00
 #define ACPI_THERMAL_MODE_PASSIVE	0x01
 #define ACPI_THERMAL_PATH_POWEROFF	"/sbin/poweroff"
+
+int acpi_thermal_init (void);
+void acpi_thermal_exit (void);
 
 /* Motherboard devices */
 int acpi_motherboard_init(void);

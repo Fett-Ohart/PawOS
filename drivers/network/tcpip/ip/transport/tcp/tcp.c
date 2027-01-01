@@ -98,6 +98,8 @@ VOID ConnectionFree(PVOID Object)
     RemoveEntryList(&Connection->ListEntry);
     TcpipReleaseSpinLock(&ConnectionEndpointListLock, OldIrql);
 
+    LibTCPFreeRecvCredit(Connection);
+
     ExDeleteResourceLite(&Connection->Resource);
     IoFreeWorkItem(Connection->DisconnectWorkItem);
 
@@ -123,6 +125,7 @@ PCONNECTION_ENDPOINT TCPAllocateConnectionEndpoint( PVOID ClientContext )
     InitializeListHead(&Connection->ReceiveRequest);
     InitializeListHead(&Connection->SendRequest);
     InitializeListHead(&Connection->ShutdownRequest);
+    InitializeListHead(&Connection->PendingAcceptPcbs);
     InitializeListHead(&Connection->PacketQueue);
 
     /* Initialize disconnect timer */
@@ -131,6 +134,16 @@ PCONNECTION_ENDPOINT TCPAllocateConnectionEndpoint( PVOID ClientContext )
     Connection->DisconnectWorkItem = IoAllocateWorkItem(TCPDeviceObject);
     if (!Connection->DisconnectWorkItem)
     {
+        ExDeleteResourceLite(&Connection->Resource);
+        ExFreePoolWithTag( Connection, CONN_ENDPT_TAG );
+        return NULL;
+    }
+
+    /* Pre-allocate the receive credit message so that reopening the window
+     * never has to allocate on the receive path */
+    if (!LibTCPAllocateRecvCredit(Connection))
+    {
+        IoFreeWorkItem(Connection->DisconnectWorkItem);
         ExDeleteResourceLite(&Connection->Resource);
         ExFreePoolWithTag( Connection, CONN_ENDPT_TAG );
         return NULL;
@@ -331,6 +344,24 @@ NTSTATUS TCPConnect
                 ("Connecting to address %x:%x\n",
                  RemoteAddress.Address.IPv4Address,
                  RemotePort));
+
+    /* Report the peer we are connecting to in the caller's return information.
+     * RemotePort and IPv4Address were taken verbatim from the TDI request
+     * address, so they are already in network byte order. */
+    if (ReturnInfo != NULL &&
+        ReturnInfo->RemoteAddress != NULL &&
+        ReturnInfo->RemoteAddressLength >= sizeof(TA_IP_ADDRESS))
+    {
+        PTA_IP_ADDRESS ReturnAddress = (PTA_IP_ADDRESS)ReturnInfo->RemoteAddress;
+
+        ReturnAddress->TAAddressCount = 1;
+        ReturnAddress->Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP;
+        ReturnAddress->Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
+        ReturnAddress->Address[0].Address[0].sin_port = RemotePort;
+        ReturnAddress->Address[0].Address[0].in_addr = RemoteAddress.Address.IPv4Address;
+        RtlZeroMemory(&ReturnAddress->Address[0].Address[0].sin_zero,
+                      sizeof(ReturnAddress->Address[0].Address[0].sin_zero));
+    }
 
     LockObject(Connection);
 
@@ -544,6 +575,10 @@ NTSTATUS TCPReceiveData
 
     NdisQueryBuffer(Buffer, &DataBuffer, &DataLen);
 
+    /* Looking for data and getting in line for it must be one step. A packet that arrives in
+     * between would find nobody waiting, and if it was the last one, this request hangs forever */
+    LockObject(Connection);
+
     Status = LibTCPGetDataFromConnectionQueue(Connection, DataBuffer, DataLen, &Received);
 
     if (Status == STATUS_PENDING)
@@ -551,6 +586,7 @@ NTSTATUS TCPReceiveData
         Bucket = ExAllocateFromNPagedLookasideList(&TdiBucketLookasideList);
         if (!Bucket)
         {
+            UnlockObject(Connection);
             TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Failed to allocate bucket\n"));
 
             return STATUS_NO_MEMORY;
@@ -559,9 +595,7 @@ NTSTATUS TCPReceiveData
         Bucket->Request.RequestNotifyObject = Complete;
         Bucket->Request.RequestContext = Context;
 
-        LockObject(Connection);
         InsertTailList( &Connection->ReceiveRequest, &Bucket->Entry );
-        UnlockObject(Connection);
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Queued read irp\n"));
 
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Leaving. Status = STATUS_PENDING\n"));
@@ -572,6 +606,8 @@ NTSTATUS TCPReceiveData
     {
         (*BytesReceived) = Received;
     }
+
+    UnlockObject(Connection);
 
     return Status;
 }
@@ -624,6 +660,8 @@ NTSTATUS TCPSendData
         InsertTailList( &Connection->SendRequest, &Bucket->Entry );
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPSendData] Queued write irp\n"));
         UnlockObject(Connection);
+
+        LibTCPRetrySend(Connection);
     }
 
 
@@ -685,6 +723,8 @@ NTSTATUS TCPGetSockAddress
     UnlockObject(Connection);
 
     AddressIP->Address[0].Address[0].in_addr = ipaddr.addr;
+    /* lwIP keeps the port in host byte order; TDI addresses are network order */
+    AddressIP->Address[0].Address[0].sin_port = lwip_htons(AddressIP->Address[0].Address[0].sin_port);
 
     RtlZeroMemory(&AddressIP->Address[0].Address[0].sin_zero,
                   sizeof(AddressIP->Address[0].Address[0].sin_zero));

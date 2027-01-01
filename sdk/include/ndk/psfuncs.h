@@ -370,6 +370,64 @@ NtAlertThread(
     _In_ HANDLE ThreadHandle
 );
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtGetNextThread(
+    _In_ HANDLE ProcessHandle,
+    _In_opt_ HANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG HandleAttributes,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE NewThreadHandle
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+ZwGetNextThread(
+    _In_ HANDLE ProcessHandle,
+    _In_opt_ HANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG HandleAttributes,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE NewThreadHandle
+);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtAlertThreadByThreadId(
+    _In_ HANDLE ThreadId
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+ZwAlertThreadByThreadId(
+    _In_ HANDLE ThreadId
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtWaitForAlertByThreadId(
+    _In_opt_ PVOID Address,
+    _In_opt_ PLARGE_INTEGER Timeout
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+ZwWaitForAlertByThreadId(
+    _In_opt_ PVOID Address,
+    _In_opt_ PLARGE_INTEGER Timeout
+);
+#endif
+
 NTSYSCALLAPI
 NTSTATUS
 NTAPI
@@ -461,7 +519,29 @@ NtGetNextThread(
     _In_opt_ _Reserved_ ULONG Flags,
     _Out_ PHANDLE NewThreadHandle);
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtCreateUserProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK ProcessDesiredAccess,
+    _In_ ACCESS_MASK ThreadDesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ProcessObjectAttributes,
+    _In_opt_ POBJECT_ATTRIBUTES ThreadObjectAttributes,
+    _In_ ULONG ProcessFlags,
+    _In_ ULONG ThreadFlags,
+    _In_opt_ PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
+    _Inout_ PPS_CREATE_INFO CreateInfo,
+    _Inout_opt_ PPS_ATTRIBUTE_LIST AttributeList
+);
+#endif
+
 #ifndef NTOS_MODE_USER
+#if defined (_M_ARM64)
+NTSYSAPI PVOID NTAPI PsGetCurrentThreadTeb(VOID);
+#endif
 FORCEINLINE struct _TEB * NtCurrentTeb(VOID)
 {
 #if defined(_M_IX86)
@@ -472,8 +552,9 @@ FORCEINLINE struct _TEB * NtCurrentTeb(VOID)
     // return (struct _TEB *)KeGetPcr()->Used_Self;
     return (struct _TEB *)(ULONG_PTR)_MoveFromCoprocessor(CP15_TPIDRURW);
 #elif defined (_M_ARM64)
-    /* x18 is the PCR here, the context switch keeps its NtTib.Self on the TEB */
-    return (struct _TEB *)__readx18qword(FIELD_OFFSET(NT_TIB, Self));
+    /* In ARM64 kernel mode x18 holds the KPCR, not the TEB, and TPIDR_EL0
+       is user-writable, so the TEB must come from the current KTHREAD. */
+    return (struct _TEB *)PsGetCurrentThreadTeb();
 // #elif defined(_M_PPC)
 //     return (struct _TEB *)_read_teb_dword(0x18);
 #else

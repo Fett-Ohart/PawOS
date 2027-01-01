@@ -17,7 +17,8 @@ HINSTANCE hApplet = 0;
 /* Applets */
 APPLET Applets[NUM_APPLETS] =
 {
-    {IDI_CPLSYSTEM, IDS_CPLSYSTEMNAME, IDS_CPLSYSTEMDESCRIPTION, SystemApplet}
+    {IDI_CPLSYSTEM, IDS_CPLSYSTEMNAME, IDS_CPLSYSTEMDESCRIPTION, SystemApplet},
+    {IDI_UPDATES, IDS_UPDATESNAME, IDS_UPDATESDESCRIPTION, UpdatesApplet}
 };
 
 #define MAX_SYSTEM_PAGES    32
@@ -186,6 +187,7 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
     hNetIdDll = AddNetIdPage(&psh);
     InitPropSheetPage(&psh, IDD_PROPPAGEHARDWARE, HardwarePageProc);
     InitPropSheetPage(&psh, IDD_PROPPAGEADVANCED, AdvancedPageProc);
+    InitPropSheetPage(&psh, IDD_PROPPAGEUPDATES, UpdatesPageProc);
 
     /* Load additional pages provided by shell extensions */
     hpsxa = SHCreatePropSheetExtArray(HKEY_LOCAL_MACHINE, REGSTR_PATH_CONTROLSFOLDER TEXT("\\System"), MAX_SYSTEM_PAGES - psh.nPages);

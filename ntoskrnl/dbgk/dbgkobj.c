@@ -666,7 +666,11 @@ DbgkpPostFakeThreadMessages(IN PEPROCESS Process,
         if ((IsFirstThread) &&
             !(Flags & DEBUG_EVENT_PROTECT_FAILED) &&
             !(ThisThread->SystemThread) &&
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            (ThisThread->SpareUlong0))
+#else
             (ThisThread->GrantedAccess))
+#endif
         {
             /* It is, save the flag */
             First = TRUE;
@@ -979,6 +983,14 @@ DbgkpMarkProcessPeb(IN PEPROCESS Process)
 
         /* Set the IsBeingDebugged member of the PEB */
         Process->Peb->BeingDebugged = (Process->DebugPort) ? TRUE: FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* A 32-bit program looks at the PEB that follows the native one */
+        if (Process->Wow64Process)
+        {
+            ((PEB32 *)((ULONG_PTR)Process->Peb + ROUND_TO_PAGES(sizeof(PEB))))->BeingDebugged =
+                Process->Peb->BeingDebugged;
+        }
+#endif
 
         /* Release lock */
         ExReleaseFastMutex(&DbgkpProcessDebugPortMutex);
@@ -1330,7 +1342,11 @@ ThreadScan:
 
             /* Check if the status is success */
             if ((MsgStatus == STATUS_SUCCESS) &&
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+                (EventThread->SpareUlong0) &&
+#else
                 (EventThread->GrantedAccess) &&
+#endif
                 (!EventThread->SystemThread))
             {
                 /* Check if we couldn't acquire rundown for it */
@@ -1930,6 +1946,11 @@ NtSetInformationDebugObject(IN HANDLE DebugHandle,
     PDEBUG_OBJECT_KILL_PROCESS_ON_EXIT_INFORMATION DebugInfo = DebugInformation;
     PAGED_CODE();
 
+    if (DebugObjectInformationClass != DebugObjectKillProcessOnExitInformation)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
     /* Check buffers and parameters */
     Status = DefaultSetInfoBufferCheck(DebugObjectInformationClass,
                                        DbgkpDebugObjectInfoClass,
@@ -1938,7 +1959,6 @@ NtSetInformationDebugObject(IN HANDLE DebugHandle,
                                        DebugInformation,
                                        DebugInformationLength,
                                        PreviousMode);
-    if (!NT_SUCCESS(Status)) return Status;
 
     /* Check if the caller wanted the return length */
     if (ReturnLength)
@@ -1947,8 +1967,12 @@ NtSetInformationDebugObject(IN HANDLE DebugHandle,
         _SEH2_TRY
         {
             /* Return required length to user-mode */
-            ProbeForWriteUlong(ReturnLength);
-            *ReturnLength = sizeof(*DebugInfo);
+            if (PreviousMode != KernelMode)
+            {
+                ProbeForWriteUlong(ReturnLength);
+            }
+            *ReturnLength = (Status == STATUS_INFO_LENGTH_MISMATCH) ?
+                            sizeof(*DebugInfo) : 0;
         }
         _SEH2_EXCEPT(ExSystemExceptionFilter())
         {
@@ -1956,6 +1980,13 @@ NtSetInformationDebugObject(IN HANDLE DebugHandle,
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+    }
+
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (DebugInfo->KillProcessOnExit > TRUE)
+    {
+        return STATUS_INVALID_PARAMETER;
     }
 
     /* Open the Object */

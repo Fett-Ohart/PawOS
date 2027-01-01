@@ -1,0 +1,43 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_ASK DIALOGEX 0, 0, 270, 118
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON IDI_SETHC, -1, 10, 10, 21, 20
+    LTEXT "", IDC_QUESTION, 42, 10, 218, 10
+    LTEXT "", IDC_EXPLANATION, 42, 24, 218, 42
+    AUTOCHECKBOX "&Turn off this shortcut", IDC_NO_SHORTCUT, 42, 70, 218, 10
+    DEFPUSHBUTTON "&Yes", IDOK, 98, 97, 50, 14
+    PUSHBUTTON "&No", IDCANCEL, 153, 97, 50, 14
+    PUSHBUTTON "&Settings...", IDC_SETTINGS, 208, 97, 55, 14
+END
+
+STRINGTABLE
+BEGIN
+    /* StickyKeys */
+    210 "StickyKeys"
+    211 "Do you want to turn on StickyKeys?"
+    212 "StickyKeys lets you press SHIFT, CTRL, ALT and the Windows key one after the other instead of all at once. You pressed SHIFT five times, that is the shortcut for it."
+
+    /* FilterKeys */
+    220 "FilterKeys"
+    221 "Do you want to turn on FilterKeys?"
+    222 "FilterKeys ignores keys that are only touched for a moment, and slows down how fast a held key repeats. You held the right SHIFT key for eight seconds, that is the shortcut for it."
+
+    /* MouseKeys */
+    230 "MouseKeys"
+    231 "Do you want to turn on MouseKeys?"
+    232 "MouseKeys lets you move the mouse pointer with the number pad. You pressed left ALT + left SHIFT + NUM LOCK, that is the shortcut for it."
+
+    /* ToggleKeys */
+    240 "ToggleKeys"
+    241 "Do you want to turn on ToggleKeys?"
+    242 "ToggleKeys plays a tone when you press CAPS LOCK, NUM LOCK or SCROLL LOCK. You held NUM LOCK for five seconds, that is the shortcut for it."
+
+    /* High Contrast */
+    250 "High Contrast"
+    251 "Do you want to turn on High Contrast?"
+    252 "High Contrast uses colors that are easy to read, for every window. Your own look comes back when you turn it off. You pressed left ALT + left SHIFT + PRINT SCREEN, that is the shortcut for it."
+END

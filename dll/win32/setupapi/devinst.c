@@ -146,6 +146,8 @@ CheckSectionValid(
     static const WCHAR ExtensionArchitectureNone[]  = {0};
     static const WCHAR ExtensionArchitecturealpha[]  = {'a','l','p','h','a',0};
     static const WCHAR ExtensionArchitectureamd64[]  = {'A','M','D','6','4',0};
+    static const WCHAR ExtensionArchitecturearm[]  = {'A','R','M',0};
+    static const WCHAR ExtensionArchitecturearm64[]  = {'a','r','m','6','4',0};
     static const WCHAR ExtensionArchitectureia64[]  = {'I','A','6','4',0};
     static const WCHAR ExtensionArchitecturemips[]  = {'m','i','p','s',0};
     static const WCHAR ExtensionArchitectureppc[]  = {'p','p','c',0};
@@ -184,6 +186,12 @@ CheckSectionValid(
             break;
         case PROCESSOR_ARCHITECTURE_AMD64:
             pExtensionArchitecture = ExtensionArchitectureamd64;
+            break;
+        case PROCESSOR_ARCHITECTURE_ARM:
+            pExtensionArchitecture = ExtensionArchitecturearm;
+            break;
+        case PROCESSOR_ARCHITECTURE_ARM64:
+            pExtensionArchitecture = ExtensionArchitecturearm64;
             break;
         case PROCESSOR_ARCHITECTURE_IA64:
             pExtensionArchitecture = ExtensionArchitectureia64;
@@ -817,6 +825,7 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
 {
     HeapFree(GetProcessHeap(), 0, installParams->PropChangeParams);
     HeapFree(GetProcessHeap(), 0, installParams->AddPropertyPageData);
+    HeapFree(GetProcessHeap(), 0, installParams->RemoveDeviceParams);
     return TRUE;
 }
 
@@ -1910,6 +1919,25 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
         TRACE("Using generated instance ID: %s\n", debugstr_w(DeviceName));
     }
 
+    /* Like Windows, record the class and the description of the new device */
+    if (!IsEqualGUID(ClassGuid, &GUID_NULL))
+    {
+        WCHAR ClassGuidString[MAX_GUID_STRING_LEN];
+
+        if (pSetupStringFromGuid((LPGUID)ClassGuid, ClassGuidString, ARRAYSIZE(ClassGuidString)) == ERROR_SUCCESS)
+        {
+            CM_Set_DevNode_Registry_Property_ExW(DevInst, CM_DRP_CLASSGUID, ClassGuidString,
+                                                 (wcslen(ClassGuidString) + 1) * sizeof(WCHAR),
+                                                 0, set->hMachine);
+        }
+    }
+    if (DeviceDescription)
+    {
+        CM_Set_DevNode_Registry_Property_ExW(DevInst, CM_DRP_DEVICEDESC, (PVOID)DeviceDescription,
+                                             (wcslen(DeviceDescription) + 1) * sizeof(WCHAR),
+                                             0, set->hMachine);
+    }
+
     if (CreateDeviceInfo(set, DeviceName, ClassGuid, &deviceInfo))
     {
         InsertTailList(&set->ListHead, &deviceInfo->ListEntry);
@@ -2645,7 +2673,7 @@ HDEVINFO WINAPI SetupDiGetClassDevsExW(
             SetLastError(ERROR_INVALID_PARAMETER);
             goto cleanup;
         }
-        rc = SETUP_CreateDevicesList(list, machine, pClassGuid, enumstr);
+        rc = SETUP_CreateDevicesList(list, machine, pClassGuid, enumstr, flags & DIGCF_PRESENT);
     }
     if (rc != ERROR_SUCCESS)
     {
@@ -4788,47 +4816,32 @@ static BOOL
 CheckDeviceInstallParameters(
         IN PSP_DEVINSTALL_PARAMS_W DeviceInstallParams)
 {
-    DWORD SupportedFlags =
-        DI_NOVCP |                            /* 0x00000008 */
-        DI_DIDCOMPAT |                        /* 0x00000010 */
-        DI_DIDCLASS |                         /* 0x00000020 */
-        DI_NEEDRESTART |                      /* 0x00000080 */
-        DI_NEEDREBOOT |                       /* 0x00000100 */
-        DI_RESOURCEPAGE_ADDED |               /* 0x00002000 */
-        DI_PROPERTIES_CHANGE |                /* 0x00004000 */
-        DI_ENUMSINGLEINF |                    /* 0x00010000 */
-        DI_DONOTCALLCONFIGMG |                /* 0x00020000 */
-        DI_CLASSINSTALLPARAMS |               /* 0x00100000 */
-        DI_NODI_DEFAULTACTION |               /* 0x00200000 */
-        DI_QUIETINSTALL |                     /* 0x00800000 */
-        DI_NOFILECOPY |                       /* 0x01000000 */
-        DI_DRIVERPAGE_ADDED;                  /* 0x04000000 */
-    DWORD SupportedFlagsEx =
-        DI_FLAGSEX_CI_FAILED |                /* 0x00000004 */
-        DI_FLAGSEX_DIDINFOLIST |              /* 0x00000010 */
-        DI_FLAGSEX_DIDCOMPATINFO |            /* 0x00000020 */
-        DI_FLAGSEX_ALLOWEXCLUDEDDRVS |        /* 0x00000800 */
-        DI_FLAGSEX_NO_DRVREG_MODIFY |         /* 0x00008000 */
-        DI_FLAGSEX_INSTALLEDDRIVER;           /* 0x04000000 */
+    const DWORD KnownFlags =
+        DI_NOVCP | DI_DIDCOMPAT | DI_DIDCLASS | DI_NEEDRESTART | DI_NEEDREBOOT |
+        DI_RESOURCEPAGE_ADDED | DI_PROPERTIES_CHANGE | DI_ENUMSINGLEINF |
+        DI_DONOTCALLCONFIGMG | DI_CLASSINSTALLPARAMS | DI_NODI_DEFAULTACTION |
+        DI_QUIETINSTALL | DI_NOFILECOPY | DI_DRIVERPAGE_ADDED;
+    const DWORD KnownFlagsEx =
+        DI_FLAGSEX_CI_FAILED | DI_FLAGSEX_DIDINFOLIST | DI_FLAGSEX_DIDCOMPATINFO |
+        DI_FLAGSEX_ALLOWEXCLUDEDDRVS | DI_FLAGSEX_NO_DRVREG_MODIFY |
+        DI_FLAGSEX_APPENDDRIVERLIST | DI_FLAGSEX_INSTALLEDDRIVER;
     BOOL ret = FALSE;
 
-    /* FIXME: add support for more flags */
+    /*
+     * Installers set flags that we don't act on yet (Internet drivers, backups
+     * and more). Refusing those would stop the whole installation, so only
+     * tell it in the log.
+     */
+    if (DeviceInstallParams->Flags & ~KnownFlags)
+        FIXME("Flags without effect: 0x%08lx\n", DeviceInstallParams->Flags & ~KnownFlags);
+    if (DeviceInstallParams->FlagsEx & ~KnownFlagsEx)
+        FIXME("FlagsEx without effect: 0x%08lx\n", DeviceInstallParams->FlagsEx & ~KnownFlagsEx);
 
     /* FIXME: DI_CLASSINSTALLPARAMS flag is not correctly used.
      * It should be checked before accessing to other values
      * of the SP_DEVINSTALL_PARAMS structure */
 
-    if (DeviceInstallParams->Flags & ~SupportedFlags)
-    {
-        FIXME("Unknown Flags: 0x%08lx\n", DeviceInstallParams->Flags & ~SupportedFlags);
-        SetLastError(ERROR_INVALID_FLAGS);
-    }
-    else if (DeviceInstallParams->FlagsEx & ~SupportedFlagsEx)
-    {
-        FIXME("Unknown FlagsEx: 0x%08lx\n", DeviceInstallParams->FlagsEx & ~SupportedFlagsEx);
-        SetLastError(ERROR_INVALID_FLAGS);
-    }
-    else if ((DeviceInstallParams->Flags & DI_NOVCP)
+    if ((DeviceInstallParams->Flags & DI_NOVCP)
         && (DeviceInstallParams->FileQueue == NULL || DeviceInstallParams->FileQueue == (HSPFILEQ)INVALID_HANDLE_VALUE))
         SetLastError(ERROR_INVALID_USER_BUFFER);
     else
@@ -5024,6 +5037,130 @@ SetupDiDeleteDeviceInfo(
     }
 
     return ret;
+}
+
+
+/*
+ * The device stays in the device tree until the next start. Take its driver away
+ * from it now, so that it is set up as a new device then. Otherwise it would come
+ * back with the driver that was just uninstalled.
+ */
+static VOID
+ForgetDriverOfDevice(
+    _In_ struct DeviceInfoSet *deviceInfoSet,
+    _In_ struct DeviceInfo *deviceInfo)
+{
+    static const ULONG Properties[] =
+    {
+        CM_DRP_SERVICE, CM_DRP_UPPERFILTERS, CM_DRP_LOWERFILTERS, CM_DRP_DRIVER,
+        CM_DRP_MFG, CM_DRP_CLASS, CM_DRP_CLASSGUID
+    };
+    ULONG i;
+    CONFIGRET cr;
+
+    for (i = 0; i < ARRAYSIZE(Properties); i++)
+    {
+        cr = CM_Set_DevNode_Registry_Property_ExW(deviceInfo->dnDevInst, Properties[i], NULL, 0, 0,
+                                                  deviceInfoSet->hMachine);
+        if (cr != CR_SUCCESS && cr != CR_NO_SUCH_VALUE)
+            WARN("Property %lu of %s stays (%lu)\n", Properties[i], debugstr_w(deviceInfo->instanceId), cr);
+    }
+    deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+}
+
+/***********************************************************************
+ *		SetupDiRemoveDevice (SETUPAPI.@)
+ *
+ * The default handler of DIF_REMOVE: remove the device if it is present,
+ * then delete its hardware and software keys.
+ */
+BOOL WINAPI
+SetupDiRemoveDevice(
+    _In_ HDEVINFO DeviceInfoSet,
+    _Inout_ PSP_DEVINFO_DATA DeviceInfoData)
+{
+    struct DeviceInfoSet *deviceInfoSet;
+    struct DeviceInfo *deviceInfo;
+    PNP_VETO_TYPE VetoType;
+    WCHAR VetoName[MAX_PATH];
+    ULONG Status, Problem, i;
+    DEVINST DevInst;
+    CONFIGRET cr;
+
+    TRACE("%s(%p %p)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    deviceInfoSet = (struct DeviceInfoSet *)DeviceInfoSet;
+    if (deviceInfoSet->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(*DeviceInfoData) || !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+    deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (!IsDeviceInfoInDeviceInfoSet(deviceInfoSet, deviceInfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (deviceInfo->ClassInstallParams.RemoveDeviceParams &&
+        deviceInfo->ClassInstallParams.RemoveDeviceParams->Scope == DI_REMOVEDEVICE_CONFIGSPECIFIC)
+    {
+        FIXME("Removal from hardware profile %lu only is not supported, removing the device\n",
+              deviceInfo->ClassInstallParams.RemoveDeviceParams->HwProfile);
+    }
+
+    /* Take a present device out of the device tree first */
+    if (CM_Get_DevNode_Status_Ex(&Status, &Problem, deviceInfo->dnDevInst, 0, deviceInfoSet->hMachine) == CR_SUCCESS)
+    {
+        VetoType = PNP_VetoTypeUnknown;
+        VetoName[0] = UNICODE_NULL;
+        cr = CM_Query_And_Remove_SubTree_ExW(deviceInfo->dnDevInst, &VetoType, VetoName, ARRAYSIZE(VetoName),
+                                             CM_REMOVE_NO_RESTART, deviceInfoSet->hMachine);
+        if (cr != CR_SUCCESS)
+        {
+            /* Something holds on to it: the removal takes a reboot */
+            WARN("Removal of %s vetoed (%lu): type %d, %s\n", debugstr_w(deviceInfo->instanceId),
+                 cr, VetoType, debugstr_w(VetoName));
+            ForgetDriverOfDevice(deviceInfoSet, deviceInfo);
+            return TRUE;
+        }
+
+        /* The device node goes away with its last reference */
+        for (i = 0; i < 100; i++)
+        {
+            if (CM_Get_DevNode_Status_Ex(&Status, &Problem, deviceInfo->dnDevInst, 0,
+                                         deviceInfoSet->hMachine) != CR_SUCCESS)
+                break;
+            Sleep(50);
+        }
+    }
+
+    cr = CM_Locate_DevNode_ExW(&DevInst, (DEVINSTID_W)deviceInfo->instanceId, CM_LOCATE_DEVNODE_PHANTOM,
+                               deviceInfoSet->hMachine);
+    if (cr == CR_SUCCESS)
+        cr = CM_Uninstall_DevNode_Ex(DevInst, 0, deviceInfoSet->hMachine);
+    if (cr == CR_INVALID_DEVINST)
+    {
+        /* Still in the device tree */
+        ForgetDriverOfDevice(deviceInfoSet, deviceInfo);
+        return TRUE;
+    }
+    if (cr != CR_SUCCESS)
+    {
+        SetLastError(GetErrorCodeFromCrCode(cr));
+        return FALSE;
+    }
+    return TRUE;
 }
 
 
@@ -6123,8 +6260,12 @@ cleanup:
         if (hKey != NULL && hKey != key)
             RegCloseKey(hKey);
 
-    TRACE("Returning 0x%p\n", hKey);
-    return hKey;
+    /* On failure 'key' stays INVALID_HANDLE_VALUE while 'hKey' is still NULL.
+     * Return 'key' so callers can detect the failure with their usual
+     * '== INVALID_HANDLE_VALUE' check (returning the NULL 'hKey' made them
+     * proceed with a NULL key and later fail with ERROR_INVALID_HANDLE). */
+    TRACE("Returning 0x%p\n", key);
+    return key;
 }
 
 HKEY SETUPDI_OpenDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired)
@@ -6597,5 +6738,110 @@ SetupDiGetCustomDevicePropertyW(
         return FALSE;
     }
 
+    return TRUE;
+}
+
+/***********************************************************************
+ *		SetupDiGetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI
+SetupDiGetDevicePropertyW(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _Out_ DEVPROPTYPE *PropertyType,
+    _Out_writes_bytes_to_opt_(PropertyBufferSize, *RequiredSize) PBYTE PropertyBuffer,
+    _In_ DWORD PropertyBufferSize,
+    _Out_opt_ PDWORD RequiredSize,
+    _In_ DWORD Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    ULONG Length = PropertyBufferSize;
+    CONFIGRET cr;
+
+    TRACE("%s(%p %p %p %p %p %lu %p 0x%lx)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData,
+          PropertyKey, PropertyType, PropertyBuffer, PropertyBufferSize, RequiredSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA) ||
+        !DeviceInfoData->Reserved || !PropertyKey || !PropertyType ||
+        (!PropertyBuffer && PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    cr = CM_Get_DevNode_Property_ExW(devInfo->dnDevInst, PropertyKey, PropertyType,
+                                     PropertyBuffer, &Length, 0, set->hMachine);
+    if (RequiredSize)
+        *RequiredSize = Length;
+    if (cr != CR_SUCCESS)
+    {
+        /* A property that was never set is ERROR_NOT_FOUND, as on Windows */
+        SetLastError(cr == CR_NO_SUCH_VALUE ? ERROR_NOT_FOUND : GetErrorCodeFromCrCode(cr));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *		SetupDiSetDevicePropertyW (SETUPAPI.@)
+ */
+BOOL WINAPI
+SetupDiSetDevicePropertyW(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _In_ DEVPROPTYPE PropertyType,
+    _In_reads_bytes_opt_(PropertyBufferSize) const BYTE *PropertyBuffer,
+    _In_ DWORD PropertyBufferSize,
+    _In_ DWORD Flags)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *devInfo;
+    CONFIGRET cr;
+
+    TRACE("%s(%p %p %p 0x%lx %p %lu 0x%lx)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData,
+          PropertyKey, PropertyType, PropertyBuffer, PropertyBufferSize, Flags);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA) ||
+        !DeviceInfoData->Reserved || !PropertyKey ||
+        (!PropertyBuffer && PropertyBufferSize != 0))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags != 0)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+
+    devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    cr = CM_Set_DevNode_Property_ExW(devInfo->dnDevInst, PropertyKey, PropertyType,
+                                     PropertyBuffer, PropertyBufferSize, 0, set->hMachine);
+    if (cr != CR_SUCCESS)
+    {
+        SetLastError(GetErrorCodeFromCrCode(cr));
+        return FALSE;
+    }
     return TRUE;
 }

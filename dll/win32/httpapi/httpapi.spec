@@ -43,3 +43,11 @@
 @ stdcall -stub HttpTerminate(long ptr)
 @ stub HttpWaitForDemandStart
 @ stub HttpWaitForDisconnect
+@ stdcall HttpCreateServerSession(long ptr long)
+@ stdcall HttpCloseServerSession(int64)
+@ stdcall HttpCreateUrlGroup(int64 ptr long)
+@ stdcall HttpCloseUrlGroup(int64)
+@ stdcall HttpSetUrlGroupProperty(int64 long ptr long)
+@ stdcall HttpCreateRequestQueue(long wstr ptr long ptr)
+@ stdcall HttpShutdownRequestQueue(ptr)
+@ stdcall HttpCloseRequestQueue(ptr)

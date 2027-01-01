@@ -574,6 +574,32 @@ ExAllocatePoolWithTagPriority(
   _In_ ULONG Tag,
   _In_ __drv_strictTypeMatch(__drv_typeExpr) EX_POOL_PRIORITY Priority);
 
+/* Opt in to no-execute nonpaged pool: NonPagedPool then means
+ * NonPagedPoolNx on systems that have it, after ExInitializeDriverRuntime */
+#if defined(POOL_NX_OPTIN) && POOL_NX_OPTIN && !(defined(POOL_NX_OPTOUT) && POOL_NX_OPTOUT) && \
+    !defined(_NTOSKRNL_) && !defined(_NTHAL_)
+
+DECLSPEC_SELECTANY POOL_TYPE ExDefaultNonPagedPoolType = NonPagedPoolExecute;
+DECLSPEC_SELECTANY ULONG ExDefaultMdlProtection = 0;
+
+#define NonPagedPool ExDefaultNonPagedPoolType
+
+#define DrvRtPoolNxOptIn 0x00000001
+
+FORCEINLINE
+VOID
+ExInitializeDriverRuntime(
+  _In_ ULONG RuntimeFlags)
+{
+  if ((RuntimeFlags & DrvRtPoolNxOptIn) != 0 &&
+      RtlIsNtDdiVersionAvailable(NTDDI_WIN8)) {
+    ExDefaultMdlProtection = MdlMappingNoExecute;
+    ExDefaultNonPagedPoolType = NonPagedPoolNx;
+  }
+}
+
+#endif /* POOL_NX_OPTIN */
+
 FORCEINLINE
 __drv_allocatesMem(Mem)
 _When_((PoolType & PagedPool) != 0, _IRQL_requires_max_(APC_LEVEL))
@@ -1472,6 +1498,115 @@ ExSetResourceOwnerPointerEx(
 #define FLAG_OWNER_POINTER_IS_THREAD 0x1
 
 #endif /* (NTDDI_VERSION >= NTDDI_WIN7) */
+
+#if (NTDDI_VERSION >= NTDDI_VISTASP1)
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+_IRQL_saves_
+_IRQL_raises_(DISPATCH_LEVEL)
+NTKERNELAPI
+KIRQL
+NTAPI
+ExAcquireSpinLockShared(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExAcquireSpinLockSharedAtDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+_IRQL_saves_
+_IRQL_raises_(DISPATCH_LEVEL)
+NTKERNELAPI
+KIRQL
+NTAPI
+ExAcquireSpinLockExclusive(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExAcquireSpinLockExclusiveAtDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExReleaseSpinLockShared(
+  _Inout_ PEX_SPIN_LOCK SpinLock,
+  _In_ _IRQL_restores_ KIRQL OldIrql);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExReleaseSpinLockSharedFromDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExReleaseSpinLockExclusive(
+  _Inout_ PEX_SPIN_LOCK SpinLock,
+  _In_ _IRQL_restores_ KIRQL OldIrql);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+NTKERNELAPI
+VOID
+NTAPI
+ExReleaseSpinLockExclusiveFromDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_(DISPATCH_LEVEL)
+_Must_inspect_result_
+NTKERNELAPI
+LOGICAL
+NTAPI
+ExTryConvertSharedSpinLockExclusive(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+_Must_inspect_result_
+NTKERNELAPI
+LOGICAL
+NTAPI
+ExTryAcquireSpinLockSharedAtDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+_IRQL_requires_min_(DISPATCH_LEVEL)
+_Must_inspect_result_
+NTKERNELAPI
+LOGICAL
+NTAPI
+ExTryAcquireSpinLockExclusiveAtDpcLevel(
+  _Inout_ PEX_SPIN_LOCK SpinLock);
+
+#endif /* (NTDDI_VERSION >= NTDDI_VISTASP1) */
+
+/* Windows 10 2004+ in the WDK; ReactOS targets NTDDI_WIN10 by default */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+
+__drv_allocatesMem(Mem)
+_When_((Flags & POOL_FLAG_PAGED) != 0, _IRQL_requires_max_(APC_LEVEL))
+_When_((Flags & POOL_FLAG_PAGED) == 0, _IRQL_requires_max_(DISPATCH_LEVEL))
+_When_((Flags & POOL_FLAG_RAISE_ON_FAILURE) == 0, _Post_maybenull_ _Must_inspect_result_)
+_When_((Flags & POOL_FLAG_RAISE_ON_FAILURE) != 0, _Post_notnull_)
+_Post_writable_byte_size_(NumberOfBytes)
+NTKERNELAPI
+PVOID
+NTAPI
+ExAllocatePool2(
+  _In_ POOL_FLAGS Flags,
+  _In_ SIZE_T NumberOfBytes,
+  _In_ ULONG Tag);
+
+#endif /* (NTDDI_VERSION >= NTDDI_WIN10) */
 
 __drv_allocatesMem(Mem)
 _IRQL_requires_max_(DISPATCH_LEVEL)

@@ -2,6 +2,7 @@ add_grafted_wifi_driver(lxmt76
     DESCRIPTION "MediaTek Wi-Fi (Linux mt76), grafted"
     RC lxmt76.rc
     INF netlxmt76.inf
+    OPTIONS "disable_aspm=1"
     FAMILY net wifi wifi-chips
     LINUX
     drivers/net/wireless/mediatek/mt76/agg-rx.c

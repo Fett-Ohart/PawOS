@@ -10,13 +10,14 @@ DBG_DEFAULT_CHANNEL(UserEvent);
 
 typedef struct _EVENTPACK
 {
-  PEVENTHOOK pEH;
+  HWINEVENTHOOK hHook;
   LONG idObject;
   LONG idChild;
   LONG idThread;
 } EVENTPACK, *PEVENTPACK;
 
 static PEVENTTABLE GlobalEvents = NULL;
+static ULONGLONG LastEventHookNumber = 0;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -107,7 +108,8 @@ IntCallLowLevelEvent( PEVENTHOOK pEH,
    pEP = ExAllocatePoolWithTag(NonPagedPool, sizeof(EVENTPACK), TAG_HOOK);
    if (!pEP) return 0;
 
-   pEP->pEH = pEH;
+   /* The hook may be gone by the time the message is handled */
+   pEP->hHook = UserHMGetHandle(pEH);
    pEP->idObject = idObject;
    pEP->idChild = idChild;
    pEP->idThread = idThread;
@@ -156,7 +158,13 @@ co_EVENT_CallEvents( DWORD event,
    LRESULT Result;
    PEVENTPACK pEP = (PEVENTPACK)idChild;
 
-   pEH = pEP->pEH;
+   pEH = UserGetObjectNoErr(gHandleTable, pEP->hHook, TYPE_WINEVENTHOOK);
+   if (!pEH)
+   {
+      TRACE("Hook %p was removed before event 0x%lx arrived\n", pEP->hHook, event);
+      ExFreePoolWithTag(pEP, TAG_HOOK);
+      return 0;
+   }
    TRACE("Dispatch Event 0x%lx, idObject %uI hwnd %p\n", event, idObject, hwnd);
    Result = co_IntCallEventProc( UserHMGetHandle(pEH),
                                  event,
@@ -185,7 +193,12 @@ IntNotifyWinEvent(
    PEVENTHOOK pEH;
    PLIST_ENTRY ListEntry;
    PTHREADINFO pti, ptiCurrent;
+   PPROCESSINFO ppi;
    USER_REFERENCE_ENTRY Ref;
+   HWINEVENTHOOK hHook;
+   HWND hWnd;
+   DWORD idProcess, idThread;
+   ULONGLONG Number, LastNumber;
 
    TRACE("IntNotifyWinEvent GlobalEvents = %p pWnd %p\n", GlobalEvents, pWnd);
 
@@ -200,6 +213,13 @@ IntNotifyWinEvent(
    else
       pti = ptiCurrent;
 
+   /* The callbacks leave the lock, so whatever we need later is read now */
+   ppi = pti->ppi;
+   idProcess = PtrToUint(pti->pEThread->Cid.UniqueProcess);
+   idThread = PtrToUint(pti->pEThread->Cid.UniqueThread);
+   hWnd = pWnd ? UserHMGetHandle(pWnd) : NULL;
+   LastNumber = LastEventHookNumber;
+
    ListEntry = GlobalEvents->Events.Flink;
    ASSERT(ListEntry != &GlobalEvents->Events);
    while (ListEntry != &GlobalEvents->Events)
@@ -207,24 +227,32 @@ IntNotifyWinEvent(
      pEH = CONTAINING_RECORD(ListEntry, EVENTHOOK, Chain);
      ListEntry = ListEntry->Flink;
 
+     // Hooks set while we are calling the others don't get this event.
+     if (pEH->Number > LastNumber) break;
+
      // Must be inside the event window.
      if ( Event >= pEH->eventMin && Event <= pEH->eventMax )
      {
      // if all process || all thread || other thread same process
      // if ^skip own thread && ((Pid && CPid == Pid && ^skip own process) || all process)
-        if (!( (pEH->idProcess && pEH->idProcess != PtrToUint(pti->pEThread->Cid.UniqueProcess)) ||
-               (pEH->Flags & WINEVENT_SKIPOWNPROCESS && pEH->head.pti->ppi == pti->ppi) ||
-               (pEH->idThread && pEH->idThread != PtrToUint(pti->pEThread->Cid.UniqueThread)) ||
+        if (!( (pEH->idProcess && pEH->idProcess != idProcess) ||
+               (pEH->Flags & WINEVENT_SKIPOWNPROCESS && pEH->head.pti->ppi == ppi) ||
+               (pEH->idThread && pEH->idThread != idThread) ||
                (pEH->Flags & WINEVENT_SKIPOWNTHREAD && pEH->head.pti == pti) ||
                 pEH->head.pti->rpdesk != ptiCurrent->rpdesk ) ) // Same as hooks.
         {
+           hHook = UserHMGetHandle(pEH);
+           Number = pEH->Number;
            UserRefObjectCo(pEH, &Ref);
-           if (pEH->Flags & WINEVENT_INCONTEXT)
+           // The callback's address only means something in the creator's process:
+           // elsewhere its module isn't loaded, or can't be (32 and 64 bit).
+           // Other processes report out of context, which callers must expect.
+           if ((pEH->Flags & WINEVENT_INCONTEXT) && pEH->head.pti->ppi == ptiCurrent->ppi)
            {
-              TRACE("In       Event 0x%x, idObject %d hwnd %p\n", Event, idObject, pWnd ? UserHMGetHandle(pWnd) : NULL);
+              TRACE("In       Event 0x%x, idObject %d hwnd %p\n", Event, idObject, hWnd);
               co_IntCallEventProc( UserHMGetHandle(pEH),
                                    Event,
-                                   pWnd ? UserHMGetHandle(pWnd) : NULL,
+                                   hWnd,
                                    idObject,
                                    idChild,
                                    PtrToUint(NtCurrentTeb()->ClientId.UniqueThread),
@@ -235,15 +263,31 @@ IntNotifyWinEvent(
            }
            else
            {
-              TRACE("Out      Event 0x%x, idObject %d hwnd %p\n", Event, idObject, pWnd ? UserHMGetHandle(pWnd) : NULL);
+              TRACE("Out      Event 0x%x, idObject %d hwnd %p\n", Event, idObject, hWnd);
               IntCallLowLevelEvent( pEH,
                                     Event,
-                                    pWnd ? UserHMGetHandle(pWnd) : NULL,
+                                    hWnd,
                                     idObject,
                                     idChild,
                                     PtrToUint(NtCurrentTeb()->ClientId.UniqueThread));
            }
            UserDerefObjectCo(pEH);
+
+           /* The callback may have removed this hook or the next one. The list is
+            * in the order of the numbers, so find the first one we didn't have. */
+           if (UserGetObjectNoErr(gHandleTable, hHook, TYPE_WINEVENTHOOK) == pEH)
+           {
+              ListEntry = pEH->Chain.Flink;
+           }
+           else
+           {
+              for (ListEntry = GlobalEvents->Events.Flink;
+                   ListEntry != &GlobalEvents->Events;
+                   ListEntry = ListEntry->Flink)
+              {
+                 if (CONTAINING_RECORD(ListEntry, EVENTHOOK, Chain)->Number > Number) break;
+              }
+           }
         }
      }
    }
@@ -357,19 +401,17 @@ NtUserSetWinEventHook(
          EngSetLastError(ERROR_INVALID_THREAD_ID);
          goto SetEventExit;
       }
-      pti = PsGetThreadWin32Thread(Thread);
       ObDereferenceObject(Thread);
    }
-   else
-   {
-       pti = PsGetCurrentThreadWin32Thread();
-   }
-   // Creator, pti is set here.
+   // The hook belongs to its creator, whichever thread it watches: out of context
+   // events go to the creator's queue, and the hook goes away with the creator.
+   pti = PsGetCurrentThreadWin32Thread();
    pEH = UserCreateObject(gHandleTable, NULL, pti, &Handle, TYPE_WINEVENTHOOK, sizeof(EVENTHOOK));
    if (pEH)
    {
       InsertTailList(&GlobalEvents->Events, &pEH->Chain);
       GlobalEvents->Counts++;
+      pEH->Number = ++LastEventHookNumber;
 
       UserHMSetHandle(pEH, Handle);
       pEH->eventMin  = eventMin;

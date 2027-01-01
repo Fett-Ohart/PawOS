@@ -68,6 +68,10 @@ typedef struct tagNETCONIDSTRUCT
     NETCON_STATUS    Status;
     ULONG            uNameOffset;
     ULONG            uDeviceNameOffset;
+    /* ReactOS extension, appended so the offsets above stay put: which
+     * physical medium the adapter really uses.  Windows carries the same
+     * information in NETCON_PROPERTIES_EX, which our netcon.idl predates. */
+    NETCON_SUBMEDIATYPE SubMediaType;
 } NETCONIDSTRUCT, *PNETCONIDSTRUCT;
 #include <poppack.h>
 
@@ -83,6 +87,10 @@ PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem);
 HRESULT ILGetConnection(PCITEMID_CHILD pidl, INetConnection ** pItem);
 HRESULT CEnumIDList_CreateInstance(HWND hwndOwner, DWORD dwFlags, REFIID riid, LPVOID * ppv);
 
+/* connectmanager.cpp: is this adapter an 802.11 radio? */
+BOOL NcIsWirelessAdapter(LPCWSTR pszNetCfgInstanceId);
+BOOL NcIsWirelessAdapter(REFGUID guidId);
+
 #define NCCF_NOTIFY_DISCONNECTED 0x100000
 
 HPROPSHEETPAGE InitializePropertySheetPage(LPWSTR resname, DLGPROC dlgproc, LPARAM lParam, LPWSTR szTitle);
@@ -91,6 +99,15 @@ HPROPSHEETPAGE InitializePropertySheetPage(LPWSTR resname, DLGPROC dlgproc, LPAR
 #include "lanconnectui.h"
 #include "lanstatusui.h"
 #include "shfldr_netconnect.h"
+
+/* vpn.cpp */
+extern const GUID GUID_NewConnection;
+HRESULT RunRasPhone(HWND hwnd, PCWSTR pszVerb, PCWSTR pszPhonebook, PCWSTR pszName);
+BOOL IsVpnCard(PCWSTR pszGuid);
+void EnumerateVpns(PINetConnectionItem *ppHead);
+HRESULT CVpnConnection_CreateInstance(PINetConnectionItem pItem, REFIID riid, LPVOID *ppv);
+HRESULT VpnCommand(INetConnection *pCon, PCWSTR pszVerb, HWND hwnd);
+void StartVpnTray();
 
 
 #endif /* _PRECOMP_H__ */

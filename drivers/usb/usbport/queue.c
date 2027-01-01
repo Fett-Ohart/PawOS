@@ -456,7 +456,7 @@ USBPORT_FindIrpInTable(IN PUSBPORT_IRP_TABLE IrpTable,
 
         IrpTable = IrpTable->LinkNextTable;
     }
-    while (IrpTable->LinkNextTable);
+    while (IrpTable);
 
     DPRINT_CORE("USBPORT_FindIrpInTable: Not found!!!\n");
     return NULL;
@@ -566,6 +566,8 @@ USBPORT_CancelActiveTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                 irp,
                 Urb,
                 Transfer);
+
+    USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_CANCELREQ, 0, Transfer, Irp);
 
     KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
 
@@ -746,7 +748,26 @@ USBPORT_FlushCancelList(IN PUSBPORT_ENDPOINT Endpoint)
             IoSetCancelRoutine(Irp, NULL);
             IoReleaseCancelSpinLock(PrevIrql);
 
-            USBPORT_RemoveActiveTransferIrp(FdoDevice, Irp);
+            if (USBPORT_RemoveActiveTransferIrp(FdoDevice, Irp) == NULL)
+            {
+                USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_FLUSHCANCEL, 0, Transfer, Irp);
+
+                /* Not in the active table: USBPORT_DoneTransfer - the only
+                 * other remover - has already claimed this IRP and will
+                 * complete it.  Detaching it here keeps the teardown below
+                 * (map registers, transfer pool, event) while leaving the
+                 * completion to its owner; completing it twice trips
+                 * ASSERT(!Irp->CancelRoutine) in IoCompleteRequest and clears
+                 * the URB's transfer back-pointer under the owner's feet. */
+                DPRINT1("USBPORT_FlushCancelList: Irp %p not in active table; "
+                        "owned elsewhere, not completing\n", Irp);
+
+                Transfer->Irp = NULL;
+            }
+            else
+            {
+                USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_FLUSHCANCEL, 1, Transfer, Irp);
+            }
         }
 
         KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
@@ -800,11 +821,19 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
     FdoDevice = Endpoint->FdoDevice;
     FdoExtension = FdoDevice->DeviceExtension;
 
+    /* The owner looks at this after it has given up the lock, so a transfer
+     * that was queued while it was already leaving isn't left behind. */
+    InterlockedExchange(&Endpoint->FlushPendingAgain, TRUE);
+
+TryAgain:
     if (InterlockedCompareExchange(&Endpoint->FlushPendingLock, 1, 0))
     {
         DPRINT_CORE("USBPORT_FlushPendingTransfers: Endpoint Locked \n");
         return;
     }
+
+    InterlockedExchange(&Endpoint->FlushPendingAgain, FALSE);
+    IsEnd = FALSE;
 
     while (TRUE)
     {
@@ -909,6 +938,23 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
         if (Irp)
         {
             Irp = USBPORT_RemovePendingTransferIrp(FdoDevice, Irp);
+
+            if (!Irp)
+            {
+                /* The IRP was no longer in the pending table, so a cancel or
+                 * abort path has already claimed it and owns completing this
+                 * transfer.  That path clears the URB's back-pointer to
+                 * Transfer, so neither the transfer nor the URB may be touched
+                 * again here -- queueing the URB would dereference NULL. */
+                KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+                KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock,
+                                  OldIrql);
+
+                DPRINT1("USBPORT_FlushPendingTransfers: Transfer %p already "
+                        "claimed elsewhere, not requeueing\n", Transfer);
+
+                goto Worker;
+            }
         }
 
         KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
@@ -916,6 +962,24 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
                           OldIrql);
 
         KeAcquireSpinLock(&FdoExtension->FlushTransferSpinLock, &OldIrql);
+
+        /* Both the endpoint and pending-transfer spinlocks were dropped above,
+         * and this transfer is already off the pending list and out of the
+         * pending IRP table.  In that window a cancel, abort or completion path
+         * can claim it and finish it; completion clears the URB's back-pointer
+         * to the transfer.  If that happened the URB no longer belongs to us:
+         * re-queueing it would dereference a NULL Transfer, and re-inserting
+         * its IRP into the active table would hand out an IRP the other path
+         * has already completed. */
+        if (Urb->UrbControlTransfer.hca.Reserved8[0] != Transfer)
+        {
+            KeReleaseSpinLock(&FdoExtension->FlushTransferSpinLock, OldIrql);
+
+            DPRINT1("USBPORT_FlushPendingTransfers: Transfer %p claimed while "
+                    "unlocked, not requeueing\n", Transfer);
+
+            goto Worker;
+        }
 
         if (Irp)
         {
@@ -934,6 +998,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
 
             USBPORT_FindUrbInIrpTable(FdoExtension->ActiveIrpTable, Urb, Irp);
             USBPORT_InsertIrpInTable(FdoExtension->ActiveIrpTable, Irp);
+            USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_INSERT, 0, Transfer, Irp);
         }
 
         IsMapTransfer = USBPORT_QueueActiveUrbToEndpoint(Endpoint, Urb);
@@ -961,6 +1026,10 @@ Next:
         {
             InterlockedDecrement(&Endpoint->FlushPendingLock);
             DPRINT_CORE("USBPORT_FlushPendingTransfers: Endpoint Unlocked. Exit\n");
+
+            if (InterlockedCompareExchange(&Endpoint->FlushPendingAgain, FALSE, FALSE))
+                goto TryAgain;
+
             return;
         }
     }
@@ -972,6 +1041,7 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
                                   IN PURB Urb)
 {
     PUSBPORT_TRANSFER Transfer;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingUrbToEndpoint: Endpoint - %p, Urb - %p\n",
                 Endpoint,
@@ -979,8 +1049,11 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
 
     Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
     //FIXME USBPORT_ResetEndpointIdle();
-    InsertTailList(&Endpoint->PendingTransferList, &Transfer->TransferLink);
     Urb->UrbHeader.Status = USBD_STATUS_PENDING;
+
+    KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &OldIrql);
+    InsertTailList(&Endpoint->PendingTransferList, &Transfer->TransferLink);
+    KeReleaseSpinLock(&Endpoint->EndpointSpinLock, OldIrql);
 }
 
 BOOLEAN
@@ -999,6 +1072,19 @@ USBPORT_QueueActiveUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
                 Urb);
 
     Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
+
+    if (!Transfer)
+    {
+        /* The URB's back-pointer is cleared by USBPORT_CompleteTransfer, so a
+         * NULL here means another path already completed this transfer and the
+         * URB must not be queued.  Callers treat FALSE as "nothing to map",
+         * which is the correct outcome: there is no transfer to map. */
+        DPRINT1("USBPORT_QueueActiveUrbToEndpoint: Urb %p has no transfer, "
+                "already completed elsewhere\n", Urb);
+
+        return FALSE;
+    }
+
     FdoDevice = Endpoint->FdoDevice;
     FdoExtension = FdoDevice->DeviceExtension;
 
@@ -1053,6 +1139,7 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     PUSBPORT_ENDPOINT Endpoint;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingTransferIrp: Irp - %p\n", Irp);
 
@@ -1067,16 +1154,23 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     Irp->IoStatus.Status = STATUS_PENDING;
     IoMarkIrpPending(Irp);
 
+    /* The lock covers both steps: a cancel must find the request in the table,
+     * and without it two processors could pick the same free entry of the table
+     * and one of the two requests was lost. */
+    KeAcquireSpinLock(&FdoExtension->FlushPendingTransferSpinLock, &OldIrql);
+
     IoSetCancelRoutine(Irp, USBPORT_CancelPendingTransferIrp);
 
     if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
     {
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
         USBPORT_CompleteTransfer(Urb, USBD_STATUS_CANCELED);
     }
     else
     {
         USBPORT_InsertIrpInTable(FdoExtension->PendingIrpTable, Irp);
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
     }
 }
 
@@ -1129,6 +1223,9 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
 
     Irp = Transfer->Irp;
 
+    /* Once it is queued, another processor may complete and free the URB */
+    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
+
     if (Irp)
     {
         USBPORT_QueuePendingTransferIrp(Irp);
@@ -1138,32 +1235,9 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
     }
 
-    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
     USBPORT_FlushPendingTransfers(Endpoint);
-
-    DPRINT_URB("... URB TransferBufferLength - %x\n",
-           Urb->UrbControlTransfer.TransferBufferLength);
-
-    if (Urb->UrbControlTransfer.TransferBufferLength)
-    {
-        PULONG Buffer;
-        ULONG BufferLength;
-        ULONG_PTR BufferEnd;
-        ULONG ix;
-
-        Buffer = Urb->UrbControlTransfer.TransferBuffer;
-        BufferLength = Urb->UrbControlTransfer.TransferBufferLength;
-        BufferEnd = (ULONG_PTR)Buffer + BufferLength;
-
-        DPRINT_URB("URB TransferBuffer - %p\n", Buffer);
-
-        for (ix = 0; (ULONG_PTR)(Buffer + ix) < BufferEnd; ix++)
-        {
-            DPRINT_URB("Buffer[%02X] - %p\n", ix, Buffer[ix]);
-        }
-    }
 }
 
 VOID

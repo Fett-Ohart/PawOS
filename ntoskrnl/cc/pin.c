@@ -56,7 +56,7 @@ CcpFindBcb(
             (Bcb->PFCB.MappedFileOffset.QuadPart + Bcb->PFCB.MappedLength) >=
             (FileOffset->QuadPart + Length))
         {
-            if ((Pinned && Bcb->PinCount > 0) || (!Pinned && Bcb->PinCount == 0))
+            if (Bcb->Pinned == Pinned)
             {
                 Found = TRUE;
                 break;
@@ -120,7 +120,7 @@ CcpGetAppropriateBcb(
     iBcb = ExAllocateFromNPagedLookasideList(&iBcbLookasideList);
     if (iBcb == NULL)
     {
-        CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+        /* The caller releases the VACB */
         return NULL;
     }
 
@@ -130,6 +130,7 @@ CcpGetAppropriateBcb(
     iBcb->PFCB.MappedLength = Length;
     iBcb->PFCB.MappedFileOffset = *FileOffset;
     iBcb->Vacb = Vacb;
+    iBcb->Pinned = ToPin;
     iBcb->PinCount = 0;
     iBcb->RefCount = 1;
     ExInitializeResourceLite(&iBcb->Lock);
@@ -148,18 +149,20 @@ CcpGetAppropriateBcb(
 
         if (ToPin)
         {
+            /* Lock the winner, not the BCB that we are about to delete */
             if (BooleanFlagOn(PinFlags, PIN_EXCLUSIVE))
             {
-                Result = ExAcquireResourceExclusiveLite(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireResourceExclusiveLite(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
             else
             {
-                Result = ExAcquireSharedStarveExclusive(&iBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
+                Result = ExAcquireSharedStarveExclusive(&DupBcb->Lock, BooleanFlagOn(PinFlags, PIN_WAIT));
             }
 
             if (Result)
             {
-                DupBcb->PinCount++;
+                DupBcb->ResourceThreadId = ExGetCurrentResourceThread();
+                InterlockedIncrement((PLONG)&DupBcb->PinCount);
             }
             else
             {
@@ -168,13 +171,13 @@ CcpGetAppropriateBcb(
             }
         }
 
+        /* Delete the loser. If we return nothing, the caller releases the VACB */
         if (DupBcb != NULL)
         {
-            /* Delete the loser */
             CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
-            ExDeleteResourceLite(&iBcb->Lock);
-            ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
         }
+        ExDeleteResourceLite(&iBcb->Lock);
+        ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
 
         /* Return the winner - no need to update buffer address, it's
          * relative to the VACB, which is unchanged.
@@ -198,6 +201,8 @@ CcpGetAppropriateBcb(
             }
 
             ASSERT(Result);
+
+            iBcb->ResourceThreadId = ExGetCurrentResourceThread();
         }
 
         InsertTailList(&SharedCacheMap->BcbList, &iBcb->BcbEntry);
@@ -253,7 +258,8 @@ CcpPinData(
             return FALSE;
         }
 
-        NewBcb->PinCount++;
+        NewBcb->ResourceThreadId = ExGetCurrentResourceThread();
+        InterlockedIncrement((PLONG)&NewBcb->PinCount);
     }
     else
     {
@@ -282,6 +288,16 @@ CcpPinData(
         if (NewBcb == NULL)
         {
             CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+            /*
+             * A FALSE return means "couldn't pin without waiting", which is
+             * only valid for a non-waiting caller.  When PIN_WAIT is set the
+             * caller is promised either success or a raised exception, never
+             * FALSE (see CcMapData, which raises here too).  Returning FALSE
+             * to a waiting caller trips e.g. fastfat's FatPrepareWriteVolumeFile
+             * ASSERT and bugchecks under low memory, so raise instead.
+             */
+            if (BooleanFlagOn(Flags, PIN_WAIT))
+                ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
             return FALSE;
         }
     }
@@ -312,6 +328,15 @@ CcpPinData(
     {
         *Bcb = &NewBcb->PFCB;
         *Buffer = (PVOID)((ULONG_PTR)NewBcb->Vacb->BaseAddress + VacbOffset);
+    }
+    else if (BooleanFlagOn(Flags, PIN_WAIT))
+    {
+        /*
+         * CcRosEnsureVacbResident only returns FALSE for a waiting caller when
+         * the data could not be made resident due to low memory.  As above,
+         * a waiting caller must be given an exception rather than FALSE.
+         */
+        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
     }
 
     return Result;
@@ -421,6 +446,15 @@ CcMapData (
         *pBcb = &iBcb->PFCB;
         *pBuffer = (PVOID)((ULONG_PTR)iBcb->Vacb->BaseAddress + VacbOffset);
     }
+    else if (BooleanFlagOn(Flags, MAP_WAIT))
+    {
+        /*
+         * A waiting caller is promised success or a raised exception, never
+         * FALSE.  CcRosEnsureVacbResident only fails a waiting caller on low
+         * memory, so raise it (the BCB-allocation path above raises too).
+         */
+        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+    }
 
     CCTRACE(CC_API_DEBUG, "FileObject=%p FileOffset=%p Length=%lu Flags=0x%lx -> TRUE Bcb=%p, Buffer %p\n",
         FileObject, FileOffset, Length, Flags, *pBcb, *pBuffer);
@@ -464,9 +498,9 @@ CcPinMappedData (
     ++CcPinMappedDataCount;
 
     Result = CcpPinData(SharedCacheMap, FileOffset, Length, Flags, Bcb, &Buffer);
-    if (Result)
+    if (Result && iBcb != NULL)
     {
-        CcUnpinData(&iBcb->PFCB);
+        CcpDereferenceBcb(SharedCacheMap, iBcb);
     }
 
     return Result;
@@ -542,6 +576,24 @@ CcPreparePinWrite (
     return CcPinRead(FileObject, FileOffset, Length, Flags, Bcb, Buffer);
 }
 
+static
+VOID
+CcpMarkBcbDirty(
+    IN PINTERNAL_BCB Bcb)
+{
+    PROS_VACB Vacb = Bcb->Vacb;
+
+    /* Tell Mm */
+    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
+                       Bcb->PFCB.MappedFileOffset.QuadPart,
+                       Bcb->PFCB.MappedLength);
+
+    if (!Vacb->Dirty)
+    {
+        CcRosMarkDirtyVacb(Vacb);
+    }
+}
+
 /*
  * @implemented
  */
@@ -551,19 +603,11 @@ CcSetDirtyPinnedData (
     IN PLARGE_INTEGER Lsn)
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
-    PROS_VACB Vacb = iBcb->Vacb;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p Lsn=%p\n", Bcb, Lsn);
 
-    /* Tell Mm */
-    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
-                       iBcb->PFCB.MappedFileOffset.QuadPart,
-                       iBcb->PFCB.MappedLength);
-
-    if (!Vacb->Dirty)
-    {
-        CcRosMarkDirtyVacb(Vacb);
-    }
+    iBcb->Dirty = TRUE;
+    CcpMarkBcbDirty(iBcb);
 }
 
 
@@ -589,16 +633,41 @@ CcUnpinDataForThread (
     IN	ERESOURCE_THREAD ResourceThreadId)
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
+    PROS_SHARED_CACHE_MAP SharedCacheMap = iBcb->Vacb->SharedCacheMap;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p ResourceThreadId=%lu\n", Bcb, ResourceThreadId);
 
-    if (iBcb->PinCount != 0)
+    /*
+     * File systems may call CcSetDirtyPinnedData first and change the data
+     * afterwards, as long as they hold the pin (fastfat does so for the FAT).
+     * Our flushes don't wait for pins, so one may have written the old data
+     * and marked the pages clean in between. Mark them again, now that the
+     * caller is done, or the change never reaches the disk.
+     */
+    if (iBcb->Dirty)
     {
-        ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
-        iBcb->PinCount--;
+        CcpMarkBcbDirty(iBcb);
     }
 
-    CcpDereferenceBcb(iBcb->Vacb->SharedCacheMap, iBcb);
+    if (iBcb->Pinned)
+    {
+        /* Another thread may release the pin of the one that took it */
+        if ((ExIsResourceAcquiredLite(&iBcb->Lock) == 0) &&
+            (iBcb->ResourceThreadId != 0))
+        {
+            ResourceThreadId = iBcb->ResourceThreadId;
+        }
+
+        /* Count down first: once the lock is free, others may count too */
+        ASSERT(iBcb->PinCount != 0);
+        if (InterlockedDecrement((PLONG)&iBcb->PinCount) == 0)
+        {
+            iBcb->ResourceThreadId = 0;
+        }
+        ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
+    }
+
+    CcpDereferenceBcb(SharedCacheMap, iBcb);
 }
 
 /*
@@ -611,9 +680,13 @@ CcRepinBcb (
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
 
+    KIRQL OldIrql;
+
     CCTRACE(CC_API_DEBUG, "Bcb=%p\n", Bcb);
 
+    KeAcquireSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, &OldIrql);
     iBcb->RefCount++;
+    KeReleaseSpinLock(&iBcb->Vacb->SharedCacheMap->BcbSpinLock, OldIrql);
 }
 
 /*
@@ -656,8 +729,20 @@ CcUnpinRepinnedBcb (
 
         if (iBcb->PinCount != 0)
         {
-            ExReleaseResourceLite(&iBcb->Lock);
-            iBcb->PinCount--;
+            if (iBcb->Lock.ActiveEntries != 0)
+            {
+                ExReleaseResourceForThreadLite(&iBcb->Lock,
+                                               iBcb->ResourceThreadId != 0 ?
+                                               iBcb->ResourceThreadId :
+                                               ExGetCurrentResourceThread());
+            }
+            else
+            {
+                ExReinitializeResourceLite(&iBcb->Lock);
+            }
+
+            iBcb->PinCount = 0;
+            iBcb->ResourceThreadId = 0;
             ASSERT(iBcb->PinCount == 0);
         }
 

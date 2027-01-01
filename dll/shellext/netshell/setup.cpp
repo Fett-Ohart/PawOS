@@ -12,6 +12,14 @@
 
 #define NETWORK_SETUP_MAGIC 0x50515253
 
+/* The wizard's Next button, as in syssetup */
+#define ID_WIZNEXT          0x3024
+
+/* From the install thread to the first page: everything is in place */
+#define PM_NETWORK_READY    (WM_APP + 1)
+
+#define SETTINGS_TIMER      1
+
 typedef struct _NETWORKSETUPDATA
 {
     DWORD dwMagic;
@@ -202,7 +210,7 @@ InstallThreadProc(
 
     /* Done */
     pNetworkSetupData->bInitialSetupRun = TRUE;
-    PostMessage(pNetworkSetupData->hwndPage, WM_USER, 0, 0);
+    PostMessage(pNetworkSetupData->hwndPage, PM_NETWORK_READY, 0, 0);
 
     return 0;
 }
@@ -267,8 +275,11 @@ NetworkInitPageDlgProc(
             }
             break;
 
-        case WM_USER:
-            TRACE("WM_USER!\n");
+        case PM_NETWORK_READY:
+            TRACE("PM_NETWORK_READY\n");
+            /* Only once, and only for this page: it presses a button of the whole wizard */
+            if (PropSheet_GetCurrentPageHwnd(GetParent(hwndDlg)) != hwndDlg)
+                break;
             /* Enable the Next button and press it */
             PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_NEXT);
             PropSheet_PressButton(GetParent(hwndDlg), PSBTN_NEXT);
@@ -279,6 +290,38 @@ NetworkInitPageDlgProc(
     }
 
     return FALSE;
+}
+
+/* Setup was seen standing still on this page: Next was grey, the header empty and nothing led on.
+ * The page before it switches the buttons off and presses Next by itself, so a key press at a bad
+ * moment can get in between. A person can't get out of that, so look once a second and repair it. */
+static
+VOID
+KeepSettingsPageAlive(
+    _In_ HWND hwndDlg)
+{
+    HWND hwndSheet = GetParent(hwndDlg);
+    HWND hwndNext = GetDlgItem(hwndSheet, ID_WIZNEXT);
+
+    if (!IsWindowVisible(hwndDlg))
+    {
+        /* The wizard went on */
+        KillTimer(hwndDlg, SETTINGS_TIMER);
+        return;
+    }
+
+    if (PropSheet_GetCurrentPageHwnd(hwndSheet) == NULL)
+    {
+        /* The page is on the screen, but the wizard doesn't know it */
+        ERR("No active page, selecting this one again\n");
+        PropSheet_SetCurSel(hwndSheet, NULL, PropSheet_HwndToIndex(hwndSheet, hwndDlg));
+    }
+    else if (hwndNext != NULL && !IsWindowEnabled(hwndNext))
+    {
+        ERR("Next is off, switching it on again\n");
+        PropSheet_SetWizButtons(hwndSheet, PSWIZB_NEXT);
+        InvalidateRect(hwndSheet, NULL, TRUE);
+    }
 }
 
 static
@@ -334,6 +377,7 @@ NetworkSettingsPageDlgProc(
                 case PSN_SETACTIVE:
                     /* Enable the Next button only */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_NEXT);
+                    SetTimer(hwndDlg, SETTINGS_TIMER, 1000, NULL);
                     if (pSetupData->UnattendSetup)
                     {
                         SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_NETWORKCOMPONENTPAGE);
@@ -344,12 +388,14 @@ NetworkSettingsPageDlgProc(
                 case PSN_WIZNEXT:
                     pNetworkSetupData->bTypicalNetworkSetup = FALSE;
 
-                    /* If the Typical Settings button is chosen, then skip to the Domain Page */
+                    /* If the Typical Settings button is chosen, then this was all.
+                     * PawOS: a home PC isn't asked about domains. The Domain Page never did
+                     * anything with the answer, every PC stays in the group WORKGROUP. */
                     if (IsDlgButtonChecked(hwndDlg, IDC_NETWORK_TYPICAL) == BST_CHECKED)
                     {
                         pNetworkSetupData->bTypicalNetworkSetup = TRUE;
 
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_NETWORKDOMAINPAGE);
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, pSetupData->uPostNetworkWizardPage);
                         return TRUE;
                     }
                     break;
@@ -358,6 +404,11 @@ NetworkSettingsPageDlgProc(
                     pSetupData->UnattendSetup = FALSE;
                     break;
             }
+            break;
+
+        case WM_TIMER:
+            if (wParam == SETTINGS_TIMER)
+                KeepSettingsPageAlive(hwndDlg);
             break;
 
         default:
@@ -421,6 +472,11 @@ NetworkComponentPageDlgProc(
                         return TRUE;
                     }
                     break;
+
+                case PSN_WIZNEXT:
+                    /* PawOS: past the Domain Page here too */
+                    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, pSetupData->uPostNetworkWizardPage);
+                    return TRUE;
 
                 case PSN_WIZBACK:
                     pSetupData->UnattendSetup = FALSE;

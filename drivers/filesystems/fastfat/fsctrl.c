@@ -29,6 +29,17 @@ Abstract:
 
 #define Dbg                              (DEBUG_TRACE_FSCTRL)
 
+typedef struct _FAT_MOUNT_CALLOUT_PARAMETERS {
+
+    PIRP_CONTEXT IrpContext;
+    PDEVICE_OBJECT TargetDeviceObject;
+    PVPB Vpb;
+    PDEVICE_OBJECT FsDeviceObject;
+    NTSTATUS IrpStatus;
+    NTSTATUS ExceptionStatus;
+
+} FAT_MOUNT_CALLOUT_PARAMETERS, *PFAT_MOUNT_CALLOUT_PARAMETERS;
+
 //
 //  Local procedure prototypes
 //
@@ -40,6 +51,12 @@ FatMountVolume (
     IN PDEVICE_OBJECT TargetDeviceObject,
     IN PVPB Vpb,
     IN PDEVICE_OBJECT FsDeviceObject
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatMountVolumeCallout (
+    _In_ PVOID Parameter
     );
 
 _Requires_lock_held_(_Global_critical_region_)
@@ -194,6 +211,17 @@ FatSetPurgeFailureMode (
     _In_ PIRP_CONTEXT IrpContext,
     _In_ PIRP Irp
     );
+
+#ifdef __REACTOS__
+#include <ntddstor.h>
+#include <reactos/drivers/fastfat/fattrim.h>
+
+NTSTATUS
+FatTrimFreeSpace (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PIRP Irp
+    );
+#endif
 
 //
 //  Local support routine prototypes
@@ -801,10 +829,40 @@ Return Value:
 
     case IRP_MN_MOUNT_VOLUME:
 
-        Status = FatMountVolume( IrpContext,
-                                 IrpSp->Parameters.MountVolume.DeviceObject,
-                                 IrpSp->Parameters.MountVolume.Vpb,
-                                 IrpSp->DeviceObject );
+        {
+            FAT_MOUNT_CALLOUT_PARAMETERS CalloutParameters;
+
+            CalloutParameters.IrpContext = IrpContext;
+            CalloutParameters.TargetDeviceObject = IrpSp->Parameters.MountVolume.DeviceObject;
+            CalloutParameters.Vpb = IrpSp->Parameters.MountVolume.Vpb;
+            CalloutParameters.FsDeviceObject = IrpSp->DeviceObject;
+            CalloutParameters.ExceptionStatus = STATUS_SUCCESS;
+            CalloutParameters.IrpStatus = STATUS_UNRECOGNIZED_VOLUME;
+
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_VISTA)
+            Status = KeExpandKernelStackAndCalloutEx( FatMountVolumeCallout,
+                                                      &CalloutParameters,
+                                                      MAXIMUM_EXPANSION_SIZE,
+                                                      TRUE,
+                                                      NULL );
+#else
+            FatMountVolumeCallout(&CalloutParameters);
+            Status = STATUS_SUCCESS;
+#endif
+
+            if (!NT_SUCCESS( CalloutParameters.ExceptionStatus )) {
+
+                Status = FatProcessException( IrpContext,
+                                              Irp,
+                                              CalloutParameters.ExceptionStatus );
+                break;
+            }
+
+            if (NT_SUCCESS( Status )) {
+
+                Status = CalloutParameters.IrpStatus;
+            }
+        }
 
         //
         //  Complete the request.
@@ -842,6 +900,80 @@ Return Value:
 //
 //  Local Support Routine
 //
+
+static
+NTSTATUS
+FatReadBootSectorForMount (
+    IN PDEVICE_OBJECT TargetDeviceObject,
+    IN ULONG Length,
+    OUT PVOID Buffer
+    )
+{
+    KEVENT Event;
+    PIRP Irp;
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER ByteOffset;
+    NTSTATUS Status;
+    PIO_STACK_LOCATION IrpSp;
+
+    PAGED_CODE();
+
+    KeInitializeEvent( &Event, NotificationEvent, FALSE );
+    ByteOffset.QuadPart = 0;
+
+    Irp = IoBuildSynchronousFsdRequest( IRP_MJ_READ,
+                                        TargetDeviceObject,
+                                        Buffer,
+                                        Length,
+                                        &ByteOffset,
+                                        &Event,
+                                        &Iosb );
+
+    if (Irp == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    IrpSp = IoGetNextIrpStackLocation( Irp );
+    SetFlag( IrpSp->Flags, SL_OVERRIDE_VERIFY_VOLUME );
+
+    Status = IoCallDriver( TargetDeviceObject, Irp );
+
+    if (Status == STATUS_PENDING) {
+
+        KeWaitForSingleObject( &Event,
+                               Executive,
+                               KernelMode,
+                               FALSE,
+                               NULL );
+
+        Status = Iosb.Status;
+    }
+
+    return Status;
+}
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatMountVolumeCallout (
+    _In_ PVOID Parameter
+    )
+{
+    PFAT_MOUNT_CALLOUT_PARAMETERS CalloutParameters = Parameter;
+
+    _SEH2_TRY {
+
+        CalloutParameters->IrpStatus =
+            FatMountVolume( CalloutParameters->IrpContext,
+                            CalloutParameters->TargetDeviceObject,
+                            CalloutParameters->Vpb,
+                            CalloutParameters->FsDeviceObject );
+
+    } _SEH2_EXCEPT (FatExceptionFilter( CalloutParameters->IrpContext,
+                                        _SEH2_GetExceptionInformation() )) {
+
+        CalloutParameters->ExceptionStatus = _SEH2_GetExceptionCode();
+    } _SEH2_END;
+}
 
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
@@ -895,23 +1027,27 @@ Return Value:
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( IrpContext->OriginatingIrp );
     NTSTATUS Status = STATUS_INVALID_PARAMETER;
 
-    PBCB BootBcb;
-    PPACKED_BOOT_SECTOR BootSector = NULL;
+    PPACKED_BOOT_SECTOR _SEH2_VOLATILE BootSector = NULL;
+    ULONG BootSectorLength = 0;
 
     PBCB DirentBcb;
+    PBCB _SEH2_VOLATILE DirentBcbToUnpin = NULL;
+    _SEH2_VOLATILE BOOLEAN DirentBcbAcquired = FALSE;
     PDIRENT Dirent;
     ULONG ByteOffset;
 
-    BOOLEAN MountNewVolume = FALSE;
-    BOOLEAN WeClearedVerifyRequiredBit = FALSE;
-    BOOLEAN DoARemount = FALSE;
+    _SEH2_VOLATILE BOOLEAN MountNewVolume = FALSE;
+    _SEH2_VOLATILE BOOLEAN AcquiredGlobal = FALSE;
+    _SEH2_VOLATILE BOOLEAN WeClearedVerifyRequiredBit = FALSE;
+    _SEH2_VOLATILE BOOLEAN WeClearedTargetVerifyRequiredBit = FALSE;
+    _SEH2_VOLATILE BOOLEAN DoARemount = FALSE;
 
-    PVCB OldVcb = NULL;
+    PVCB _SEH2_VOLATILE OldVcb = NULL;
     PVPB OldVpb = NULL;
 
     PDEVICE_OBJECT RealDevice = NULL;
-    PVOLUME_DEVICE_OBJECT VolDo = NULL;
-    PVCB Vcb = NULL;
+    PVOLUME_DEVICE_OBJECT _SEH2_VOLATILE VolDo = NULL;
+    PVCB _SEH2_VOLATILE Vcb = NULL;
     PFILE_OBJECT RootDirectoryFile = NULL;
 
     PLIST_ENTRY Links;
@@ -1036,7 +1172,6 @@ Return Value:
     //  handlers will know what to free or unpin
     //
 
-    BootBcb = NULL;
     DirentBcb = NULL;
 
     Vcb = NULL;
@@ -1056,6 +1191,7 @@ Return Value:
 #endif
 
         (VOID)FatAcquireExclusiveGlobal( IrpContext );
+        AcquiredGlobal = TRUE;
 
 #ifdef _MSC_VER
 #pragma prefast( pop )
@@ -1150,8 +1286,11 @@ Return Value:
         Vpb->DeviceObject = (PDEVICE_OBJECT)VolDo;
 
         //
-        //  If the real device needs verification, temporarily clear the
-        //  field.
+        //  If either device object used by this mount needs verification,
+        //  temporarily clear the field.  The mount path is performing the
+        //  verification and must be able to read the boot sector through the
+        //  target device object without the cached read failing with
+        //  STATUS_VERIFY_REQUIRED.
         //
 
         RealDevice = Vpb->RealDevice;
@@ -1161,6 +1300,14 @@ Return Value:
             ClearFlag(RealDevice->Flags, DO_VERIFY_VOLUME);
 
             WeClearedVerifyRequiredBit = TRUE;
+        }
+
+        if ((TargetDeviceObject != RealDevice) &&
+            FlagOn(TargetDeviceObject->Flags, DO_VERIFY_VOLUME)) {
+
+            ClearFlag(TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
+
+            WeClearedTargetVerifyRequiredBit = TRUE;
         }
 
         //
@@ -1179,35 +1326,49 @@ Return Value:
         Vcb = &VolDo->Vcb;
 
         //
-        //  Read in the boot sector, and have the read be the minumum size
-        //  needed.  We know we can wait.
+        //  Read sector zero directly from the target device.  The volume file
+        //  cache is not fully established yet during mount, and using CcMapData
+        //  here can turn a simple media probe into pageable work on an unwind
+        //  path.  A synchronous device read is the mount-time primitive Windows
+        //  filesystems use for this probe.
         //
 
-        //
-        //  We need to commute errors on CD so that CDFS will get its crack.  Audio
-        //  and even data media may not be universally readable on sector zero.
-        //
+        BootSectorLength = Geometry.BytesPerSector;
 
-        _SEH2_TRY {
+        if (BootSectorLength < sizeof(PACKED_BOOT_SECTOR)) {
+            BootSectorLength = sizeof(PACKED_BOOT_SECTOR);
+        }
 
-            FatReadVolumeFile( IrpContext,
-                               Vcb,
-                               0,                          // Starting Byte
-                               sizeof(PACKED_BOOT_SECTOR),
-                               &BootBcb,
-                               (PVOID *)&BootSector );
+        BootSector = FsRtlAllocatePoolWithTag( NonPagedPool,
+                                               BootSectorLength,
+                                               TAG_VERIFY_BOOTSECTOR );
 
-        } _SEH2_EXCEPT( Vpb->RealDevice->DeviceType == FILE_DEVICE_CD_ROM ?
-                  EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+        RtlZeroMemory( BootSector, BootSectorLength );
 
-              NOTHING;
-        } _SEH2_END;
+        Status = FatReadBootSectorForMount( TargetDeviceObject,
+                                            BootSectorLength,
+                                            BootSector );
+
+        if (!NT_SUCCESS( Status )) {
+
+            //
+            //  We need to commute errors on CD so that CDFS will get its crack.
+            //  Audio and even data media may not be universally readable on
+            //  sector zero.
+            //
+
+            if (Vpb->RealDevice->DeviceType == FILE_DEVICE_CD_ROM) {
+                Status = STATUS_UNRECOGNIZED_VOLUME;
+            }
+
+            try_return( Status );
+        }
 
         //
         //  Call a routine to check the boot sector to see if it is fat
         //
 
-        if (BootBcb == NULL || !FatIsBootSectorFat( BootSector)) {
+        if (!FatIsBootSectorFat( BootSector )) {
 
             DebugTrace(0, Dbg, "Not a Fat Volume\n", 0);
 
@@ -1314,6 +1475,26 @@ Return Value:
 
         if (Vcb->Bpb.Sectors != 0) { Vcb->Bpb.LargeSectors = 0; }
 
+        //
+        //  FatSetupAllocationSupport may need to know whether expensive
+        //  mount-time repair scans are warranted.  FatCheckDirtyBit runs
+        //  later after the allocation/cache state is built; seed the same
+        //  state here from the boot sector we already read directly.
+        //
+
+        if (IsBpbFat32(&BootSector->PackedBpb)) {
+
+            if (FlagOn(((PPACKED_BOOT_SECTOR_EX)BootSector)->CurrentHead,
+                       FAT_BOOT_SECTOR_DIRTY)) {
+
+                SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+            }
+
+        } else if (FlagOn(BootSector->CurrentHead, FAT_BOOT_SECTOR_DIRTY)) {
+
+            SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+        }
+
         if (IsBpbFat32(&BootSector->PackedBpb)) {
 
             CopyUchar4( &Vpb->SerialNumber, ((PPACKED_BOOT_SECTOR_EX)BootSector)->Id );
@@ -1342,13 +1523,6 @@ Return Value:
                            BootSector,
                            0x24 );
         }
-
-        //
-        //  Now unpin the boot sector, so when we set up allocation eveything
-        //  works.
-        //
-
-        FatUnpinBcb( IrpContext, BootBcb );
 
         //
         //  Compute a number of fields for Vcb.AllocationSupport
@@ -1420,6 +1594,11 @@ Return Value:
                               &DirentBcb,
                               (PVBO)&ByteOffset );
 
+        DirentBcbToUnpin = DirentBcb;
+        if (DirentBcbToUnpin != NULL) {
+            DirentBcbAcquired = TRUE;
+        }
+
         if (Dirent != NULL) {
 
             UCHAR OemBuffer[11];
@@ -1469,6 +1648,12 @@ Return Value:
         } else {
 
             Vpb->VolumeLabelLength = 0;
+        }
+
+        if (DirentBcbAcquired) {
+            FatUnpinBcb( IrpContext, DirentBcbToUnpin );
+            DirentBcb = NULL;
+            DirentBcbAcquired = FALSE;
         }
 
         //
@@ -1555,6 +1740,9 @@ Return Value:
             NT_ASSERT( !FlagOn( OldVcb->VcbState, VCB_STATE_FLAG_VPB_MUST_BE_FREED ) );
 
             FatSetVcbCondition( OldVcb, VcbGood);
+            OldVpb->DeviceObject = (PDEVICE_OBJECT)CONTAINING_RECORD( OldVcb,
+                                                                       VOLUME_DEVICE_OBJECT,
+                                                                       Vcb );
             OldVpb->RealDevice = Vpb->RealDevice;
             ClearFlag( OldVcb->VcbState, VCB_STATE_VPB_NOT_ON_DEVICE);
 
@@ -1751,8 +1939,16 @@ Return Value:
 
         DebugUnwind( FatMountVolume );
 
-        FatUnpinBcb( IrpContext, BootBcb );
-        FatUnpinBcb( IrpContext, DirentBcb );
+        if (BootSector != NULL) {
+            ExFreePoolWithTag( BootSector, TAG_VERIFY_BOOTSECTOR );
+            BootSector = NULL;
+        }
+
+        if (DirentBcbAcquired) {
+            FatUnpinBcb( IrpContext, DirentBcbToUnpin );
+            DirentBcb = NULL;
+            DirentBcbAcquired = FALSE;
+        }
 
         //
         //  Check if a volume was mounted.  If not then we need to
@@ -1797,6 +1993,20 @@ Return Value:
                                      OldVcb,
                                      TRUE );
             }
+
+            if (DoARemount && !_SEH2_AbnormalTermination() && OldVcb != NULL && OldVpb != NULL) {
+
+                KIRQL SavedIrql;
+
+                IoAcquireVpbSpinLock( &SavedIrql );
+
+                OldVpb->DeviceObject = (PDEVICE_OBJECT)CONTAINING_RECORD( OldVcb,
+                                                                           VOLUME_DEVICE_OBJECT,
+                                                                           Vcb );
+                OldVpb->RealDevice->Vpb = OldVpb;
+
+                IoReleaseVpbSpinLock( SavedIrql );
+            }
         }
 
         if ( WeClearedVerifyRequiredBit == TRUE ) {
@@ -1804,7 +2014,16 @@ Return Value:
             SetFlag(RealDevice->Flags, DO_VERIFY_VOLUME);
         }
 
-        FatReleaseGlobal( IrpContext );
+        if ( WeClearedTargetVerifyRequiredBit == TRUE ) {
+
+            SetFlag(TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
+        }
+
+        if (AcquiredGlobal) {
+
+            FatReleaseGlobal( IrpContext );
+            AcquiredGlobal = FALSE;
+        }
 
         DebugTrace(-1, Dbg, "FatMountVolume -> %08lx\n", Status);
     } _SEH2_END;
@@ -2900,12 +3119,25 @@ Return Value:
         Status = FatMoveFile( IrpContext, Irp );
         break;
 
+#ifdef __REACTOS__
+    case FSCTL_FAT_TRIM_FREE_SPACE:
+        Status = FatTrimFreeSpace( IrpContext, Irp );
+        break;
+#endif
+
     case FSCTL_ALLOW_EXTENDED_DASD_IO:
         Status = FatAllowExtendedDasdIo( IrpContext, Irp );
         break;
 
     case FSCTL_MARK_HANDLE:
         Status = FatMarkHandle( IrpContext, Irp );
+        break;
+
+    case FSCTL_GET_REPARSE_POINT:
+        Irp->IoStatus.Information = 0;
+        Status = IrpSp->Parameters.FileSystemControl.OutputBufferLength ?
+                 STATUS_NOT_A_REPARSE_POINT : STATUS_INVALID_USER_BUFFER;
+        FatCompleteRequest( IrpContext, Irp, Status );
         break;
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
@@ -4003,6 +4235,16 @@ Return Value:
     IrpSp = IoGetCurrentIrpStackLocation( Irp );
 
     //
+    //  Make sure the output buffer is large enough and then initialize
+    //  the answer to be that the volume isn't dirty.
+    //
+
+    if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    //
     //  Get a pointer to the output buffer.  Look at the system buffer field in the
     //  irp first.  Then the Irp Mdl.
     //
@@ -4016,26 +4258,13 @@ Return Value:
         VolumeState = MmGetSystemAddressForMdlSafe( Irp->MdlAddress, LowPagePriority | MdlMappingNoExecute );
 
         if (VolumeState == NULL) {
-
             FatCompleteRequest( IrpContext, Irp, STATUS_INSUFFICIENT_RESOURCES );
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
     } else {
-
         FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_USER_BUFFER );
         return STATUS_INVALID_USER_BUFFER;
-    }
-
-    //
-    //  Make sure the output buffer is large enough and then initialize
-    //  the answer to be that the volume isn't dirty.
-    //
-
-    if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
-
-        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
-        return STATUS_INVALID_PARAMETER;
     }
 
     *VolumeState = 0;
@@ -5219,7 +5448,8 @@ Return Value:
                                       EndingCluster + 2 - 1,
                                       FALSE,
                                       NULL,
-                                      (PULONG)&OutputBuffer->Buffer[0] );
+                                      (PULONG)&OutputBuffer->Buffer[0],
+                                      FALSE );
             }
 
         } _SEH2_EXCEPT( Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH ) {
@@ -5997,8 +6227,11 @@ Return Value:
             //  apart the allocator).
             //
 
-            (VOID)FatAcquireExclusiveFcb( IrpContext, FcbOrDcb );
-            FcbAcquired = TRUE;
+            FcbAcquired = FatAcquireExclusiveFcb( IrpContext, FcbOrDcb );
+
+            if (!FcbAcquired) {
+                try_return( Status = STATUS_CANT_WAIT );
+            }
 
             FatVerifyFcb( IrpContext, FcbOrDcb );
 
@@ -6058,8 +6291,11 @@ Return Value:
 
             if (FcbAcquired == FALSE) {
 
-                (VOID)FatAcquireExclusiveFcb( IrpContext, FcbOrDcb );
-                FcbAcquired = TRUE;
+                FcbAcquired = FatAcquireExclusiveFcb( IrpContext, FcbOrDcb );
+
+                if (!FcbAcquired) {
+                    try_return( Status = STATUS_CANT_WAIT );
+                }
 
                 FatVerifyFcb( IrpContext, FcbOrDcb );
             }
@@ -7018,6 +7254,171 @@ Return Value:
 }
 
 
+#ifdef __REACTOS__
+
+#define FAT_TRIM_RANGES 64
+
+typedef struct _FAT_TRIM_REQUEST {
+
+    DEVICE_MANAGE_DATA_SET_ATTRIBUTES Head;
+    DEVICE_DATA_SET_RANGE Ranges[FAT_TRIM_RANGES];
+
+} FAT_TRIM_REQUEST, *PFAT_TRIM_REQUEST;
+
+static
+NTSTATUS
+FatSendTrim (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PVCB Vcb,
+    _Inout_ PFAT_TRIM_REQUEST Trim,
+    _In_ ULONG Count
+    )
+{
+    RtlZeroMemory( &Trim->Head, sizeof(Trim->Head) );
+    Trim->Head.Size = sizeof(Trim->Head);
+    Trim->Head.Action = DeviceDsmAction_Trim;
+    Trim->Head.Flags = DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED;
+    Trim->Head.DataSetRangesOffset = FIELD_OFFSET( FAT_TRIM_REQUEST, Ranges );
+    Trim->Head.DataSetRangesLength = Count * sizeof(DEVICE_DATA_SET_RANGE);
+
+    return FatPerformDevIoCtrl( IrpContext,
+                                IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+                                Vcb->TargetDeviceObject,
+                                Trim,
+                                sizeof(*Trim),
+                                NULL,
+                                0,
+                                FALSE,
+                                TRUE,
+                                NULL );
+}
+
+//
+//  PawOS: tells the drive which clusters in the given range are free (TRIM), for the
+//  Disk Defragmenter. The drive may forget what is in them, so nobody can be allowed to
+//  take one of them meanwhile: that is what holding ChangeBitMapResource exclusive is for,
+//  everybody who takes or frees clusters has it shared until the FAT is up to date.
+//
+
+NTSTATUS
+FatTrimFreeSpace (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    FAT_ENUMERATION_CONTEXT Context = {0};
+    NTSTATUS Status = STATUS_SUCCESS;
+    PFAT_TRIM_REQUEST Trim;
+    FAT_TRIM_FREE_SPACE In;
+    ULONG Cluster, End, FatEntry, Ranges = 0, Run = 0, Told = 0;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
+        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS ) ||
+        (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(In)) ||
+        (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG))) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    In = *(PFAT_TRIM_FREE_SPACE)Irp->AssociatedIrp.SystemBuffer;
+
+    if ((In.ClusterCount == 0) || (In.ClusterCount > FAT_TRIM_MAX_CLUSTERS) ||
+        (In.StartingLcn >= Vcb->AllocationSupport.NumberOfClusters) ||
+        (In.ClusterCount > Vcb->AllocationSupport.NumberOfClusters - In.StartingLcn)) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+
+    Trim = FsRtlAllocatePoolWithTag( NonPagedPoolNx, sizeof(*Trim), TAG_DEFRAG_BUFFER );
+
+    (VOID)FatAcquireSharedVcb( IrpContext, Vcb );
+
+    _SEH2_TRY {
+
+        FatVerifyVcb( IrpContext, Vcb );
+
+        ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
+
+        _SEH2_TRY {
+
+            End = In.StartingLcn + In.ClusterCount + 2;
+
+            for (Cluster = In.StartingLcn + 2; Cluster <= End; Cluster++) {
+
+                FatEntry = FAT_CLUSTER_LAST;
+
+                if (Cluster < End) {
+
+                    FatLookupFatEntry( IrpContext, Vcb, Cluster, &FatEntry, &Context );
+                }
+
+                if (FatEntry == FAT_CLUSTER_AVAILABLE) {
+
+                    Run += 1;
+                    continue;
+                }
+
+                if (Run != 0) {
+
+                    Trim->Ranges[Ranges].StartingOffset = FatGetLboFromIndex( Vcb, Cluster - Run );
+                    Trim->Ranges[Ranges].LengthInBytes = (ULONGLONG)Run << Vcb->AllocationSupport.LogOfBytesPerCluster;
+                    Ranges += 1;
+                    Told += Run;
+                    Run = 0;
+                }
+
+                if ((Ranges == FAT_TRIM_RANGES) || ((Cluster == End) && (Ranges != 0))) {
+
+                    Status = FatSendTrim( IrpContext, Vcb, Trim, Ranges );
+                    Ranges = 0;
+
+                    if (!NT_SUCCESS( Status )) {
+                        break;
+                    }
+                }
+            }
+
+        } _SEH2_FINALLY {
+
+            FatUnpinBcb( IrpContext, Context.Bcb );
+            ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
+        } _SEH2_END;
+
+    } _SEH2_FINALLY {
+
+        FatReleaseVcb( IrpContext, Vcb );
+        ExFreePool( Trim );
+    } _SEH2_END;
+
+    if (NT_SUCCESS( Status )) {
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = Told;
+        Irp->IoStatus.Information = sizeof(ULONG);
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+#endif
+
+
 NTSTATUS
 FatAllowExtendedDasdIo(
     IN PIRP_CONTEXT IrpContext,
@@ -7165,7 +7566,7 @@ Return Value:
 
     RtlZeroMemory( RetrievalPointerBase, BufferLength );
 
-    try {
+    _SEH2_TRY {
 
         FatAcquireSharedVcb(IrpContext, Vcb);
         FatQuickVerifyVcb(IrpContext, Vcb);
@@ -7173,11 +7574,11 @@ Return Value:
         RetrievalPointerBase->FileAreaOffset.QuadPart = Vcb->AllocationSupport.FileAreaLbo >> Vcb->AllocationSupport.LogOfBytesPerSector;
         Irp->IoStatus.Information = sizeof( RETRIEVAL_POINTER_BASE );
 
-    } finally {
+    } _SEH2_FINALLY {
 
         FatReleaseVcb(IrpContext, Vcb);
 
-    }
+    } _SEH2_END;
 
     FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
 
@@ -7271,7 +7672,7 @@ Return Value:
 
     RtlZeroMemory( BootAreaInfo, BufferLength );
 
-    try {
+    _SEH2_TRY {
 
         FatAcquireSharedVcb(IrpContext, Vcb);
         FatQuickVerifyVcb(IrpContext, Vcb);
@@ -7289,10 +7690,10 @@ Return Value:
 
         Irp->IoStatus.Information = sizeof( BOOT_AREA_INFO );
 
-    } finally {
+    } _SEH2_FINALLY {
 
         FatReleaseVcb(IrpContext, Vcb);
-    }
+    } _SEH2_END;
 
     FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
     return STATUS_SUCCESS;
@@ -7761,7 +8162,7 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
 
-    try {
+    _SEH2_TRY {
 
         //
         //  Acquire the FCB exclusively to synchronize with coherency flush
@@ -7796,12 +8197,12 @@ Return Value:
 
         try_exit: NOTHING;
 
-    } finally {
+    } _SEH2_FINALLY {
 
         if (FcbAcquired) {
             FatReleaseFcb( IrpContext, Fcb );
         }
-    }
+    } _SEH2_END;
 
     //
     //  Complete the irp if we terminated normally.
@@ -8187,4 +8588,3 @@ FatSetZeroOnDeallocate (
     return Status;
 }
 #endif
-

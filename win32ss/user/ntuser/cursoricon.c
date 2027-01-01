@@ -252,7 +252,7 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
 
     /* Clip cursor position */
     if (!CurInfo->bClipped)
-        rcClip = DesktopWindow->rcClient;
+        rcClip = DesktopWindow->rcWindow;
     else
         rcClip = CurInfo->rcClip;
 
@@ -260,6 +260,15 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
     if (x < rcClip.left)    x = rcClip.left;
     if (y >= rcClip.bottom) y = rcClip.bottom - 1;
     if (y < rcClip.top)     y = rcClip.top;
+
+    /* Stay where a monitor shows it */
+    pt.x = x;
+    pt.y = y;
+    if (UserMovePointToMonitor(&pt))
+    {
+        x = pt.x;
+        y = pt.y;
+    }
 
     /* Nothing to do if position did not actually change */
     if (x == gpsi->ptCursor.x && y == gpsi->ptCursor.y)
@@ -1021,10 +1030,7 @@ NtUserGetClipCursor(
     }
     else
     {
-        Rect.left = 0;
-        Rect.top = 0;
-        Rect.right = UserGetSystemMetrics(SM_CXSCREEN);
-        Rect.bottom = UserGetSystemMetrics(SM_CYSCREEN);
+        Rect = gpsi->rcScreenReal;
     }
 
     Status = MmCopyToCaller(lpRect, &Rect, sizeof(RECT));
@@ -1949,6 +1955,7 @@ NoAlpha:
                                NULL,
                                NULL,
                                NULL,
+                               COLORONCOLOR,
                                rop4);
 
         EXLATEOBJ_vCleanup(&exlo);
@@ -1979,6 +1986,7 @@ NoAlpha:
                                    NULL,
                                    NULL,
                                    NULL,
+                                   COLORONCOLOR,
                                    rop4);
 
             EXLATEOBJ_vCleanup(&exlo);
@@ -2008,6 +2016,7 @@ NoAlpha:
                                    NULL,
                                    NULL,
                                    NULL,
+                                   COLORONCOLOR,
                                    rop4);
 
             EXLATEOBJ_vCleanup(&exlo);

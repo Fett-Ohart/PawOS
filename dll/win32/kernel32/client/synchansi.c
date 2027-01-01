@@ -39,9 +39,11 @@ CreateWaitableTimerExA(IN LPSECURITY_ATTRIBUTES lpTimerAttributes OPTIONAL,
                        IN DWORD dwDesiredAccess)
 {
     ConvertAnsiToUnicodePrologue
-    if (!lpTimerName) return CreateWaitableTimerExW(lpTimerAttributes, NULL, dwFlags, dwDesiredAccess);
+    if (!lpTimerName)
+        return CreateWaitableTimerExW(lpTimerAttributes, NULL, dwFlags, dwDesiredAccess);
     ConvertAnsiToUnicodeBody(lpTimerName)
-    if (NT_SUCCESS(Status)) return CreateWaitableTimerExW(lpTimerAttributes, UnicodeCache->Buffer, dwFlags, dwDesiredAccess);
+    if (NT_SUCCESS(Status))
+        return CreateWaitableTimerExW(lpTimerAttributes, UnicodeCache->Buffer, dwFlags, dwDesiredAccess);
     ConvertAnsiToUnicodeEpilogue
 }
 

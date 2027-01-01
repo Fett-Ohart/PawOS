@@ -10,6 +10,28 @@
 
 #include "afd.h"
 
+#ifdef _WIN64
+/* SOCK_SHARED_INFO holds one window handle, which is 4 bytes in 32-bit programs.
+ * Everything before it has the same layout, everything after it moves up. */
+#define SHARED_INFO32_WINDOW  RTL_SIZEOF_THROUGH_FIELD(SOCK_SHARED_INFO, SocketLastError)
+#define SHARED_INFO32_REST    (SHARED_INFO32_WINDOW + sizeof(ULONG))
+#define SHARED_INFO_REST      FIELD_OFFSET(SOCK_SHARED_INFO, Unknown)
+#define SHARED_INFO_REST_SIZE (RTL_SIZEOF_THROUGH_FIELD(SOCK_SHARED_INFO, WSRemoteAddress) - SHARED_INFO_REST)
+#define SHARED_INFO32_SIZE    (SHARED_INFO32_REST + SHARED_INFO_REST_SIZE)
+
+static VOID
+CopySharedInfoTo32(PUCHAR Target, const SOCK_SHARED_INFO *Source)
+{
+    ULONG Window = HandleToULong(Source->hWnd);
+
+    RtlCopyMemory(Target, Source, SHARED_INFO32_WINDOW);
+    RtlCopyMemory(Target + SHARED_INFO32_WINDOW, &Window, sizeof(Window));
+    RtlCopyMemory(Target + SHARED_INFO32_REST,
+                  (const UCHAR *)Source + SHARED_INFO_REST,
+                  SHARED_INFO_REST_SIZE);
+}
+#endif
+
 NTSTATUS NTAPI
 AfdGetContext( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                PIO_STACK_LOCATION IrpSp ) {
@@ -22,6 +44,14 @@ AfdGetContext( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp) && ContextSize == SHARED_INFO32_SIZE)
+    {
+        CopySharedInfoTo32(Irp->UserBuffer, &FCB->SharedData);
+        Status = STATUS_SUCCESS;
+    }
+    else
+#endif
     if (ContextSize == sizeof(FCB->SharedData))
     {
         RtlCopyMemory(Irp->UserBuffer,

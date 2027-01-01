@@ -6,7 +6,7 @@
  */
 
 #include <gdi32_vista.h>
-#include <d3dkmddi.h>
+#include <d3dkmthk.h>
 #include <winuser.h>
 
 /*
@@ -41,9 +41,18 @@ typedef struct _D3DKMT_QUERYVIDEOMEMORYINFO
 #define D3DKMT_EMU_DEVICE_TAG   0x0de00000u
 #define D3DKMT_EMU_INDEX_MASK   0x0000ffffu
 
-#define D3DKMT_EMU_MAX_ADAPTERS 16
-#define D3DKMT_EMU_MAX_DEVICES  64
+/*
+ * The emulated handles carry a 1-based slot number in their low 16 bits, so
+ * both tables can hold up to D3DKMT_EMU_INDEX_MASK entries. The slots live in
+ * chunks that are allocated the first time they are needed: a process can
+ * keep an adapter open for every wined3d object it holds, and there is no
+ * small per-process limit on real Windows.
+ */
+#define D3DKMT_EMU_CHUNK_SLOTS  256
+#define D3DKMT_EMU_MAX_SLOTS    D3DKMT_EMU_INDEX_MASK
+#define D3DKMT_EMU_MAX_CHUNKS   ((D3DKMT_EMU_MAX_SLOTS + D3DKMT_EMU_CHUNK_SLOTS - 1) / D3DKMT_EMU_CHUNK_SLOTS)
 
+/* Both slot types start with the InUse field */
 typedef struct _D3DKMT_EMU_ADAPTER
 {
     LONG InUse;
@@ -57,27 +66,99 @@ typedef struct _D3DKMT_EMU_DEVICE
     D3DKMT_HANDLE hAdapter;
 } D3DKMT_EMU_DEVICE;
 
-static D3DKMT_EMU_ADAPTER D3DKMTEmuAdapters[D3DKMT_EMU_MAX_ADAPTERS];
-static D3DKMT_EMU_DEVICE D3DKMTEmuDevices[D3DKMT_EMU_MAX_DEVICES];
+static PVOID D3DKMTEmuAdapterChunks[D3DKMT_EMU_MAX_CHUNKS];
+static PVOID D3DKMTEmuDeviceChunks[D3DKMT_EMU_MAX_CHUNKS];
+
+/* Returns the in-use slot that a handle refers to, or NULL */
+static
+PVOID
+D3DKMTEmuLookupSlot(
+    _In_ PVOID* Chunks,
+    _In_ SIZE_T SlotSize,
+    _In_ ULONG Tag,
+    _In_ D3DKMT_HANDLE hObject)
+{
+    ULONG Index;
+    PUCHAR Chunk;
+    PLONG InUse;
+
+    if ((hObject & ~D3DKMT_EMU_INDEX_MASK) != Tag)
+        return NULL;
+
+    Index = hObject & D3DKMT_EMU_INDEX_MASK;
+    if (Index == 0)
+        return NULL;
+    Index--;
+
+    Chunk = Chunks[Index / D3DKMT_EMU_CHUNK_SLOTS];
+    if (!Chunk)
+        return NULL;
+
+    InUse = (PLONG)(Chunk + (Index % D3DKMT_EMU_CHUNK_SLOTS) * SlotSize);
+    if (!*InUse)
+        return NULL;
+
+    return InUse;
+}
+
+/* Claims a free slot and returns its handle, or 0 when all are taken */
+static
+D3DKMT_HANDLE
+D3DKMTEmuAllocateSlot(
+    _In_ PVOID* Chunks,
+    _In_ SIZE_T SlotSize,
+    _In_ ULONG Tag,
+    _Out_ PVOID* Slot)
+{
+    ULONG Index;
+    PUCHAR Chunk, NewChunk;
+    PLONG InUse;
+
+    for (Index = 0; Index < D3DKMT_EMU_MAX_SLOTS; Index++)
+    {
+        Chunk = Chunks[Index / D3DKMT_EMU_CHUNK_SLOTS];
+        if (!Chunk)
+        {
+            NewChunk = HeapAlloc(GetProcessHeap(),
+                                 HEAP_ZERO_MEMORY,
+                                 D3DKMT_EMU_CHUNK_SLOTS * SlotSize);
+            if (!NewChunk)
+                return 0;
+
+            Chunk = InterlockedCompareExchangePointer(&Chunks[Index / D3DKMT_EMU_CHUNK_SLOTS],
+                                                      NewChunk,
+                                                      NULL);
+            if (Chunk)
+            {
+                /* Another thread added this chunk first */
+                HeapFree(GetProcessHeap(), 0, NewChunk);
+            }
+            else
+            {
+                Chunk = NewChunk;
+            }
+        }
+
+        InUse = (PLONG)(Chunk + (Index % D3DKMT_EMU_CHUNK_SLOTS) * SlotSize);
+        if (InterlockedCompareExchange(InUse, 1, 0) == 0)
+        {
+            *Slot = InUse;
+            return Tag | (Index + 1);
+        }
+    }
+
+    return 0;
+}
 
 static
 D3DKMT_EMU_ADAPTER*
 D3DKMTEmuGetAdapter(
     _In_ D3DKMT_HANDLE hAdapter)
 {
-    ULONG Index;
-
-    if ((hAdapter & ~D3DKMT_EMU_INDEX_MASK) != D3DKMT_EMU_ADAPTER_TAG)
-        return NULL;
-
-    Index = hAdapter & D3DKMT_EMU_INDEX_MASK;
-    if (Index == 0 || Index > D3DKMT_EMU_MAX_ADAPTERS)
-        return NULL;
-
-    if (!D3DKMTEmuAdapters[Index - 1].InUse)
-        return NULL;
-
-    return &D3DKMTEmuAdapters[Index - 1];
+    return D3DKMTEmuLookupSlot(D3DKMTEmuAdapterChunks,
+                               sizeof(D3DKMT_EMU_ADAPTER),
+                               D3DKMT_EMU_ADAPTER_TAG,
+                               hAdapter);
 }
 
 static
@@ -85,19 +166,10 @@ D3DKMT_EMU_DEVICE*
 D3DKMTEmuGetDevice(
     _In_ D3DKMT_HANDLE hDevice)
 {
-    ULONG Index;
-
-    if ((hDevice & ~D3DKMT_EMU_INDEX_MASK) != D3DKMT_EMU_DEVICE_TAG)
-        return NULL;
-
-    Index = hDevice & D3DKMT_EMU_INDEX_MASK;
-    if (Index == 0 || Index > D3DKMT_EMU_MAX_DEVICES)
-        return NULL;
-
-    if (!D3DKMTEmuDevices[Index - 1].InUse)
-        return NULL;
-
-    return &D3DKMTEmuDevices[Index - 1];
+    return D3DKMTEmuLookupSlot(D3DKMTEmuDeviceChunks,
+                               sizeof(D3DKMT_EMU_DEVICE),
+                               D3DKMT_EMU_DEVICE_TAG,
+                               hDevice);
 }
 
 static
@@ -106,19 +178,20 @@ D3DKMTEmuOpenAdapter(
     _In_ const LUID* AdapterLuid,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId)
 {
-    ULONG Index;
+    D3DKMT_EMU_ADAPTER* Adapter;
+    D3DKMT_HANDLE hAdapter;
 
-    for (Index = 0; Index < D3DKMT_EMU_MAX_ADAPTERS; Index++)
-    {
-        if (InterlockedCompareExchange(&D3DKMTEmuAdapters[Index].InUse, 1, 0) == 0)
-        {
-            D3DKMTEmuAdapters[Index].AdapterLuid = *AdapterLuid;
-            D3DKMTEmuAdapters[Index].VidPnSourceId = VidPnSourceId;
-            return D3DKMT_EMU_ADAPTER_TAG | (Index + 1);
-        }
-    }
+    hAdapter = D3DKMTEmuAllocateSlot(D3DKMTEmuAdapterChunks,
+                                     sizeof(D3DKMT_EMU_ADAPTER),
+                                     D3DKMT_EMU_ADAPTER_TAG,
+                                     (PVOID*)&Adapter);
+    if (!hAdapter)
+        return 0;
 
-    return 0;
+    Adapter->AdapterLuid = *AdapterLuid;
+    Adapter->VidPnSourceId = VidPnSourceId;
+
+    return hAdapter;
 }
 
 /* fake LUID */
@@ -132,11 +205,41 @@ D3DKMTEmuMakeLuid(
     AdapterLuid->LowPart = VidPnSourceId + 1;
 }
 
+/* Cards whose driver takes jobs are opened for real, the others are emulated. */
+static
+BOOL
+D3DKMTIsRenderAdapter(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    D3DKMT_QUERYADAPTERINFO Query;
+    UINT AdapterType = 0; /* D3DKMT_ADAPTERTYPE */
+
+    ZeroMemory(&Query, sizeof(Query));
+    Query.hAdapter = hAdapter;
+    Query.Type = 15; /* KMTQAITYPE_ADAPTERTYPE, Windows 8 */
+    Query.pPrivateDriverData = &AdapterType;
+    Query.PrivateDriverDataSize = sizeof(AdapterType);
+
+    return NT_SUCCESS(NtGdiDdDDIQueryAdapterInfo(&Query)) && (AdapterType & 1); /* RenderSupported */
+}
+
+static
+VOID
+D3DKMTCloseRealAdapter(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    D3DKMT_CLOSEADAPTER Close;
+
+    Close.hAdapter = hAdapter;
+    NtGdiDdDDICloseAdapter(&Close);
+}
+
 /* Not just a syscall even in wine. */
 NTSTATUS
 WINAPI
 D3DKMTOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1)
 {
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Real;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId = 0;
     DISPLAY_DEVICEW DisplayDevice;
     D3DKMT_HANDLE hAdapter;
@@ -145,6 +248,17 @@ D3DKMTOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
+
+    Real = *unnamedParam1;
+    if (NT_SUCCESS(NtGdiDdDDIOpenAdapterFromGdiDisplayName(&Real)))
+    {
+        if (D3DKMTIsRenderAdapter(Real.hAdapter))
+        {
+            *unnamedParam1 = Real;
+            return STATUS_SUCCESS;
+        }
+        D3DKMTCloseRealAdapter(Real.hAdapter);
+    }
 
     /* Locate the GDI display device with this name to obtain its index, which
        doubles as the VidPN source ID */
@@ -190,6 +304,14 @@ D3DKMTOpenAdapterFromLuid(_Inout_ CONST D3DKMT_OPENADAPTERFROMLUID* unnamedParam
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
+    if (unnamedParam1->AdapterLuid.HighPart != 0x524f5300 &&
+        NT_SUCCESS(NtGdiDdDDIOpenAdapterFromLuid(Desc)))
+    {
+        if (D3DKMTIsRenderAdapter(Desc->hAdapter))
+            return STATUS_SUCCESS;
+        D3DKMTCloseRealAdapter(Desc->hAdapter);
+    }
+
     /* Recover the source ID for LUIDs we minted ourselves; anything else is a
        caller-allocated LUID, for which the primary output is the best match. */
     if (unnamedParam1->AdapterLuid.HighPart == 0x524f5300 &&
@@ -221,13 +343,13 @@ D3DKMTCloseAdapter(_In_ const D3DKMT_CLOSEADAPTER* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDICloseAdapter(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
+    /* Our own handles never reach the kernel: dxgkrnl doesn't know them */
     Adapter = D3DKMTEmuGetAdapter(unnamedParam1->hAdapter);
     if (!Adapter)
-        return STATUS_INVALID_PARAMETER;
+    {
+        Status = NtGdiDdDDICloseAdapter(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     InterlockedExchange(&Adapter->InUse, 0);
 
@@ -238,38 +360,37 @@ NTSTATUS
 WINAPI
 D3DKMTCreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
 {
+    D3DKMT_EMU_DEVICE* Device;
+    D3DKMT_HANDLE hDevice;
     NTSTATUS Status;
-    ULONG Index;
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDICreateDevice(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
     if (!D3DKMTEmuGetAdapter(unnamedParam1->hAdapter))
-        return STATUS_INVALID_PARAMETER;
-
-    for (Index = 0; Index < D3DKMT_EMU_MAX_DEVICES; Index++)
     {
-        if (InterlockedCompareExchange(&D3DKMTEmuDevices[Index].InUse, 1, 0) == 0)
-        {
-            D3DKMTEmuDevices[Index].hAdapter = unnamedParam1->hAdapter;
-
-            unnamedParam1->hDevice = D3DKMT_EMU_DEVICE_TAG | (Index + 1);
-            unnamedParam1->pCommandBuffer = NULL;
-            unnamedParam1->CommandBufferSize = 0;
-            unnamedParam1->pAllocationList = NULL;
-            unnamedParam1->AllocationListSize = 0;
-            unnamedParam1->pPatchLocationList = NULL;
-            unnamedParam1->PatchLocationListSize = 0;
-
-            return STATUS_SUCCESS;
-        }
+        Status = NtGdiDdDDICreateDevice(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
     }
 
-    return STATUS_INSUFFICIENT_RESOURCES;
+    hDevice = D3DKMTEmuAllocateSlot(D3DKMTEmuDeviceChunks,
+                                    sizeof(D3DKMT_EMU_DEVICE),
+                                    D3DKMT_EMU_DEVICE_TAG,
+                                    (PVOID*)&Device);
+    if (!hDevice)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Device->hAdapter = unnamedParam1->hAdapter;
+
+    unnamedParam1->hDevice = hDevice;
+    unnamedParam1->pCommandBuffer = NULL;
+    unnamedParam1->CommandBufferSize = 0;
+    unnamedParam1->pAllocationList = NULL;
+    unnamedParam1->AllocationListSize = 0;
+    unnamedParam1->pPatchLocationList = NULL;
+    unnamedParam1->PatchLocationListSize = 0;
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -282,13 +403,12 @@ D3DKMTDestroyDevice(_In_ const D3DKMT_DESTROYDEVICE* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDIDestroyDevice(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
     Device = D3DKMTEmuGetDevice(unnamedParam1->hDevice);
     if (!Device)
-        return STATUS_INVALID_PARAMETER;
+    {
+        Status = NtGdiDdDDIDestroyDevice(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     InterlockedExchange(&Device->InUse, 0);
 
@@ -304,16 +424,15 @@ D3DKMTSetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDISetVidPnSourceOwner(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
+    if (!D3DKMTEmuGetDevice(unnamedParam1->hDevice))
+    {
+        Status = NtGdiDdDDISetVidPnSourceOwner(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     /* A zero VidPnSourceCount releases ownership, which always succeeds. */
     if (unnamedParam1->VidPnSourceCount == 0)
         return STATUS_SUCCESS;
-
-    if (!D3DKMTEmuGetDevice(unnamedParam1->hDevice))
-        return STATUS_INVALID_PARAMETER;
 
     return STATUS_PROCEDURE_NOT_FOUND;
 }

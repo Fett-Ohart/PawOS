@@ -129,41 +129,44 @@ VOID DestroyFIBEs(
 
 
 UINT CountFIBs(PIP_INTERFACE IF) {
-    UINT FibCount = 0;
-    PLIST_ENTRY CurrentEntry;
-    PLIST_ENTRY NextEntry;
-    PFIB_ENTRY Current;
-
-    CurrentEntry = FIBListHead.Flink;
-    while (CurrentEntry != &FIBListHead) {
-        NextEntry = CurrentEntry->Flink;
-        Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Current->Router->Interface == IF)
-	    FibCount++;
-        CurrentEntry = NextEntry;
-    }
-
-    return FibCount;
+    return CopyFIBs(IF, NULL, 0);
 }
 
 
-UINT CopyFIBs( PIP_INTERFACE IF, PFIB_ENTRY Target ) {
+UINT CopyFIBs( PIP_INTERFACE IF, PIPROUTE_ENTRY Target, UINT Max )
+/*
+ * FUNCTION: Copies the routes of an interface
+ * ARGUMENTS:
+ *     IF     = Pointer to the interface
+ *     Target = Receives the routes, except for their interface index
+ *     Max    = How many fit there, no more are copied
+ * RETURNS:
+ *     How many routes the interface has now, may be more than Max
+ */
+{
     UINT FibCount = 0;
     PLIST_ENTRY CurrentEntry;
-    PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
+    KIRQL OldIrql;
 
-    CurrentEntry = FIBListHead.Flink;
-    while (CurrentEntry != &FIBListHead) {
-        NextEntry = CurrentEntry->Flink;
-	Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Current->Router->Interface == IF)
+    /* Routes come and go at any time, for instance when a VPN connects */
+    TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+    for (CurrentEntry = FIBListHead.Flink; CurrentEntry != &FIBListHead; CurrentEntry = CurrentEntry->Flink)
+    {
+        Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
+        if (Current->Router->Interface != IF)
+            continue;
+        if (FibCount < Max)
         {
-	    Target[FibCount] = *Current;
-	    FibCount++;
+            RtlCopyMemory(&Target[FibCount].Dest, &Current->NetworkAddress.Address, sizeof(Target->Dest));
+            RtlCopyMemory(&Target[FibCount].Mask, &Current->Netmask.Address, sizeof(Target->Mask));
+            RtlCopyMemory(&Target[FibCount].Gw, &Current->Router->Address.Address, sizeof(Target->Gw));
+            Target[FibCount].Metric1 = Current->Metric;
+            Target[FibCount].Type = TDI_ADDRESS_TYPE_IP;
         }
-        CurrentEntry = NextEntry;
+        FibCount++;
     }
+    TcpipReleaseSpinLock(&FIBLock, OldIrql);
 
     return FibCount;
 }
@@ -266,11 +269,12 @@ PFIB_ENTRY RouterAddRoute(
 }
 
 
-PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
+PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Interface)
 /*
  * FUNCTION: Finds a router to use to get to Destination
  * ARGUMENTS:
  *     Destination = Pointer to destination address (NULL means don't care)
+ *     Interface   = Interface the router must be reachable on (NULL means any)
  * RETURNS:
  *     Pointer to NCE for router, NULL if none was found
  * NOTES:
@@ -282,7 +286,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength;
+    UINT Length, BestLength = 0, MaskLength, BestMetric = 0;
+    BOOLEAN Usable, BestUsable = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -299,17 +304,32 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
         NCE   = Current->Router;
         State = NCE->State;
 
+        if (Interface != NULL && NCE->Interface != Interface) {
+            CurrentEntry = NextEntry;
+            continue;
+        }
+
 	Length = CommonPrefixLength(Destination, &Current->NetworkAddress);
 	MaskLength = AddrCountPrefixBits(&Current->Netmask);
 
 	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
 				  A2S(&NCE->Address), Length));
 
-	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
+	/* The most specific network wins, then the lowest metric. How well we know
+	 * the router only decides between equals: a router nobody used yet is
+	 * always "incomplete", and must still win for its own network */
+	Usable = !(State & NUD_STALE) && !(State & NUD_INCOMPLETE);
+	if (Length >= MaskLength &&
+	    (!BestNCE ||
+	     MaskLength > BestLength ||
+	     (MaskLength == BestLength &&
+	      (Current->Metric < BestMetric ||
+	       (Current->Metric == BestMetric && Usable && !BestUsable))))) {
 	    /* This seems to be a better router */
 	    BestNCE    = NCE;
-	    BestLength = Length;
+	    BestLength = MaskLength;
+	    BestMetric = Current->Metric;
+	    BestUsable = Usable;
 	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
 	}
 
@@ -352,6 +372,12 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
     PrintTree(RouteCache);
 #endif
 
+    if (AddrIsMulticast(Destination)) {
+	/* A group isn't behind a router. It is asked for on the network that leads to the outside */
+	NCE = RouterGetRoute(Destination, NULL);
+	return NBFindOrCreateNeighbor(NCE ? NCE->Interface : GetDefaultInterface(), Destination, FALSE);
+    }
+
     /* Check if the destination is on-link */
     Interface = FindOnLinkInterface(Destination);
     if (Interface) {
@@ -359,13 +385,79 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
 	NCE = NBFindOrCreateNeighbor(Interface, Destination, FALSE);
     } else {
 	/* Destination is not on any subnets we're on. Find a router to use */
-	NCE = RouterGetRoute(Destination);
+	NCE = RouterGetRoute(Destination, NULL);
     }
 
     if( NCE )
 	TI_DbgPrint(DEBUG_ROUTER,("Interface->MTU: %d\n", NCE->Interface->MTU));
 
     return NCE;
+}
+
+PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destination,
+                                                            PIP_INTERFACE Interface)
+/*
+ * FUNCTION: Locates an NCE describing the next hop to a destination, forced to
+ *           leave through a specific interface (IP_UNICAST_IF)
+ * ARGUMENTS:
+ *     Destination = Pointer to destination address to find a route to
+ *     Interface   = Interface the packet must be sent from
+ * RETURNS:
+ *     Pointer to NCE for the next hop, NULL if the destination cannot be
+ *     reached over this interface
+ * NOTES:
+ *     The NCE is referenced for the caller. The caller is responsible
+ *     for dereferencing it after use
+ */
+{
+    ASSERT(Interface != NULL);
+
+    /* A broadcast or an on-link destination is sent directly from the interface.
+     * Note that an interface without an address (netmask 0.0.0.0) treats every
+     * destination as on-link, which is what a DHCP client needs */
+    if (AddrIsUnspecified(Destination) ||
+        AddrIsMulticast(Destination) ||
+        Destination->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
+        AddrIsEqual(Destination, &Interface->Broadcast) ||
+        IsOnLinkInterface(Destination, Interface))
+    {
+        return NBFindOrCreateNeighbor(Interface, Destination, FALSE);
+    }
+
+    /* Otherwise the packet needs a router that lives on this interface */
+    return RouterGetRoute(Destination, Interface);
+}
+
+PNEIGHBOR_CACHE_ENTRY RouteGetRouteFromAddress(PIP_ADDRESS Destination,
+                                               PIP_ADDRESS Source)
+/*
+ * FUNCTION: Locates an NCE describing the next hop to a destination for a
+ *           socket that is bound to one of our own addresses
+ * ARGUMENTS:
+ *     Destination = Pointer to destination address to find a route to
+ *     Source      = Pointer to the address the socket is bound to
+ * RETURNS:
+ *     Pointer to NCE for the next hop, NULL if there is none or if the
+ *     source isn't an address of ours
+ */
+{
+    PIP_INTERFACE Interface, Target;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+
+    Interface = AddrLocateInterface(Source);
+    if (!Interface)
+        return NULL;
+
+    /* To ourselves the way is always the same, whatever address is used */
+    Target = AddrLocateInterface(Destination);
+    if (Interface == Loopback || FindOnLinkInterface(Destination) == Loopback ||
+        (Target && AddrIsEqual(&Target->Unicast, Destination)))
+    {
+        return RouteGetRouteToDestination(Destination);
+    }
+
+    NCE = RouteGetRouteToDestinationOnInterface(Destination, Interface);
+    return NCE ? NCE : RouteGetRouteToDestination(Destination);
 }
 
 VOID RouterRemoveRoutesForInterface(PIP_INTERFACE Interface)

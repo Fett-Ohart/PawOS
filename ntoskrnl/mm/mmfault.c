@@ -18,13 +18,123 @@
 
 extern MM_AVL_TABLE MiRosKernelVadRoot;
 
+typedef enum _MI_FAULT_WS_TYPE
+{
+    MiFaultWsNone,
+    MiFaultWsProcess,
+    MiFaultWsSystem,
+    MiFaultWsSession
+} MI_FAULT_WS_TYPE;
+
+typedef struct _MI_FAULT_WS_STATE
+{
+    MI_FAULT_WS_TYPE Type;
+    PEPROCESS Process;
+    PMMSUPPORT WorkingSet;
+    BOOLEAN Safe;
+    BOOLEAN Shared;
+} MI_FAULT_WS_STATE, *PMI_FAULT_WS_STATE;
+
+FORCEINLINE
+VOID
+MiUnlockWorkingSetForFault(
+    _Out_ PMI_FAULT_WS_STATE State)
+{
+#if defined(_M_ARM64) || defined(_M_AMD64)
+    PETHREAD Thread = PsGetCurrentThread();
+#endif
+
+    State->Type = MiFaultWsNone;
+    State->Process = NULL;
+    State->WorkingSet = NULL;
+    State->Safe = FALSE;
+    State->Shared = FALSE;
+
+#if defined(_M_ARM64) || defined(_M_AMD64)
+    if (!MM_ANY_WS_LOCK_HELD(Thread))
+        return;
+
+    if (Thread->OwnsProcessWorkingSetExclusive ||
+        Thread->OwnsProcessWorkingSetShared)
+    {
+        State->Type = MiFaultWsProcess;
+        State->Process = PsGetCurrentProcess();
+        MiUnlockProcessWorkingSetForFault(State->Process,
+                                          Thread,
+                                          &State->Safe,
+                                          &State->Shared);
+        return;
+    }
+
+    if (Thread->OwnsSystemWorkingSetExclusive ||
+        Thread->OwnsSystemWorkingSetShared)
+    {
+        State->Type = MiFaultWsSystem;
+        State->WorkingSet = &MmSystemCacheWs;
+        State->Shared = Thread->OwnsSystemWorkingSetShared;
+    }
+    else if (Thread->OwnsSessionWorkingSetExclusive ||
+             Thread->OwnsSessionWorkingSetShared)
+    {
+        State->Type = MiFaultWsSession;
+        State->WorkingSet = &MmSessionSpace->GlobalVirtualAddress->Vm;
+        State->Shared = Thread->OwnsSessionWorkingSetShared;
+    }
+    else
+    {
+        ASSERT(FALSE);
+        return;
+    }
+
+    if (State->Shared)
+        MiUnlockWorkingSetShared(Thread, State->WorkingSet);
+    else
+        MiUnlockWorkingSet(Thread, State->WorkingSet);
+#endif
+}
+
+FORCEINLINE
+VOID
+MiRelockWorkingSetForFault(
+    _In_ PMI_FAULT_WS_STATE State)
+{
+#if defined(_M_ARM64) || defined(_M_AMD64)
+    PETHREAD Thread = PsGetCurrentThread();
+
+    switch (State->Type)
+    {
+        case MiFaultWsNone:
+            return;
+
+        case MiFaultWsProcess:
+            MiLockProcessWorkingSetForFault(State->Process,
+                                            Thread,
+                                            State->Safe,
+                                            State->Shared);
+            return;
+
+        case MiFaultWsSystem:
+        case MiFaultWsSession:
+            if (State->Shared)
+                MiLockWorkingSetShared(Thread, State->WorkingSet);
+            else
+                MiLockWorkingSet(Thread, State->WorkingSet);
+            return;
+    }
+
+    ASSERT(FALSE);
+#else
+    UNREFERENCED_PARAMETER(State);
+#endif
+}
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 NTSTATUS
 NTAPI
 MmpAccessFault(KPROCESSOR_MODE Mode,
                ULONG_PTR Address,
-               BOOLEAN FromMdl,
+               BOOLEAN AddressSpaceLocked,
                ULONG FaultCode)
 {
     PMMSUPPORT AddressSpace;
@@ -67,7 +177,7 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
         AddressSpace = &PsGetCurrentProcess()->Vm;
     }
 
-    if (!FromMdl)
+    if (!AddressSpaceLocked)
     {
         MmLockAddressSpace(AddressSpace);
     }
@@ -76,7 +186,7 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
         MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, (PVOID)Address);
         if (MemoryArea == NULL || MemoryArea->DeleteInProgress)
         {
-            if (!FromMdl)
+            if (!AddressSpaceLocked)
             {
                 MmUnlockAddressSpace(AddressSpace);
             }
@@ -89,16 +199,16 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
             Status = MmAccessFaultSectionView(AddressSpace,
                                               MemoryArea,
                                               (PVOID)Address,
-                                              !FromMdl);
+                                              TRUE);
             break;
 #ifdef NEWCC
         case MEMORY_AREA_CACHE:
             // This code locks for itself to keep from having to break a lock
             // passed in.
-            if (!FromMdl)
+            if (!AddressSpaceLocked)
                 MmUnlockAddressSpace(AddressSpace);
-            Status = MmAccessFaultCacheSection(Mode, Address, FromMdl);
-            if (!FromMdl)
+            Status = MmAccessFaultCacheSection(Mode, Address, AddressSpaceLocked);
+            if (!AddressSpaceLocked)
                 MmLockAddressSpace(AddressSpace);
             break;
 #endif
@@ -110,7 +220,7 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
     while (Status == STATUS_MM_RESTART_OPERATION);
 
     DPRINT("Completed page fault handling\n");
-    if (!FromMdl)
+    if (!AddressSpaceLocked)
     {
         MmUnlockAddressSpace(AddressSpace);
     }
@@ -121,7 +231,7 @@ NTSTATUS
 NTAPI
 MmNotPresentFault(KPROCESSOR_MODE Mode,
                   ULONG_PTR Address,
-                  BOOLEAN FromMdl)
+                  BOOLEAN AddressSpaceLocked)
 {
     PMMSUPPORT AddressSpace;
     MEMORY_AREA* MemoryArea;
@@ -155,7 +265,7 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
         AddressSpace = &PsGetCurrentProcess()->Vm;
     }
 
-    if (!FromMdl)
+    if (!AddressSpaceLocked)
     {
         MmLockAddressSpace(AddressSpace);
     }
@@ -168,7 +278,7 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
         MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, (PVOID)Address);
         if (MemoryArea == NULL || MemoryArea->DeleteInProgress)
         {
-            if (!FromMdl)
+            if (!AddressSpaceLocked)
             {
                 MmUnlockAddressSpace(AddressSpace);
             }
@@ -181,16 +291,16 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
             Status = MmNotPresentFaultSectionView(AddressSpace,
                                                   MemoryArea,
                                                   (PVOID)Address,
-                                                  !FromMdl);
+                                                  TRUE);
             break;
 #ifdef NEWCC
         case MEMORY_AREA_CACHE:
             // This code locks for itself to keep from having to break a lock
             // passed in.
-            if (!FromMdl)
+            if (!AddressSpaceLocked)
                 MmUnlockAddressSpace(AddressSpace);
-            Status = MmNotPresentFaultCacheSection(Mode, Address, FromMdl);
-            if (!FromMdl)
+            Status = MmNotPresentFaultCacheSection(Mode, Address, AddressSpaceLocked);
+            if (!AddressSpaceLocked)
                 MmLockAddressSpace(AddressSpace);
             break;
 #endif
@@ -202,7 +312,7 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
     while (Status == STATUS_MM_RESTART_OPERATION);
 
     DPRINT("Completed page fault handling\n");
-    if (!FromMdl)
+    if (!AddressSpaceLocked)
     {
         MmUnlockAddressSpace(AddressSpace);
     }
@@ -215,16 +325,41 @@ VOID
 NTAPI
 MmRebalanceMemoryConsumersAndWait(VOID);
 
+/* Does what is written to this view end up in a file? The caller holds the
+ * working set lock, so the view stays. */
+static
+BOOLEAN
+MiIsWritableFileView(_In_ PMEMORY_AREA MemoryArea)
+{
+    PMM_SECTION_SEGMENT Segment;
+    ULONG Protection;
+
+    if (MemoryArea->Type != MEMORY_AREA_SECTION_VIEW)
+        return FALSE;
+
+    /* Without the bits for guard pages and caching */
+    Protection = MemoryArea->VadNode.u.VadFlags.Protection & MM_PROTECT_ACCESS;
+    if (Protection != MM_READWRITE && Protection != MM_EXECUTE_READWRITE)
+        return FALSE;
+
+    /* Not there yet while the view is being made */
+    Segment = MemoryArea->SectionData.Segment;
+    return Segment != NULL && FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT);
+}
+
 NTSTATUS
 NTAPI
-MmAccessFault(IN ULONG FaultCode,
-              IN PVOID Address,
-              IN KPROCESSOR_MODE Mode,
-              IN PVOID TrapInformation)
+MmAccessFaultEx(IN ULONG FaultCode,
+                IN PVOID Address,
+                IN KPROCESSOR_MODE Mode,
+                IN PVOID TrapInformation,
+                IN BOOLEAN AddressSpaceLocked)
 {
     PMMVAD Vad = NULL;
     NTSTATUS Status;
     BOOLEAN IsArm3Fault = FALSE;
+    BOOLEAN DirtiesFile = FALSE;
+    MI_FAULT_WS_STATE FaultWsState;
 
     /* Cute little hack for ROS */
     if ((ULONG_PTR)Address >= (ULONG_PTR)MmSystemRangeStart)
@@ -239,13 +374,16 @@ MmAccessFault(IN ULONG FaultCode,
 #endif
     }
 
+    MiUnlockWorkingSetForFault(&FaultWsState);
+
     /* Handle shared user page / page table, which don't have a VAD / MemoryArea */
     if ((PAGE_ALIGN(Address) == (PVOID)MM_SHARED_USER_DATA_VA) ||
         MI_IS_PAGE_TABLE_ADDRESS(Address))
     {
         /* This is an ARM3 fault */
         DPRINT("ARM3 fault %p\n", Address);
-        return MmArmAccessFault(FaultCode, Address, Mode, TrapInformation);
+        Status = MmArmAccessFault(FaultCode, Address, Mode, TrapInformation);
+        goto Exit;
     }
 
     /* Is there a ReactOS address space yet? */
@@ -274,6 +412,10 @@ MmAccessFault(IN ULONG FaultCode,
             {
                 IsArm3Fault = TRUE;
             }
+            else if (Vad != NULL)
+            {
+                DirtiesFile = MiIsWritableFileView((PMEMORY_AREA)Vad);
+            }
 
             MiUnlockProcessWorkingSetShared(PsGetCurrentProcess(), PsGetCurrentThread());
         }
@@ -288,20 +430,28 @@ MmAccessFault(IN ULONG FaultCode,
     {
         /* This is an ARM3 fault */
         DPRINT("ARM3 fault %p\n", Vad);
-        return MmArmAccessFault(FaultCode, Address, Mode, TrapInformation);
+        Status = MmArmAccessFault(FaultCode, Address, Mode, TrapInformation);
+        goto Exit;
     }
 
 Retry:
+    /* About to consume a page for a section view or the cache. Like the ARM3
+     * fault paths, leave the pager its reserve while memory is short -- here,
+     * before any lock is taken, unless the caller already holds the address
+     * space, which the pager may need to page out of it. */
+    if (!AddressSpaceLocked)
+        MmThrottleForPager(DirtiesFile);
+
     /* Keep same old ReactOS Behaviour */
     if (!MI_IS_NOT_PRESENT_FAULT(FaultCode))
     {
         /* Call access fault */
-        Status = MmpAccessFault(Mode, (ULONG_PTR)Address, TrapInformation ? FALSE : TRUE, FaultCode);
+        Status = MmpAccessFault(Mode, (ULONG_PTR)Address, AddressSpaceLocked, FaultCode);
     }
     else
     {
         /* Call not present */
-        Status = MmNotPresentFault(Mode, (ULONG_PTR)Address, TrapInformation ? FALSE : TRUE);
+        Status = MmNotPresentFault(Mode, (ULONG_PTR)Address, AddressSpaceLocked);
     }
 
     if (Status == STATUS_NO_MEMORY)
@@ -310,6 +460,21 @@ Retry:
         goto Retry;
     }
 
+Exit:
+    MiRelockWorkingSetForFault(&FaultWsState);
     return Status;
 }
 
+NTSTATUS
+NTAPI
+MmAccessFault(IN ULONG FaultCode,
+              IN PVOID Address,
+              IN KPROCESSOR_MODE Mode,
+              IN PVOID TrapInformation)
+{
+    return MmAccessFaultEx(FaultCode,
+                           Address,
+                           Mode,
+                           TrapInformation,
+                           TrapInformation ? FALSE : TRUE);
+}

@@ -28,6 +28,18 @@ CmpRemoveSecurityCellList(IN PHHIVE Hive,
     SecurityData = (PCM_KEY_SECURITY)HvGetCell(Hive, SecurityCell);
     if (!SecurityData) return;
 
+    /*
+     * Hives that an older PawOS made by copying keys (the first settings of every
+     * user) have links that still belong to the hive they came from. Nobody
+     * links back to such a block, so there is nothing to unlink.
+     */
+    if (!HvIsCellAllocated(Hive, SecurityData->Flink) ||
+        !HvIsCellAllocated(Hive, SecurityData->Blink))
+    {
+        HvReleaseCell(Hive, SecurityCell);
+        return;
+    }
+
     FlinkCell = (PCM_KEY_SECURITY)HvGetCell(Hive, SecurityData->Flink);
     if (!FlinkCell)
     {
@@ -43,9 +55,16 @@ CmpRemoveSecurityCellList(IN PHHIVE Hive,
         return;
     }
 
-    /* Sanity checks */
-    ASSERT(FlinkCell->Blink == SecurityCell);
-    ASSERT(BlinkCell->Flink == SecurityCell);
+    if (FlinkCell->Signature != CM_KEY_SECURITY_SIGNATURE ||
+        BlinkCell->Signature != CM_KEY_SECURITY_SIGNATURE ||
+        FlinkCell->Blink != SecurityCell ||
+        BlinkCell->Flink != SecurityCell)
+    {
+        HvReleaseCell(Hive, SecurityData->Blink);
+        HvReleaseCell(Hive, SecurityData->Flink);
+        HvReleaseCell(Hive, SecurityCell);
+        return;
+    }
 
     /* Unlink the security block and free it */
     FlinkCell->Blink = SecurityData->Blink;

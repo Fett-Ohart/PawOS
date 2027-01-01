@@ -60,7 +60,6 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     /* Go to Passive Level */
     KeLowerIrql(PASSIVE_LEVEL);
     Thread = PsGetCurrentThread();
-
     /* Check if the thread is dead */
     if (Thread->DeadThread)
     {
@@ -256,7 +255,6 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
 
     /* Check for success */
     if (!NT_SUCCESS(Status)) return Status;
-
     /* Also make sure that User-Mode isn't trying to create a system thread */
     if ((PreviousMode != KernelMode) && (Process == PsInitialSystemProcess))
     {
@@ -292,7 +290,12 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     Thread->ExitStatus = STATUS_PENDING;
 
     /* Set the Process CID */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* At Vista+, ThreadsProcess -> Tcb.Process (KPROCESS*) */
+    Thread->Tcb.Process = &Process->Pcb;
+#else
     Thread->ThreadsProcess = Process;
+#endif
     Thread->Cid.UniqueProcess = Process->UniqueProcessId;
 
     /* Create Cid Handle */
@@ -311,6 +314,18 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
 
     /* Initialize the LPC Reply Semaphore */
     KeInitializeSemaphore(&Thread->LpcReplySemaphore, 0, 1);
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* Initialize the alert-by-thread-id rendezvous. Synchronization event, so
+       an alert that arrives before the wait stays latched for it. */
+    KeInitializeEvent(&Thread->AlertByIdEvent, SynchronizationEvent, FALSE);
+#endif
+
+    /* Inherit the process' default I/O and memory priority */
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    Thread->ThreadIoPriority = Process->DefaultIoPriority;
+    Thread->ThreadPagePriority = Process->DefaultPagePriority;
+#endif
 
     /* Initialize the list heads and locks */
     InitializeListHead(&Thread->LpcReplyChain);
@@ -344,7 +359,15 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         _SEH2_TRY
         {
             Thread->StartAddress = (PVOID)KeGetContextPc(ThreadContext);
+#if defined(_M_AMD64)
+            Thread->Win32StartAddress = (PVOID)ThreadContext->Rcx;
+#elif defined(_M_ARM64)
+            Thread->Win32StartAddress = (PVOID)ThreadContext->X0;
+#elif defined(_M_ARM)
+            Thread->Win32StartAddress = (PVOID)ThreadContext->R0;
+#else
             Thread->Win32StartAddress = (PVOID)KeGetContextReturnRegister(ThreadContext);
+#endif
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -404,7 +427,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Check if the thread was ours, terminated and it was user mode */
     if ((Thread->Terminated) &&
         (ThreadContext) &&
-        (Thread->ThreadsProcess == Process))
+        ((ULONG_PTR)Thread->ThreadsProcess == (ULONG_PTR)Process))
     {
         /* Cleanup, we don't want to start it up and context switch */
         goto Quickie;
@@ -564,7 +587,11 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                                NULL,
                                &PsThreadType->TypeInfo.GenericMapping,
                                PreviousMode,
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+                               &Thread->SpareUlong0,
+#else
                                &Thread->GrantedAccess,
+#endif
                                &AccessStatus);
 
         /* Dereference the token and let go the SD */
@@ -573,6 +600,20 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
 
         /* Remove access if it failed */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        if (!Result) Thread->SpareUlong0 = 0;
+
+        /* Set least some minimum access */
+        Thread->SpareUlong0 |= (THREAD_TERMINATE |
+                                THREAD_SET_INFORMATION |
+                                THREAD_QUERY_INFORMATION);
+    }
+    else
+    {
+        /* Set the thread access mask to maximum */
+        Thread->SpareUlong0 = THREAD_ALL_ACCESS;
+    }
+#else
         if (!Result) Thread->GrantedAccess = 0;
 
         /* Set at least some minimum access */
@@ -586,6 +627,7 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
         /* Set the thread access mask to maximum */
         Thread->GrantedAccess = THREAD_ALL_ACCESS;
     }
+#endif
 
     /* Dispatch thread */
     KeReadyThread(&Thread->Tcb);
@@ -748,7 +790,7 @@ PEPROCESS
 NTAPI
 PsGetThreadProcess(IN PETHREAD Thread)
 {
-    return Thread->ThreadsProcess;
+    return (PEPROCESS)Thread->ThreadsProcess;
 }
 
 /*
@@ -758,7 +800,7 @@ PEPROCESS
 NTAPI
 PsGetCurrentThreadProcess(VOID)
 {
-    return PsGetCurrentThread()->ThreadsProcess;
+    return (PEPROCESS)PsGetCurrentThread()->ThreadsProcess;
 }
 
 /*
@@ -788,7 +830,7 @@ ULONG
 NTAPI
 PsGetThreadSessionId(IN PETHREAD Thread)
 {
-    return MmGetSessionId(Thread->ThreadsProcess);
+    return MmGetSessionId((PEPROCESS)Thread->ThreadsProcess);
 }
 
 /*
@@ -1015,6 +1057,15 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
         SafeInitialTeb = *InitialTeb;
     }
 
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    /* Fixed-size stacks described by the previous stack fields are gone */
+    if ((SafeInitialTeb.PreviousStackBase != NULL) ||
+        (SafeInitialTeb.PreviousStackLimit != NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+#endif
+
     /* Call the shared function */
     return PspCreateThread(ThreadHandle,
                            DesiredAccess,
@@ -1155,6 +1206,13 @@ NtOpenThread(OUT PHANDLE ThreadHandle,
         {
             /* Get the Process */
             Status = PsLookupThreadByThreadId(ClientId->UniqueThread, &Thread);
+        }
+
+        /* A thread that is still being created can't be opened by its ID yet */
+        if (NT_SUCCESS(Status) && !PspIsObjectInserted(Thread))
+        {
+            ObDereferenceObject(Thread);
+            Status = STATUS_INVALID_CID;
         }
 
         /* Check if we didn't find anything */

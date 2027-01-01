@@ -142,10 +142,7 @@ LsapCheckLogonProcess(PLSA_API_MSG RequestMsg,
             Context->TrustedCaller = FALSE;
             break;
 
-        case YES:
-            Context->TrustedCaller = TRUE;
-            break;
-
+        case YES: /* Everybody can say that, so look */
         case CHECK:
         default:
             Context->TrustedCaller = LsapIsTrustedClient(ProcessHandle);
@@ -275,6 +272,18 @@ AuthPortThreadRoutine(PVOID Param)
             default:
                 TRACE("Received request (ApiNumber: %lu)\n", RequestMsg.ApiNumber);
 
+                /* Those who only ask about sessions have no context */
+                if (LogonContext == NULL &&
+                    (RequestMsg.ApiNumber == LSASS_REQUEST_CALL_AUTHENTICATION_PACKAGE ||
+                     RequestMsg.ApiNumber == LSASS_REQUEST_LOOKUP_AUTHENTICATION_PACKAGE ||
+                     RequestMsg.ApiNumber == LSASS_REQUEST_DEREGISTER_LOGON_PROCESS ||
+                     RequestMsg.ApiNumber == LSASS_REQUEST_LOGON_USER))
+                {
+                    RequestMsg.Status = STATUS_ACCESS_DENIED;
+                    ReplyMsg = &RequestMsg;
+                    break;
+                }
+
                 switch (RequestMsg.ApiNumber)
                 {
                     case LSASS_REQUEST_CALL_AUTHENTICATION_PACKAGE:
@@ -345,9 +354,19 @@ StartAuthenticationPort(VOID)
     DWORD ThreadId;
     UNICODE_STRING EventName;
     HANDLE EventHandle;
+    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
     NTSTATUS Status;
 
     TRACE("StartAuthenticationPort()\n");
+
+    /* Everybody may connect. Who may do what is checked for each request */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x1f0001;;;SY)(A;;0x120001;;;BA)(A;;0x120001;;;WD)",
+                                                              SDDL_REVISION_1,
+                                                              &SecurityDescriptor,
+                                                              NULL))
+    {
+        WARN("No security descriptor for the port (Error %lu)\n", GetLastError());
+    }
 
     /* Initialize the logon context list */
     InitializeListHead(&LsapLogonContextList);
@@ -359,13 +378,15 @@ StartAuthenticationPort(VOID)
                                &PortName,
                                0,
                                NULL,
-                               NULL);
+                               SecurityDescriptor);
 
     Status = NtCreatePort(&AuthPortHandle,
                           &ObjectAttributes,
                           sizeof(LSA_CONNECTION_INFO),
                           sizeof(LSA_API_MSG),
                           sizeof(LSA_API_MSG) * 32);
+    if (SecurityDescriptor != NULL)
+        LocalFree(SecurityDescriptor);
     if (!NT_SUCCESS(Status))
     {
         WARN("NtCreatePort() failed (Status %lx)\n", Status);

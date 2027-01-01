@@ -120,7 +120,11 @@ static int pretend_read(void *ctx, const char *name, char *buf, int size)
     if (IS("hwmon/pwm1_max")) return answer(buf, size, 255);
     if (IS("hwmon/pwm1_enable")) return answer(buf, size, p->fan_mode);
 
-    if (IS("pp_od_clk_voltage") && !p->locked)
+    if (IS("paw_idle_sleep")) return answer(buf, size, !p->awake);
+
+    if (IS("paw_pcie_gen"))
+        n = sprintf(t, "%d 4 %d\n", p->link ? p->link : 4, p->link);
+    else if (IS("pp_od_clk_voltage") && !p->locked)
         n = sprintf(t, "OD_SCLK:\n0: 500Mhz\n1: %dMhz\nOD_MCLK:\n0: 97Mhz\n1: %dMHz\nOD_VDDGFX_OFFSET:\n%dmV\n"
                        "OD_RANGE:\nSCLK:     500Mhz       2800Mhz\nMCLK:     674Mhz       1075Mhz\n",
                     p->edit[0], p->edit[1], p->edit[2]);
@@ -175,6 +179,19 @@ static int pretend_write(void *ctx, const char *name, const char *text)
         if (a < 208 || a > (p->locked ? 227 : 261))
             return 0;
         p->cap = a;
+        return 1;
+    }
+    if (IS("paw_idle_sleep"))
+    {
+        p->awake = !atoi(text);
+        return 1;
+    }
+    if (IS("paw_pcie_gen"))
+    {
+        a = atoi(text);
+        if (a < 0 || a > 4)
+            return 0;
+        p->link = a;
         return 1;
     }
     if (IS("hwmon/pwm1_enable"))

@@ -28,7 +28,7 @@ Abstract:
 #define Dbg                              (DEBUG_TRACE_DEVIOSUP)
 
 #define CollectDiskIoStats(VCB,FUNCTION,IS_USER_IO,COUNT) {                                    \
-    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common;   \
+    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common;   \
     if (IS_USER_IO) {                                                                          \
         if ((FUNCTION) == IRP_MJ_WRITE) {                                                      \
             Stats->UserDiskWrites += (COUNT);                                                  \
@@ -185,7 +185,7 @@ FatSingleNonAlignedSync (
     FsRtlUpdateDiskCounters( ((IsAWrite) ? 0       : (Count) ),         \
                              ((IsAWrite) ? (Count) : 0) )
 #else
-#define FatUpdateIOCountersPCW(IsAWrite,Count)
+#define FatUpdateIOCountersPCW(IsAWrite,Count) ((void)(IsAWrite), (void)(Count))
 #endif
 
 #ifdef ALLOC_PRAGMA
@@ -267,9 +267,7 @@ Return Value:
     ULONG BufferOffset;
     PDEVICE_OBJECT DeviceObject;
 
-#ifndef __REACTOS__
     BOOLEAN IsAWrite = FALSE;
-#endif
 
     DebugTrace(+1, Dbg, "FatPagingFileIo\n", 0);
     DebugTrace( 0, Dbg, "Irp = %p\n", Irp );
@@ -287,9 +285,7 @@ Return Value:
 
     Vbo = IrpSp->Parameters.Read.ByteOffset.LowPart;
     ByteCount = IrpSp->Parameters.Read.Length;
-#ifndef __REACTOS__
     IsAWrite = (IrpSp->MajorFunction == IRP_MJ_WRITE);
-#endif
 
     MustSucceed = FatLookupMcbEntry( Fcb->Vcb, &Fcb->Mcb,
                                      Vbo,
@@ -804,6 +800,7 @@ Return Value:
         BytesToRead = ByteCount;
 
         if ((Irp->Tail.Overlay.Thread != NULL) &&
+            ((ULONG_PTR)Irp->Tail.Overlay.Thread >= (ULONG_PTR)MmSystemRangeStart) &&
             !IoIsSystemThread( Irp->Tail.Overlay.Thread )) {
 
             OriginatingThread = Irp->Tail.Overlay.Thread;
@@ -843,6 +840,7 @@ Return Value:
         if (IoGetTopLevelIrp() == Irp) {
 
             if ((Irp->Tail.Overlay.Thread != NULL) &&
+                ((ULONG_PTR)Irp->Tail.Overlay.Thread >= (ULONG_PTR)MmSystemRangeStart) &&
                 !IoIsSystemThread( Irp->Tail.Overlay.Thread )) {
 
                 OriginatingThread = Irp->Tail.Overlay.Thread;
@@ -967,7 +965,7 @@ Return Value:
     if (!FlagOn(Irp->Flags, IRP_PAGING_IO)) {
 
         PFILE_SYSTEM_STATISTICS Stats =
-            &FcbOrDcb->Vcb->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors];
+            &FcbOrDcb->Vcb->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors];
 
         if (IrpContext->MajorFunction == IRP_MJ_READ) {
             Stats->Fat.NonCachedReads += 1;
@@ -1114,7 +1112,7 @@ Return Value:
         } else {
 
             PFILE_SYSTEM_STATISTICS Stats =
-                &FcbOrDcb->Vcb->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors];
+                &FcbOrDcb->Vcb->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors];
 
             if (IrpContext->MajorFunction == IRP_MJ_READ) {
                 Stats->Fat.NonCachedDiskReads += 1;
@@ -1683,10 +1681,8 @@ Return Value:
     PMDL Mdl;
     BOOLEAN Wait;
     PFAT_IO_CONTEXT Context;
-#ifndef __REACTOS__
     BOOLEAN IsAWrite = FALSE;
     ULONG Length = 0;
-#endif
 
     ULONG UnwindRunCount = 0;
 
@@ -1726,10 +1722,8 @@ Return Value:
     Context->MasterIrp = MasterIrp;
 
     IrpSp = IoGetCurrentIrpStackLocation( MasterIrp );
-#ifndef __REACTOS__
     IsAWrite = (IrpSp->MajorFunction == IRP_MJ_WRITE);
     Length = IrpSp->Parameters.Read.Length;
-#endif
 
     _SEH2_TRY {
 
@@ -2027,9 +2021,7 @@ Return Value:
 {
     PIO_STACK_LOCATION IrpSp;
     PFAT_IO_CONTEXT Context;
-#ifndef __REACTOS__
     BOOLEAN IsAWrite = FALSE;
-#endif
 
     PAGED_CODE();
 
@@ -2078,9 +2070,7 @@ Return Value:
     IrpSp->Parameters.Read.Length = ByteCount;
     IrpSp->Parameters.Read.ByteOffset.QuadPart = Lbo;
 
-#ifndef __REACTOS__
     IsAWrite = (IrpSp->MajorFunction == IRP_MJ_WRITE);
-#endif
 
     //
     //  If this Irp is the result of a WriteThough operation,
@@ -2134,6 +2124,9 @@ Return Value:
     //
     //  Issue the read request
     //
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = ByteCount;
 
     DebugDoit( FatIoCallDriverCount += 1);
 
@@ -2214,9 +2207,7 @@ Return Value:
 
     PMDL Mdl;
     PMDL SavedMdl;
-#ifndef __REACTOS__
     BOOLEAN IsAWrite = FALSE;
-#endif
 
     PAGED_CODE();
 
@@ -2293,9 +2284,7 @@ Return Value:
     IrpSp->Parameters.Read.Length = ByteCount;
     IrpSp->Parameters.Read.ByteOffset.QuadPart = Lbo;
 
-#ifndef __REACTOS__
     IsAWrite = (IrpSp->MajorFunction == IRP_MJ_WRITE);
-#endif
 
     //
     //  If this I/O originating during FatVerifyVolume, bypass the
@@ -2319,6 +2308,9 @@ Return Value:
     //
     //  Issue the read request
     //
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = ByteCount;
 
     DebugDoit( FatIoCallDriverCount += 1);
 
@@ -3834,5 +3826,3 @@ Return Value:
 
     return ZeroMdl;
 }
-
-

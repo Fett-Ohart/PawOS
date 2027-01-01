@@ -2,7 +2,7 @@
 include_directories(BEFORE ${REACTOS_SOURCE_DIR}/sdk/include/wine)
 add_definitions(-D__WINESRC__ -DWINETEST_USE_DBGSTR_LONGLONG)
 
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x601)
 
 if(_WINKD_)
@@ -66,6 +66,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
 endif()
 
 set_module_type(ntdll_winetest win32cui)
-add_importlibs(ntdll_winetest user32 psapi ole32 advapi32 msvcrt kernel32 ntdll)
+add_importlibs(ntdll_winetest user32 psapi ole32 advapi32 kernelbase msvcrt kernel32 ntdll)
 add_rostests_file(TARGET ntdll_winetest)
 target_compile_definitions(ntdll_winetest PRIVATE wcsnicmp=_wcsnicmp)

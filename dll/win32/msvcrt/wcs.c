@@ -878,7 +878,10 @@ printf_arg arg_clbk_positional(void *ctx, int pos, int type, va_list *valist)
     return args[pos];
 }
 
-#if _MSVCR_VER < 140
+/* ReactOS: msvcrt also hosts the UCRT apisets, so compile both the
+ * legacy MSVCRT-style _vsnprintf branch and the UCRT-style
+ * __stdio_common_v* branch below. */
+#if 1 /* legacy MSVCRT names */
 
 /*********************************************************************
  *              _vsnprintf (MSVCRT.@)
@@ -889,13 +892,24 @@ int CDECL _vsnprintf( char *str, size_t len, const char *format, va_list valist 
     struct _str_ctx_a ctx = {len, str};
     int ret;
 
+#ifdef MSVCRT_NT6_PRINTF_VALIDATION
+    /* Vista+ msvcrt: a NULL buffer (unless len == 0, the length probe) or
+       a NULL format fails with EINVAL instead of faulting */
+    if ((!str && len) || !format)
+    {
+        *_errno() = EINVAL;
+        return -1;
+    }
+#endif
     ret = pf_printf_a(puts_clbk_str_a, &ctx, format, NULL, 0,
             arg_clbk_valist, NULL, &valist);
     puts_clbk_str_a(&ctx, 1, &nullbyte);
     return ret;
 }
 
-#else
+#endif /* legacy MSVCRT names */
+
+#if 1 /* UCRT __stdio_common_v* names */
 
 static int puts_clbk_str_c99_a(void *ctx, int len, const char *str)
 {
@@ -946,7 +960,7 @@ int CDECL __stdio_common_vsprintf( unsigned __int64 options, char *str, size_t l
     return ret;
 }
 
-#endif /* _MSVCR_VER>=140 */
+#endif /* UCRT __stdio_common_v* names */
 
 /*********************************************************************
  *		_vsnprintf_l (MSVCRT.@)
@@ -1109,7 +1123,7 @@ int CDECL _vsnprintf_c(char *str, size_t len,
     return _vsnprintf_c_l(str, len, format, NULL, valist);
 }
 
-#if _MSVCR_VER>=140
+#if 1 /* MSVCR_VER>=140, enabled as UCRT host */
 
 /*********************************************************************
  *              __stdio_common_vsnprintf_s (UCRTBASE.@)
@@ -1157,13 +1171,21 @@ int CDECL __stdio_common_vsprintf_s( unsigned __int64 options,
     return vsnprintf_s_l_opt(str, INT_MAX, count, format, options & UCRTBASE_PRINTF_MASK, locale, valist);
 }
 
-#endif /* _MSVCR_VER>=140 */
+#endif /* MSVCR_VER>=140, enabled as UCRT host */
 
 /*********************************************************************
  *		vsprintf (MSVCRT.@)
  */
 int CDECL vsprintf( char *str, const char *format, va_list valist)
 {
+#ifdef MSVCRT_NT6_PRINTF_VALIDATION
+    /* Vista+ msvcrt fails NULL arguments instead of faulting */
+    if (!str || !format)
+    {
+        *_errno() = EINVAL;
+        return -1;
+    }
+#endif
     return vsnprintf(str, INT_MAX, format, valist);
 }
 
@@ -1373,6 +1395,15 @@ int CDECL _vsnwprintf(wchar_t *str, size_t len,
     struct _str_ctx_w ctx = {len, str};
     int ret;
 
+#ifdef MSVCRT_NT6_PRINTF_VALIDATION
+    /* Vista+ msvcrt: a NULL buffer (unless len == 0, the length probe) or
+       a NULL format fails with EINVAL instead of faulting */
+    if ((!str && len) || !format)
+    {
+        *_errno() = EINVAL;
+        return -1;
+    }
+#endif
     ret = pf_printf_w(puts_clbk_str_w, &ctx, format, NULL, 0,
             arg_clbk_valist, NULL, &valist);
     puts_clbk_str_w(&ctx, 1, L"");
@@ -1458,7 +1489,7 @@ int CDECL _vswprintf_p(wchar_t *buffer, size_t length,
 }
 #endif
 
-#if _MSVCR_VER>=140
+#if 1 /* MSVCR_VER>=140, enabled as UCRT host */
 /*********************************************************************
  *              __stdio_common_vswprintf_p (UCRTBASE.@)
  */
@@ -1547,7 +1578,7 @@ int WINAPIV _snwprintf_s_l( wchar_t *str, size_t len, size_t count,
     return retval;
 }
 
-#if _MSVCR_VER>=140
+#if 1 /* MSVCR_VER>=140, enabled as UCRT host */
 
 static int puts_clbk_str_c99_w(void *ctx, int len, const wchar_t *str)
 {
@@ -1598,7 +1629,7 @@ int CDECL __stdio_common_vswprintf( unsigned __int64 options,
     return ret;
 }
 
-#endif /* _MSVCR_VER>=140 */
+#endif /* MSVCR_VER>=140, enabled as UCRT host */
 
 /*********************************************************************
  *		sprintf (MSVCRT.@)
@@ -1608,6 +1639,14 @@ int WINAPIV sprintf( char *str, const char *format, ... )
     va_list ap;
     int r;
 
+#ifdef MSVCRT_NT6_PRINTF_VALIDATION
+    /* Vista+ msvcrt fails NULL arguments instead of faulting */
+    if (!str || !format)
+    {
+        *_errno() = EINVAL;
+        return -1;
+    }
+#endif
     va_start( ap, format );
     r = vsnprintf( str, INT_MAX, format, ap );
     va_end( ap );
@@ -1681,7 +1720,7 @@ int WINAPIV _scwprintf( const wchar_t *format, ... )
     int r;
 
     va_start( ap, format );
-    r = _vsnwprintf( NULL, INT_MAX, format, ap );
+    r = _vsnwprintf_l( NULL, INT_MAX, format, NULL, ap );
     va_end( ap );
     return r;
 }
@@ -1786,7 +1825,9 @@ int CDECL _vswprintf_l( wchar_t* str, const wchar_t* format,
  */
 int CDECL _vscwprintf( const wchar_t *format, va_list args )
 {
-    return _vsnwprintf( NULL, INT_MAX, format, args );
+    /* The length probe has no buffer by design: it must not go through the
+       public _vsnwprintf entry, whose NULL-buffer validation would reject it. */
+    return _vsnwprintf_l( NULL, INT_MAX, format, NULL, args );
 }
 
 /*********************************************************************
@@ -1879,7 +1920,7 @@ int CDECL _vsprintf_p(char *buffer, size_t length,
     return _vsprintf_p_l(buffer, length, format, NULL, args);
 }
 
-#if _MSVCR_VER>=140
+#if 1 /* MSVCR_VER>=140, enabled as UCRT host */
 /*********************************************************************
  *              __stdio_common_vsprintf_p (UCRTBASE.@)
  */

@@ -19,7 +19,7 @@ VOID NTAPI RtlpBreakWithStatusInstruction(VOID);
 //
 // Apply the KIPCR WDK workaround for x86 and AMD64
 //
-#if defined(_M_IX86) || defined(_M_AMD64)
+#if defined(_M_IX86) || defined(_M_AMD64) || defined(_M_ARM64)
 #define KPCR KIPCR
 #endif
 
@@ -42,6 +42,16 @@ VOID NTAPI RtlpBreakWithStatusInstruction(VOID);
 #define KPCR_STACK_LIMIT_OFFSET        0
 #define KPRCB_PCR_PAGE_OFFSET          0
 #define CBSTACK_FRAME_POINTER          Rbp
+
+#elif defined(_M_ARM64)
+
+#define KPCR_SELF_PCR_OFFSET           FIELD_OFFSET(KIPCR, Self)
+#define KPCR_CURRENT_PRCB_OFFSET       FIELD_OFFSET(KIPCR, CurrentPrcb)
+#define KPCR_CONTAINED_PRCB_OFFSET     FIELD_OFFSET(KIPCR, Prcb)
+#define KPCR_INITIAL_STACK_OFFSET      0
+#define KPCR_STACK_LIMIT_OFFSET        0
+#define KPRCB_PCR_PAGE_OFFSET          0
+#define CBSTACK_FRAME_POINTER          Fp
 
 #elif defined(_M_ARM)
 
@@ -136,6 +146,7 @@ PCHAR KdPrintCircularBuffer = KdPrintDefaultCircularBuffer;
 ULONG KdPrintBufferSize = sizeof(KdPrintDefaultCircularBuffer);
 ULONG KdPrintBufferChanges = 0;
 KSPIN_LOCK KdpPrintSpinLock;
+BOOLEAN KdBufferPrintsOnly;
 
 //
 // Debug Filter Masks
@@ -530,7 +541,11 @@ KDDEBUGGER_DATA64 KdDebuggerDataBlock =
     0,
     PtrToUL64(RtlpBreakWithStatusInstruction),
     0,
+#if (NTDDI_VERSION >= NTDDI_WIN8) && defined(__REACTOS__)
+    FIELD_OFFSET(ETHREAD, CallbackStack),
+#else
     FIELD_OFFSET(KTHREAD, CallbackStack),
+#endif
 #if defined(_M_ARM) || defined(_M_AMD64)
     0,
     0,
@@ -608,7 +623,7 @@ KDDEBUGGER_DATA64 KdDebuggerDataBlock =
     PtrToUL64(&MmVerifierData),
     PtrToUL64(&MmAllocatedNonPagedPool),
     PtrToUL64(&MmPeakCommitment),
-    PtrToUL64(&MmtotalCommitLimitMaximum),
+    PtrToUL64(&MmTotalCommitLimitMaximum),
     PtrToUL64(&CmNtCSDVersion),
     PtrToUL64(&MmPhysicalMemoryBlock),
     PtrToUL64(&MmSessionBase),
@@ -703,6 +718,7 @@ KDDEBUGGER_DATA64 KdDebuggerDataBlock =
     PtrToUL64(IopTriageDumpDataBlocks),
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-#error KdDebuggerDataBlock requires other fields for this NT version!
+    /* TODO: KdDebuggerDataBlock needs additional fields for Vista+/Win7.
+     * For now, the block is zero-padded. */
 #endif
 };

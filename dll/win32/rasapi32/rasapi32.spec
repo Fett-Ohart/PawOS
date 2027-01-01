@@ -23,12 +23,12 @@
 # @ stub RasAutoDialSharedConnection
 @ stub RasAutodialAddressToNetwork
 @ stub RasAutodialEntryToNetwork
-@ stub RasClearConnectionStatistics
-# @ stub RasClearLinkStatistics
+@ stdcall RasClearConnectionStatistics(ptr)
+@ stdcall RasClearLinkStatistics(ptr long)
 # @ stub RasCompleteDialMachineCleanup
 # @ stub RasConfigUserProxySettingsW
-@ stdcall RasConnectionNotificationA(ptr long long)
-@ stdcall RasConnectionNotificationW(ptr long long)
+@ stdcall RasConnectionNotificationA(ptr ptr long)
+@ stdcall RasConnectionNotificationW(ptr ptr long)
 @ stdcall RasCreatePhonebookEntryA(long str)
 @ stdcall RasCreatePhonebookEntryW(long wstr)
 @ stdcall RasDeleteEntryA(str str)
@@ -50,8 +50,8 @@
 @ stdcall RasEnumEntriesA(str str ptr ptr ptr)
 @ stdcall RasEnumEntriesW(wstr wstr ptr ptr ptr)
 @ stub RasEnumEntriesWow
-# @ stub RasFreeEapUserIdentityA
-# @ stub RasFreeEapUserIdentityW
+@ stdcall RasFreeEapUserIdentityA(ptr)
+@ stdcall RasFreeEapUserIdentityW(ptr)
 # @ stub RasFreeEntryAdvancedProperties
 # @ stub RasGetAutoTriggerConnectStatus
 @ stdcall RasGetAutodialAddressA(str ptr ptr ptr ptr)
@@ -66,16 +66,16 @@
 @ stub RasGetConnectStatusWow
 # @ stub RasGetConnectionErrorStringW
 @ stdcall RasGetConnectionStatistics(ptr ptr)
-@ stub RasGetCountryInfoA
-@ stub RasGetCountryInfoW
-@ stub RasGetCredentialsA
-@ stub RasGetCredentialsW
-# @ stub RasGetCustomAuthDataA
-# @ stub RasGetCustomAuthDataW
+@ stdcall RasGetCountryInfoA(ptr ptr)
+@ stdcall RasGetCountryInfoW(ptr ptr)
+@ stdcall RasGetCredentialsA(str str ptr)
+@ stdcall RasGetCredentialsW(wstr wstr ptr)
+@ stdcall RasGetCustomAuthDataA(str str ptr ptr)
+@ stdcall RasGetCustomAuthDataW(wstr wstr ptr ptr)
 # @ stub RasGetEapUserDataA
 # @ stub RasGetEapUserDataW
-# @ stub RasGetEapUserIdentityA
-# @ stub RasGetEapUserIdentityW
+@ stdcall RasGetEapUserIdentityA(str str long ptr ptr)
+@ stdcall RasGetEapUserIdentityW(wstr wstr long ptr ptr)
 # @ stub RasGetEntryAdvancedProperties
 @ stdcall RasGetEntryDialParamsA(str ptr ptr)
 @ stdcall RasGetEntryDialParamsW(wstr ptr ptr)
@@ -93,15 +93,15 @@
 @ stdcall RasGetProjectionInfoA(ptr ptr ptr ptr)
 # @ stub RasGetProjectionInfoEx
 @ stdcall RasGetProjectionInfoW(ptr ptr ptr ptr)
-@ stub RasGetSubEntryHandleA
-@ stub RasGetSubEntryHandleW
-@ stub RasGetSubEntryPropertiesA
-@ stub RasGetSubEntryPropertiesW
+@ stdcall RasGetSubEntryHandleA(ptr long ptr)
+@ stdcall RasGetSubEntryHandleW(ptr long ptr)
+@ stdcall RasGetSubEntryPropertiesA(str str long ptr ptr ptr ptr)
+@ stdcall RasGetSubEntryPropertiesW(wstr wstr long ptr ptr ptr ptr)
 # @ stub RasHandleTriggerConnDisconnect
-@ stdcall RasHangUpA(long)
-@ stdcall RasHangUpW(long)
+@ stdcall RasHangUpA(ptr)
+@ stdcall RasHangUpW(ptr)
 @ stub RasHangUpWow
-# @ stub RasInvokeEapUI
+@ stdcall RasInvokeEapUI(ptr long ptr ptr)
 # @ stub RasIsPublicPhonebook
 # @ stub RasIsSharedConnection
 # @ stub RasNQMStateEnteredNotification
@@ -152,6 +152,12 @@
 # @ stub RasUpdateConnection
 @ stdcall RasValidateEntryNameA(str str)
 @ stdcall RasValidateEntryNameW(wstr wstr)
+# For PawOS's own windows (reactos/pawras.h)
+@ stdcall PawRasGetKind(wstr wstr)
+@ stdcall PawRasGetLink(ptr ptr)
+@ stdcall PawRasSetWireGuard(wstr wstr ptr long)
+@ stdcall PawRasShow(wstr wstr ptr long)
+
 # stub @ RasWriteSharedPbkOptions
 # stub @ UnInitializeRAS
 

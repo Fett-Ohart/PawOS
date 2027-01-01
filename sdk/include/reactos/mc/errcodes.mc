@@ -3406,6 +3406,22 @@ Language=Japanese
 イメージ ファイル %1 は強く署名されています。
 .
 
+MessageId=225
+Severity=Success
+Facility=System
+SymbolicName=ERROR_VIRUS_INFECTED
+Language=English
+Paw Guard stopped this file, because it is on the list of dangerous programs.
+.
+
+MessageId=226
+Severity=Success
+Facility=System
+SymbolicName=ERROR_VIRUS_DELETED
+Language=English
+Paw Guard has taken this file away, because it is on the list of dangerous programs.
+.
+
 MessageId=230
 Severity=Success
 Facility=System

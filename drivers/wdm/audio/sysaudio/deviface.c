@@ -63,6 +63,80 @@ OpenDevice(
     return Status;
 }
 
+/* Finds the device with this name; the lock is held. Ours may have \??\ in front. */
+static
+PKSAUDIO_DEVICE_ENTRY
+FindAudioDevice(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PUNICODE_STRING DeviceName)
+{
+    PKSAUDIO_DEVICE_ENTRY DeviceEntry;
+    UNICODE_STRING Name;
+    PLIST_ENTRY Entry;
+
+    for (Entry = DeviceExtension->KsAudioDeviceList.Flink;
+         Entry != &DeviceExtension->KsAudioDeviceList;
+         Entry = Entry->Flink)
+    {
+        DeviceEntry = CONTAINING_RECORD(Entry, KSAUDIO_DEVICE_ENTRY, Entry);
+        Name = DeviceEntry->DeviceName;
+        if (Name.Length == DeviceName->Length + 4 * sizeof(WCHAR))
+        {
+            Name.Buffer += 4;
+            Name.Length -= 4 * sizeof(WCHAR);
+        }
+        /* the same registration made both names, so not even the case differs */
+        if (Name.Length == DeviceName->Length &&
+            RtlCompareMemory(Name.Buffer, DeviceName->Buffer, Name.Length) == Name.Length)
+        {
+            return DeviceEntry;
+        }
+    }
+    return NULL;
+}
+
+/* Lets go of a device that was unplugged, or exchanges it for one that came back */
+static
+BOOLEAN
+ReplaceAudioDevice(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PUNICODE_STRING DeviceName,
+    IN HANDLE Handle,
+    IN PFILE_OBJECT FileObject)
+{
+    PKSAUDIO_DEVICE_ENTRY DeviceEntry;
+    PFILE_OBJECT OldFileObject = NULL;
+    HANDLE OldHandle = NULL;
+    UNICODE_STRING Name;
+    KIRQL OldIrql;
+
+    /* the name we get may be pageable, and that's no good with the lock held */
+    Name.Length = Name.MaximumLength = DeviceName->Length;
+    Name.Buffer = AllocateItem(NonPagedPool, Name.Length);
+    if (!Name.Buffer)
+        return FALSE;
+    RtlCopyMemory(Name.Buffer, DeviceName->Buffer, Name.Length);
+
+    KeAcquireSpinLock(&DeviceExtension->Lock, &OldIrql);
+    DeviceEntry = FindAudioDevice(DeviceExtension, &Name);
+    if (DeviceEntry)
+    {
+        OldHandle = DeviceEntry->Handle;
+        OldFileObject = DeviceEntry->FileObject;
+        DeviceEntry->Handle = Handle;
+        DeviceEntry->FileObject = FileObject;
+        DeviceExtension->Changes++;
+    }
+    KeReleaseSpinLock(&DeviceExtension->Lock, OldIrql);
+    FreeItem(Name.Buffer);
+
+    if (OldFileObject)
+        ObDereferenceObject(OldFileObject);
+    if (OldHandle)
+        ZwClose(OldHandle);
+    return DeviceEntry != NULL;
+}
+
 NTSTATUS
 InsertAudioDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -119,9 +193,19 @@ InsertAudioDevice(
 
     /* fetch device extension */
     DeviceExtension = (PSYSAUDIODEVEXT)DeviceObject->DeviceExtension;
+
+    /* a headset that was unplugged and came back gets its old place */
+    if (ReplaceAudioDevice(DeviceExtension, DeviceName, DeviceEntry->Handle, DeviceEntry->FileObject))
+    {
+        FreeItem(DeviceEntry->DeviceName.Buffer);
+        FreeItem(DeviceEntry);
+        return STATUS_SUCCESS;
+    }
+
     /* insert new audio device */
     ExInterlockedInsertTailList(&DeviceExtension->KsAudioDeviceList, &DeviceEntry->Entry, &DeviceExtension->Lock);
     InterlockedIncrement((PLONG)&DeviceExtension->NumberOfKsAudioDevices);
+    InterlockedIncrement((PLONG)&DeviceExtension->Changes);
 
     DPRINT("Successfully opened audio device %u Device %S\n", DeviceExtension->NumberOfKsAudioDevices, DeviceEntry->DeviceName.Buffer);
     return Status;
@@ -160,8 +244,7 @@ DeviceInterfaceChangeCallback(
     }
     else
     {
-        DPRINT("Remove interface to audio device!\n");
-        UNIMPLEMENTED;
+        ReplaceAudioDevice((PSYSAUDIODEVEXT)DeviceObject->DeviceExtension, Event->SymbolicLinkName, NULL, NULL);
         return STATUS_SUCCESS;
     }
 

@@ -139,6 +139,12 @@ TDI_STATUS InfoTdiQueryGetInterfaceMIB(TDIEntityID ID,
                     case NdisMediumFddi:
                         OutData->if_type = MIB_IF_TYPE_FDDI;
                         break;
+
+                    case NdisMediumIP:
+                        /* Raw IP virtual adapters (VPNs): what NetAdapterCx
+                         * clients such as ovpn-dco-win register as *IfType */
+                        OutData->if_type = IF_TYPE_PROP_VIRTUAL;
+                        break;
 #if 0
                     case NdisMediumWan,
                     case NdisMediumLocalTalk:
@@ -207,8 +213,9 @@ TDI_STATUS InfoTdiQueryGetArptableMIB(TDIEntityID ID,
 				      PNDIS_BUFFER Buffer,
 				      PUINT BufferSize) {
     NTSTATUS Status;
-    ULONG NumNeighbors = NBCopyNeighbors( Interface, NULL );
+    ULONG NumNeighbors = NBCopyNeighbors( Interface, NULL, 0 );
     ULONG MemSize = NumNeighbors * sizeof(IPARP_ENTRY);
+    ULONG NowNeighbors;
     PIPARP_ENTRY ArpEntries;
 
     if (MemSize != 0)
@@ -216,7 +223,9 @@ TDI_STATUS InfoTdiQueryGetArptableMIB(TDIEntityID ID,
         ArpEntries = ExAllocatePoolWithTag( NonPagedPool, MemSize, ARP_ENTRY_TAG );
         if( !ArpEntries ) return STATUS_NO_MEMORY;
 
-        NBCopyNeighbors( Interface, ArpEntries );
+        /* Neighbors come and go between counting and copying */
+        NowNeighbors = NBCopyNeighbors( Interface, ArpEntries, NumNeighbors );
+        MemSize = min( NowNeighbors, NumNeighbors ) * sizeof(IPARP_ENTRY);
 
         Status = InfoCopyOut( (PVOID)ArpEntries, MemSize, Buffer, BufferSize );
 
@@ -268,4 +277,22 @@ VOID InsertTDIInterfaceEntity( PIP_INTERFACE Interface ) {
 VOID RemoveTDIInterfaceEntity( PIP_INTERFACE Interface ) {
     /* This removes all of them */
     RemoveEntityByContext(Interface);
+}
+
+/* Only the MTU can be changed, and only to less than the adapter carries */
+TDI_STATUS InfoTdiSetInterfaceMIB(PIP_INTERFACE Interface, PVOID Buffer, UINT BufferSize)
+{
+    IFEntry *Entry = Buffer;
+    PLAN_ADAPTER Adapter = Interface->Context;
+
+    if (!Buffer || BufferSize < FIELD_OFFSET(IFEntry, if_speed))
+        return TDI_INVALID_PARAMETER;
+    if (!Adapter || Interface == Loopback)
+        return TDI_INVALID_REQUEST;
+    if (Entry->if_mtu < IP_MINIMUM_MTU || Entry->if_mtu > Adapter->MTU)
+        return TDI_INVALID_PARAMETER;
+
+    Interface->MTU = Entry->if_mtu;
+    TCPUpdateInterfaceIPInformation(Interface);
+    return TDI_SUCCESS;
 }

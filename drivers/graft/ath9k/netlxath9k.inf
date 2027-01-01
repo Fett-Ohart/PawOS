@@ -9,7 +9,8 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,21 +19,21 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0023
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0024
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0027
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0029
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_002A
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_002B
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_002C
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_002D
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_002E
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0030
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0032
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0033
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0034
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0036
-%Card% = LXATH9K_Inst.ndi,PCI\VEN_168C&DEV_0037
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0023
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0024
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0027
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0029
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002A
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002B
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002C
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002D
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002E
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0030
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0032
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0033
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0034
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0036
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0037
 
 [LXATH9K_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL

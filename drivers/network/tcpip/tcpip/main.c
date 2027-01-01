@@ -10,6 +10,13 @@
 
 #include "precomp.h"
 
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+#include <firewall.h>
+
 #include <ntifs.h>
 #include <ndk/rtlfuncs.h>
 #include <ndk/obfuncs.h>
@@ -21,6 +28,7 @@ PDEVICE_OBJECT TCPDeviceObject   = NULL;
 PDEVICE_OBJECT UDPDeviceObject   = NULL;
 PDEVICE_OBJECT IPDeviceObject    = NULL;
 PDEVICE_OBJECT RawIPDeviceObject = NULL;
+PDEVICE_OBJECT MulticastDeviceObject = NULL;
 NDIS_HANDLE GlobalPacketPool     = NULL;
 NDIS_HANDLE GlobalBufferPool     = NULL;
 KSPIN_LOCK EntityListLock;
@@ -351,6 +359,9 @@ TiDispatchOpenClose(
 
 //  DbgPrint("Called. DeviceObject is at (0x%X), IRP is at (0x%X).\n", DeviceObject, Irp);
 
+    if (FwDispatch(DeviceObject, Irp, &Status))
+        return IRPFinish(Irp, Status);
+
     IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
     switch (IrpSp->MajorFunction) {
@@ -500,6 +511,9 @@ TiDispatch(
 
     TI_DbgPrint(DEBUG_IRP, ("[TCPIP, TiDispatch] Called. IRP is at (0x%X).\n", Irp));
 
+    if (FwDispatch(DeviceObject, Irp, &Status))
+        return IRPFinish(Irp, Status);
+
     Irp->IoStatus.Information = 0;
 
 #if 0
@@ -527,6 +541,27 @@ TiDispatch(
                 Status = DispTdiSetInformationEx(Irp, IrpSp);
                 break;
 
+            case IOCTL_TCP_WSH_SET_INFORMATION_EX:
+            {
+                PTCP_REQUEST_SET_INFORMATION_EX Info = Irp->AssociatedIrp.SystemBuffer;
+
+                /* The options of a socket, for everybody. Nothing else goes through here. */
+                if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Info) ||
+                    Info->ID.toi_class != INFO_CLASS_PROTOCOL ||
+                    (Info->ID.toi_type != INFO_TYPE_ADDRESS_OBJECT &&
+                     Info->ID.toi_type != INFO_TYPE_CONNECTION) ||
+                    Info->BufferSize > IrpSp->Parameters.DeviceIoControl.InputBufferLength -
+                                       FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer))
+                {
+                    Status = STATUS_ACCESS_DENIED;
+                }
+                else
+                {
+                    Status = DispTdiSetInformationEx(Irp, IrpSp);
+                }
+                break;
+            }
+
             case IOCTL_SET_IP_ADDRESS:
                 TI_DbgPrint(MIN_TRACE, ("SET_IP_ADDRESS\n"));
                 Status = DispTdiSetIPAddress(Irp, IrpSp);
@@ -544,7 +579,10 @@ TiDispatch(
 
             case IOCTL_ICMP_ECHO_REQUEST:
                 TI_DbgPrint(MIN_TRACE, ("ICMP_ECHO_REQUEST\n"));
+                DPRINT("TCPIP-IOCTL: IOCTL_ICMP_ECHO_REQUEST received FileObj=%p\n",
+                         IrpSp->FileObject);
                 Status = DispEchoRequest(DeviceObject, Irp, IrpSp);
+                DPRINT("TCPIP-IOCTL: DispEchoRequest returned 0x%08x\n", Status);
                 break;
 
             default:
@@ -583,7 +621,8 @@ NTSTATUS TiCreateSecurityDescriptor(
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeLocalSystemSid) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeAliasAdminsSid) +
-               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeNetworkServiceSid);
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeNetworkServiceSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SeExports->SeWorldSid);
     Dacl = ExAllocatePoolWithTag(PagedPool,
                                  DaclSize,
                                  DEVICE_OBJ_SECURITY_TAG);
@@ -631,6 +670,18 @@ NTSTATUS TiCreateSecurityDescriptor(
     if (!NT_SUCCESS(Status))
     {
         TI_DbgPrint(MIN_TRACE, ("Failed to add access allowed ACE for Network Service SID (0x%X)\n", Status));
+        goto Quit;
+    }
+
+    /* Everybody may look at the network and ping, or a limited account isn't online.
+     * Addresses and routes need FILE_WRITE_ACCESS, that stays with the ones above. */
+    Status = RtlAddAccessAllowedAce(Dacl,
+                                    ACL_REVISION,
+                                    GENERIC_READ | GENERIC_EXECUTE,
+                                    SeExports->SeWorldSid);
+    if (!NT_SUCCESS(Status))
+    {
+        TI_DbgPrint(MIN_TRACE, ("Failed to add access allowed ACE for World SID (0x%X)\n", Status));
         goto Quit;
     }
 
@@ -802,6 +853,8 @@ VOID NTAPI TiUnload(
     /* Shutdown network level protocol subsystem */
     IPShutdown();
 
+    FwShutdown();
+
     /* Free NDIS buffer descriptors */
     if (GlobalBufferPool)
         NdisFreeBufferPool(GlobalBufferPool);
@@ -811,6 +864,9 @@ VOID NTAPI TiUnload(
         NdisFreePacketPool(GlobalPacketPool);
 
     /* Release all device objects */
+
+    if (MulticastDeviceObject)
+        IoDeleteDevice(MulticastDeviceObject);
 
     if (TCPDeviceObject)
         IoDeleteDevice(TCPDeviceObject);
@@ -850,6 +906,7 @@ DriverEntry(
     UNICODE_STRING strRawDeviceName = RTL_CONSTANT_STRING(DD_RAWIP_DEVICE_NAME);
     UNICODE_STRING strUdpDeviceName = RTL_CONSTANT_STRING(DD_UDP_DEVICE_NAME);
     UNICODE_STRING strTcpDeviceName = RTL_CONSTANT_STRING(DD_TCP_DEVICE_NAME);
+    UNICODE_STRING strMulticastDeviceName = RTL_CONSTANT_STRING(DD_MULTICAST_DEVICE_NAME);
     UNICODE_STRING strNdisDeviceName = RTL_CONSTANT_STRING(TCPIP_PROTOCOL_NAME);
     NDIS_STATUS NdisStatus;
     LARGE_INTEGER DueTime;
@@ -875,6 +932,7 @@ DriverEntry(
     }
 
     ChewInit( IPDeviceObject );
+    LanInitReceiveQueues();
 
     /* Create RawIP device object */
     Status = IoCreateDevice(DriverObject, 0, &strRawDeviceName,
@@ -903,10 +961,20 @@ DriverEntry(
         return Status;
     }
 
+    /* Create IP multicast device object. It exposes the IGMP/multicast control
+       channel; the transport queries (e.g. provider info) are not valid on it. */
+    Status = IoCreateDevice(DriverObject, 0, &strMulticastDeviceName,
+        FILE_DEVICE_NETWORK, 0, FALSE, &MulticastDeviceObject);
+    if (!NT_SUCCESS(Status)) {
+        TI_DbgPrint(MIN_TRACE, ("Failed to create multicast device object. Status (0x%X).\n", Status));
+        TiUnload(DriverObject);
+        return Status;
+    }
+
     /* Setup network layer and transport layer entities */
     KeInitializeSpinLock(&EntityListLock);
     EntityList = ExAllocatePoolWithTag(NonPagedPool,
-                                       sizeof(TDIEntityID) * MAX_TDI_ENTITIES,
+                                       sizeof(TDIEntityInfo) * MAX_TDI_ENTITIES,
                                        TDI_ENTITY_TAG );
     if (!EntityList) {
         TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
@@ -942,6 +1010,14 @@ DriverEntry(
     /* Initialize interface list and protecting spin lock */
     InitializeListHead(&InterfaceListHead);
     KeInitializeSpinLock(&InterfaceListLock);
+
+    /* The firewall stands ready before the first packet can arrive */
+    Status = FwStartup(DriverObject, RegistryPath);
+    if (!NT_SUCCESS(Status)) {
+        TI_DbgPrint(MIN_TRACE, ("Failed to start the firewall. Status (0x%X).\n", Status));
+        TiUnload(DriverObject);
+        return Status;
+    }
 
     /* Initialize network level protocol subsystem */
     IPStartup(RegistryPath);

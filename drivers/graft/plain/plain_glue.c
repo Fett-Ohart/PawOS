@@ -27,6 +27,8 @@ static void Say(const char *Format, ...)
     host_log(Line);
 }
 
+void host_monitors_changed(void *kpi) { } /* NT isn't drawing here, so nobody has to know */
+
 static ULONG Pci(ULONG Bus, ULONG Devfn, ULONG At)
 {
     ULONG v = ~0u;

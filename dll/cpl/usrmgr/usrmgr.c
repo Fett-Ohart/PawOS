@@ -73,16 +73,12 @@ PropSheetProc(HWND hwndDlg, UINT uMsg, LPARAM lParam)
     return 0;
 }
 
-/* Display Applet */
-static LONG APIENTRY
-UsrmgrApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
+/* Users and groups with everything there is, for those who know what it's about */
+LONG
+ShowExpertWindow(HWND hwnd)
 {
     PROPSHEETPAGE psp[2];
     PROPSHEETHEADER psh;
-
-    UNREFERENCED_PARAMETER(lParam);
-    UNREFERENCED_PARAMETER(wParam);
-    UNREFERENCED_PARAMETER(uMsg);
 
     ZeroMemory(&psh, sizeof(PROPSHEETHEADER));
     psh.dwSize = sizeof(PROPSHEETHEADER);
@@ -101,6 +97,17 @@ UsrmgrApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
     /* InitPropSheetPage(&psp[2], IDD_EXTRA, ExtraPageProc); */
 
     return (LONG)(PropertySheet(&psh) != -1);
+}
+
+/* Display Applet. "control usrmgr.cpl,,1" and "control userpasswords2" go straight to the window for experts. */
+static LONG APIENTRY
+UsrmgrApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(wParam);
+
+    if (uMsg == CPL_STARTWPARMSW && lParam && _wtoi((PCWSTR)lParam) == 1)
+        return ShowExpertWindow(hwnd);
+    return ShowAccountsWindow(hwnd);
 }
 
 
@@ -131,6 +138,11 @@ CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
             {
                 return TRUE;
             }
+            break;
+
+        case CPL_STARTWPARMSW:
+            if (i < NUM_APPLETS)
+                return Applets[i].AppletProc(hwndCPl, uMsg, lParam1, lParam2);
             break;
 
         case CPL_DBLCLK:

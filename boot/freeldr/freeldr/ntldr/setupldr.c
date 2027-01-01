@@ -685,6 +685,11 @@ LoadReactOSSetup(
     /* Append boot-time options */
     AppendBootTimeOptions(UserBootOptions, sizeof(UserBootOptions));
 
+    /* Flag this boot as text-mode setup for the kernel. Win7+ removed
+     * SETUP_LOADER_BLOCK from the loader block, so kernels targeting
+     * those versions detect setup through this load option instead. */
+    RtlStringCbCatA(UserBootOptions, sizeof(UserBootOptions), " TEXTSETUP");
+
     /* Post-process the boot options */
     NtLdrNormalizeOptions(UserBootOptions);
     BootOptions = UserBootOptions;
@@ -696,11 +701,15 @@ LoadReactOSSetup(
         UiResetForSOS();
 
     /* Allocate and minimally-initialize the Loader Parameter Block */
-    AllocateAndInitLPB(_WIN32_WINNT_WS03, &LoaderBlock);
+    AllocateAndInitLPB(FRLDR_TARGET_NT_VERSION, &LoaderBlock);
 
     /* Allocate and initialize the setup loader block */
     SetupBlock = &WinLdrSystemBlock->SetupBlock;
+#if (NTDDI_VERSION < NTDDI_WIN7)
     LoaderBlock->SetupLdrBlock = SetupBlock;
+#else
+    /* TODO: Win7+ removed SetupLdrBlock from LOADER_PARAMETER_BLOCK */
+#endif
 
     /* Set textmode setup flag */
     SetupBlock->Flags = SETUPLDR_TEXT_MODE;
@@ -734,7 +743,7 @@ LoadReactOSSetup(
     UiDrawStatusText("The Setup program is starting...");
 
     /* Finish loading */
-    return LoadAndBootWindowsCommon(_WIN32_WINNT_WS03,
+    return LoadAndBootWindowsCommon(FRLDR_TARGET_NT_VERSION,
                                     LoaderBlock,
                                     BootOptions,
                                     SystemPartition,

@@ -37,6 +37,7 @@
 #include "undocshell.h"
 #include "pidl.h"
 #include "shell32_main.h"
+#include <winnetwk.h>
 #include "shresdef.h"
 
 #include <wine/debug.h>
@@ -45,6 +46,7 @@
 #include <reactos/version.h>
 #include <reactos/buildno.h>
 #include <reactos/rosbrand.h>
+#include <reactos/pawstrip.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -929,7 +931,7 @@ VOID WINAPI Printer_LoadIconsW(LPCWSTR wsPrinterName, HICON * pLargeIcon, HICON 
     if(pSmallIcon != NULL)
         *pSmallIcon = LoadImageW(shell32_hInstance,
                                  (LPCWSTR) MAKEINTRESOURCE(iconindex), IMAGE_ICON,
-                                 16, 16, LR_DEFAULTCOLOR);
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
 }
 
 /*************************************************************************
@@ -969,23 +971,37 @@ typedef struct
 } ABOUT_INFO;
 
 /*************************************************************************
- * SHHelpShortcuts_RunDLLA        [SHELL32.@]
+ * SHHelpShortcuts_RunDLLW        [SHELL32.@]
  *
+ * rundll32.exe shell32.dll,SHHelpShortcuts_RunDLL Connect
  */
-DWORD WINAPI SHHelpShortcuts_RunDLLA(DWORD dwArg1, DWORD dwArg2, DWORD dwArg3, DWORD dwArg4)
+void WINAPI SHHelpShortcuts_RunDLLW(HWND hwnd, HINSTANCE hinst, LPCWSTR cmdline, int show)
 {
-    FIXME("(%x, %x, %x, %x) stub!\n", dwArg1, dwArg2, dwArg3, dwArg4);
-    return 0;
+    TRACE("(%p, %p, %s, %d)\n", hwnd, hinst, debugstr_w(cmdline), show);
+
+    if (!lstrcmpiW(cmdline, L"Connect"))
+        WNetConnectionDialog(hwnd, RESOURCETYPE_DISK);
+    else if (!lstrcmpiW(cmdline, L"Disconnect"))
+        WNetDisconnectDialog(hwnd, RESOURCETYPE_DISK);
+    else if (!lstrcmpiW(cmdline, L"PrintersFolder"))
+        ShellExecuteW(hwnd, NULL, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{2227A280-3AEA-1069-A2DE-08002B30309D}",
+                      NULL, NULL, SW_SHOWNORMAL);
+    else if (!lstrcmpiW(cmdline, L"FontsFolder"))
+        ShellExecuteW(hwnd, NULL, L"control.exe", L"fonts", NULL, SW_SHOWNORMAL);
+    else
+        FIXME("%s isn't there yet\n", debugstr_w(cmdline));
 }
 
 /*************************************************************************
  * SHHelpShortcuts_RunDLLA        [SHELL32.@]
- *
  */
-DWORD WINAPI SHHelpShortcuts_RunDLLW(DWORD dwArg1, DWORD dwArg2, DWORD dwArg3, DWORD dwArg4)
+void WINAPI SHHelpShortcuts_RunDLLA(HWND hwnd, HINSTANCE hinst, LPCSTR cmdline, int show)
 {
-    FIXME("(%x, %x, %x, %x) stub!\n", dwArg1, dwArg2, dwArg3, dwArg4);
-    return 0;
+    WCHAR buffer[MAX_PATH] = {0};
+
+    if (cmdline)
+        MultiByteToWideChar(CP_ACP, 0, cmdline, -1, buffer, ARRAY_SIZE(buffer) - 1);
+    SHHelpShortcuts_RunDLLW(hwnd, hinst, buffer, show);
 }
 
 /*************************************************************************
@@ -1093,12 +1109,8 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 HMODULE hBrand = LoadLibraryExW(L"rosbrand.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
                 if (hBrand)
                 {
-                    hLogoBmp = LoadImage(hBrand,
-                                         MAKEINTRESOURCE(IDB_BRAND_BANNER),
-                                         IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-                    hLineBmp = LoadImage(hBrand,
-                                         MAKEINTRESOURCE(IDB_BRAND_BANNERLINE),
-                                         IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+                    hLogoBmp = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
+                    hLineBmp = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
                 }
 
                 if (hLogoBmp && hLineBmp)
@@ -1269,6 +1281,11 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 {
                     static BOOL bShowingAuthors = FALSE;
                     WCHAR szAuthorsText[20];
+
+                    /* PawOS: the Credits window names every project, with its licence.
+                     * The short list below only shows up where that program is missing. */
+                    if ((INT_PTR)ShellExecuteW(hWnd, L"open", L"credits.exe", NULL, NULL, SW_SHOWNORMAL) > 32)
+                        return TRUE;
 
                     if (bShowingAuthors)
                     {

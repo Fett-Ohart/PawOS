@@ -8,6 +8,9 @@
 
 #pragma once
 
+/* For the LdrResolveDelayLoadedAPI prototype below */
+#include <delayloadhandler.h>
+
 #define LDR_HASH_TABLE_ENTRIES 32
 #define LDR_GET_HASH_ENTRY(x) (RtlUpcaseUnicodeChar((x)) & (LDR_HASH_TABLE_ENTRIES - 1))
 
@@ -73,6 +76,8 @@ VOID NTAPI LdrpInitializeThread(IN PCONTEXT Context);
 NTSTATUS NTAPI LdrpInitializeTls(VOID);
 NTSTATUS NTAPI LdrpAllocateTls(VOID);
 VOID NTAPI LdrpFreeTls(VOID);
+NTSTATUS NTAPI LdrpHandleTlsData(PLDR_DATA_TABLE_ENTRY LdrEntry);
+VOID NTAPI LdrpReleaseTlsData(PLDR_DATA_TABLE_ENTRY LdrEntry);
 VOID NTAPI LdrpCallTlsInitializers(IN PLDR_DATA_TABLE_ENTRY LdrEntry, IN ULONG Reason);
 BOOLEAN NTAPI LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint, IN PVOID BaseAddress, IN ULONG Reason, IN PVOID Context);
 NTSTATUS NTAPI LdrpInitializeProcess(IN PCONTEXT Context, IN PVOID SystemArgument1);
@@ -107,6 +112,17 @@ LdrpApplyFileNameRedirection(
     _Inout_opt_ PUNICODE_STRING DynamicString,
     _Inout_ PUNICODE_STRING *NewName,
     _Inout_ PBOOLEAN RedirectedDll);
+
+/* ldrapi.c */
+PVOID
+NTAPI
+LdrResolveDelayLoadedAPI(
+    _In_ PVOID ParentModuleBase,
+    _In_ PCIMAGE_DELAYLOAD_DESCRIPTOR DelayloadDescriptor,
+    _In_opt_ PDELAYLOAD_FAILURE_DLL_CALLBACK FailureDllHook,
+    _In_opt_ PDELAYLOAD_FAILURE_SYSTEM_ROUTINE FailureSystemHook,
+    _In_ PIMAGE_THUNK_DATA ThunkAddress,
+    _Reserved_ ULONG Flags);
 
 /* ldrutils.c */
 NTSTATUS
@@ -143,6 +159,17 @@ NTSTATUS
 NTAPI
 LdrpSetProtection(PVOID ViewBase,
                   BOOLEAN Restore);
+
+USHORT NTAPI
+LdrpNameToOrdinal(IN LPSTR ImportName, IN ULONG NumberOfNames, IN PVOID ExportBase, IN PULONG NameTable, IN PUSHORT OrdinalTable);
+
+VOID NTAPI
+LdrpRememberPinnedModules(VOID);
+
+PLDR_DATA_TABLE_ENTRY NTAPI
+LdrpFindPinnedModule(
+    _In_opt_ PUNICODE_STRING BaseName,
+    _In_opt_ PVOID BaseAddress);
 
 BOOLEAN
 NTAPI
@@ -260,5 +287,130 @@ VOID
 NTAPI
 RtlpInitializeThreadPooling(
     VOID);
+
+/* CHPE (ARM64EC) emulator integration -- chpe.c */
+#if defined(_M_ARM64)
+
+BOOLEAN
+NTAPI
+ChpeIsChpeProcess(
+    VOID);
+
+BOOLEAN
+NTAPI
+ChpeIsEmulatorReady(
+    VOID);
+
+NTSTATUS
+NTAPI
+ChpeInitializeProcess(
+    VOID);
+
+NTSTATUS
+NTAPI
+ChpeInitializeThread(
+    VOID);
+
+VOID
+NTAPI
+ChpeCleanupThread(
+    HANDLE ThreadHandle,
+    LONG ExitCode);
+
+VOID
+NTAPI
+ChpeCleanupProcess(
+    HANDLE ProcessHandle,
+    NTSTATUS ExitStatus);
+
+BOOLEAN
+NTAPI
+ChpeDispatchException(
+    PEXCEPTION_RECORD ExceptionRecord,
+    PCONTEXT Context);
+
+VOID
+NTAPI
+ChpeNotifyMemoryAlloc(
+    PVOID Address,
+    SIZE_T Size,
+    ULONG Type,
+    ULONG Prot,
+    BOOLEAN After,
+    NTSTATUS Status);
+
+VOID
+NTAPI
+ChpeNotifyMemoryFree(
+    PVOID Address,
+    SIZE_T Size,
+    ULONG FreeType,
+    BOOLEAN After,
+    NTSTATUS Status);
+
+VOID
+NTAPI
+ChpeNotifyMemoryProtect(
+    PVOID Address,
+    SIZE_T Size,
+    ULONG NewProt,
+    BOOLEAN After,
+    NTSTATUS Status);
+
+NTSTATUS
+NTAPI
+ChpeNotifyMapViewOfSection(
+    PVOID Unk1,
+    PVOID Address,
+    PVOID Unk2,
+    SIZE_T Size,
+    ULONG AllocType,
+    ULONG Prot);
+
+VOID
+NTAPI
+ChpeNotifyUnmapViewOfSection(
+    PVOID Address,
+    BOOLEAN After,
+    NTSTATUS Status);
+
+VOID
+NTAPI
+ChpeFlushInstructionCache(
+    const void *Address,
+    SIZE_T Size);
+
+BOOLEAN
+NTAPI
+ChpeShouldEmulateImage(
+    PVOID ImageBase);
+
+BOOLEAN
+NTAPI
+ChpeRegisterArm64EcImage(
+    PVOID ImageBase);
+
+BOOLEAN
+NTAPI
+ChpeGetArm64EcRedirection(
+    PVOID ImageBase,
+    ULONG_PTR SourceRva,
+    PULONG_PTR DestinationRva);
+
+BOOLEAN
+NTAPI
+ChpeCallX64DllMain(
+    PVOID EntryPoint,
+    PVOID BaseAddress,
+    ULONG Reason,
+    PVOID Context);
+
+VOID
+NTAPI
+ChpeRtlUserThreadStart(
+    PVOID StartAddress,
+    PVOID Parameter);
+
+#endif /* _M_ARM64 */
 
 /* EOF */

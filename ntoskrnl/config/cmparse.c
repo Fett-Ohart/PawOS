@@ -484,6 +484,34 @@ CmpDoCreate(IN PHHIVE Hive,
     /* Make the cell dirty for now */
     HvMarkCellDirty(Hive, Cell, FALSE);
 
+    /*
+     * Inherit security from the parent key. SeAssignSecurity needs the parent's
+     * descriptor to propagate inheritable ACEs to the new child; without it the
+     * child falls back to the subject's restrictive default DACL. Copy the
+     * parent descriptor into pool because CmpDoCreateChild's cell allocations
+     * may move the hive and invalidate the mapped security cell.
+     */
+    if (KeyNode->Security != HCELL_NIL)
+    {
+        PCM_KEY_SECURITY ParentSecurity;
+
+        ParentSecurity = (PCM_KEY_SECURITY)HvGetCell(Hive, KeyNode->Security);
+        if (ParentSecurity != NULL)
+        {
+            ULONG SdLength = RtlLengthSecurityDescriptor(&ParentSecurity->Descriptor);
+
+            SecurityDescriptor = ExAllocatePoolWithTag(PagedPool, SdLength, TAG_CM);
+            if (SecurityDescriptor != NULL)
+            {
+                RtlCopyMemory(SecurityDescriptor,
+                              &ParentSecurity->Descriptor,
+                              SdLength);
+            }
+
+            HvReleaseCell(Hive, KeyNode->Security);
+        }
+    }
+
     /* Do the actual create operation */
     Status = CmpDoCreateChild(Hive,
                               Cell,
@@ -496,6 +524,14 @@ CmpDoCreate(IN PHHIVE Hive,
                               0,
                               &KeyCell,
                               Object);
+
+    /* The parent descriptor has been consumed by SeAssignSecurity; release it */
+    if (SecurityDescriptor != NULL)
+    {
+        ExFreePoolWithTag(SecurityDescriptor, TAG_CM);
+        SecurityDescriptor = NULL;
+    }
+
     if (NT_SUCCESS(Status))
     {
         /* Get the key body */
@@ -662,7 +698,9 @@ CmpDoOpen(IN PHHIVE Hive,
         IsLockShared = TRUE;
 
         /* Check if this is a symlink */
-        if (((*CachedKcb)->Flags & KEY_SYM_LINK) && !(Attributes & OBJ_OPENLINK))
+        if (((*CachedKcb)->Flags & KEY_SYM_LINK) &&
+            !(Attributes & OBJ_OPENLINK) &&
+            !(Context && (Context->CreateOptions & REG_OPTION_OPEN_LINK)))
         {
             /* Is this symlink found? */
             if ((*CachedKcb)->ExtFlags & CM_KCB_SYM_LINK_FOUND)
@@ -737,7 +775,9 @@ CmpDoOpen(IN PHHIVE Hive,
         ASSERT(CmpIsKcbLockedExclusive(*CachedKcb));
 
         /* Check if this is a symlink */
-        if ((Node->Flags & KEY_SYM_LINK) && !(Attributes & OBJ_OPENLINK))
+        if ((Node->Flags & KEY_SYM_LINK) &&
+            !(Attributes & OBJ_OPENLINK) &&
+            !(Context && (Context->CreateOptions & REG_OPTION_OPEN_LINK)))
         {
             /* Create the KCB for the symlink */
             Kcb = CmpCreateKeyControlBlock(Hive,
@@ -1586,6 +1626,24 @@ CmpLookInCache(
 
                             /* Stop looking for next hashes as the KCB is kaput */
                             break;
+                        }
+
+                        /*
+                         * Nobody has this key open, so referencing it takes it
+                         * off the delayed close list, which needs its lock held
+                         * exclusively. We hold the locks of other KCBs too, so
+                         * we must not wait for it: a thread that locks the same
+                         * KCBs in order would wait for us forever. Let go of all
+                         * locks and take them exclusively, in order.
+                         */
+                        if ((CurrentKcb->RefCount == 0 || !CurrentKcb->DelayedCloseIndex) &&
+                            !CmpIsKcbLockedExclusive(CurrentKcb) &&
+                            !CmpTryToConvertKcbSharedToExclusive(CurrentKcb))
+                        {
+                            ASSERT(!LockKcbsExclusive);
+                            CmpUnLockKcbArray(LockedKcbs);
+                            CmpDereferenceKeyControlBlock(*Kcb);
+                            return STATUS_RETRY;
                         }
 
                         /* We finally found the key in cache, acknowledge it */

@@ -30,6 +30,7 @@
 #include <fslib/vfatxlib.h>
 #include <fslib/ntfslib.h>
 #include <fslib/btrfslib.h>
+#include <fslib/exfatlib.h>
 #include <fslib/ext2lib.h>
 #include <fslib/cdfslib.h>
 
@@ -48,6 +49,7 @@ FILESYSTEM_CHKDSK FileSystems[] =
 {
     { L"FAT", VfatChkdsk },
     { L"FAT32", VfatChkdsk },
+    { L"exFAT", ExfatChkdsk },
     { L"FATX" , VfatxChkdsk },
     { L"NTFS", NtfsChkdsk },
     { L"BTRFS", BtrfsChkdsk },
@@ -472,8 +474,19 @@ CheckVolume(
                                             NULL,
                                             (PULONG)&Status);
 
-    /* Perform the check either when the volume is dirty or a check is forced */
-    if (Success && ((Status == STATUS_DISK_CORRUPT_ERROR) || !CheckOnlyIfDirty))
+    DPRINT1("AUTOCHK: dirty probe on %wZ: Success %u, Status 0x%08lx\n",
+            &VolumePathU, Success, Status);
+
+    /*
+     * Perform the check either when the volume is dirty or a check is forced.
+     *
+     * STATUS_DISK_CORRUPT_ERROR is the providers' way of saying "this volume
+     * is dirty", and it must gate the repair on its own: VfatChkdsk pairs it
+     * with a FALSE return, because from its point of view the read-only pass
+     * could not finish the job.  That is a verdict, not a failure to run, so
+     * requiring Success here vetoed every repair autochk was ever asked to do.
+     */
+    if ((Status == STATUS_DISK_CORRUPT_ERROR) || (Success && !CheckOnlyIfDirty))
     {
         if (Quiet)
         {
@@ -673,6 +686,14 @@ _main(
         /* Enumerate and check each of the available volumes */
         for (i = 0; i <= 'Z'-'A'; i++)
         {
+            /*
+             * At startup, only look after the drive that PawOS lives on. The others
+             * may belong to another system on this PC, whose repairs are its own
+             * business. They can still be checked by asking for it (chkdsk X: /F).
+             */
+            if (CheckOnlyIfDirty && (L'A' + i) != RtlUpcaseUnicodeChar(SharedUserData->NtSystemRoot[0]))
+                continue;
+
             if ((DeviceMap.Query.DriveMap & (1 << i)) &&
                 (DeviceMap.Query.DriveType[i] == DOSDEVICE_DRIVE_FIXED))
             {

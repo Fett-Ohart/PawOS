@@ -10,7 +10,136 @@
 
 #include "afd.h"
 
+/* Set in the kernel's copy of a request: this send may end before all of its
+ * bytes are on their way.  That is right only for a caller that asked not to
+ * wait and gave no OVERLAPPED.  Everyone else is promised the whole length, so
+ * those requests stay queued and go through the send window piece by piece. */
+#define AFD_SEND_MAY_END_EARLY 0x80000000
+
+static
+UINT
+SendRequestLength(PAFD_SEND_INFO SendReq)
+{
+    UINT i, Length = 0;
+
+    for (i = 0; i < SendReq->BufferCount; i++)
+        Length += SendReq->BufferArray[i].len;
+
+    return Length;
+}
+
+/* TRUE while a queued stream send has bytes that never entered the window.
+ * IoStatus.Information counts the ones that did. */
+static
+BOOLEAN
+SendNeedsRoom(PIRP Irp)
+{
+    PAFD_SEND_INFO SendReq = GetLockedData(Irp, IoGetCurrentIrpStackLocation(Irp));
+
+    if (SendReq->AfdFlags & AFD_SEND_MAY_END_EARLY)
+        return FALSE;
+
+    return Irp->IoStatus.Information < SendRequestLength(SendReq);
+}
+
+/* Appends as much of a send as fits to the window, going on where the last
+ * piece ended.  InCallerContext tells if the user's addresses can be used. */
+static
+VOID
+CopySendToWindow(PAFD_FCB FCB, PIRP Irp, BOOLEAN InCallerContext)
+{
+    PAFD_SEND_INFO SendReq = GetLockedData(Irp, IoGetCurrentIrpStackLocation(Irp));
+    PAFD_MAPBUF Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
+    UINT Skip = (UINT)Irp->IoStatus.Information;
+    UINT SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
+    UINT i, Length, Copied = 0;
+    PCHAR Source;
+
+    for (i = 0; SpaceAvail > 0 && i < SendReq->BufferCount; i++)
+    {
+        Length = SendReq->BufferArray[i].len;
+        if (Skip >= Length)
+        {
+            Skip -= Length;
+            continue;
+        }
+
+        Length = MIN(Length - Skip, SpaceAvail);
+
+        if (InCallerContext)
+        {
+            Source = SendReq->BufferArray[i].buf;
+        }
+        else
+        {
+            Map[i].BufferAddress = MmMapLockedPages(Map[i].Mdl, KernelMode);
+            Source = Map[i].BufferAddress;
+        }
+
+        RtlCopyMemory(FCB->Send.Window + FCB->Send.BytesUsed, Source + Skip, Length);
+
+        if (!InCallerContext)
+            MmUnmapLockedPages(Map[i].BufferAddress, Map[i].Mdl);
+
+        Skip = 0;
+        Copied += Length;
+        SpaceAvail -= Length;
+        FCB->Send.BytesUsed += Length;
+    }
+
+    if (Copied == 0)
+        return;
+
+    Irp->IoStatus.Information += Copied;
+
+    /* We use the IRP tail to note how many bytes of the window belong to this
+     * send.  Bytes orphaned by a cancelled send sit in front of what we just
+     * appended, so they are no longer the tail of the window and this IRP takes
+     * them over; see AfdReleaseSendWindowOwnership().  Only the accounting
+     * moves -- the caller is still told just its own byte count. */
+    Irp->Tail.Overlay.DriverContext[3] = (PVOID)
+        ((ULONG_PTR)Irp->Tail.Overlay.DriverContext[3] + Copied + FCB->SendOrphanedBytes);
+    FCB->SendOrphanedBytes = 0;
+}
+
 static IO_COMPLETION_ROUTINE SendComplete;
+
+/* Hands the window to the transport if there is something in it and nothing is
+ * in flight.  Between two programs on one PC the transport is often done before
+ * TdiSend() returns, so SendComplete() runs inside it and has the next piece
+ * ready.  Sending that from there would nest once per piece until the kernel
+ * stack is used up; it only leaves word and the loop here sends it.
+ *
+ * Must be called with the socket lock held; the lock is recursive, and a
+ * completion on another thread waits for it. */
+static
+VOID
+TransmitSendWindow(PAFD_FCB FCB)
+{
+    FCB->SendTransmitAgain = TRUE;
+
+    if (FCB->SendTransmitting)
+        return;
+
+    FCB->SendTransmitting = TRUE;
+    while (FCB->SendTransmitAgain)
+    {
+        FCB->SendTransmitAgain = FALSE;
+
+        if (FCB->SendIrp.InFlightRequest || !FCB->Send.BytesUsed)
+            break;
+
+        TdiSend(&FCB->SendIrp.InFlightRequest,
+                FCB->Connection.Object,
+                0,
+                FCB->Send.Window,
+                FCB->Send.BytesUsed,
+                SendComplete,
+                FCB);
+    }
+    FCB->SendTransmitting = FALSE;
+}
+
 static NTSTATUS NTAPI SendComplete
 ( PDEVICE_OBJECT DeviceObject,
   PIRP Irp,
@@ -21,10 +150,8 @@ static NTSTATUS NTAPI SendComplete
     PIRP NextIrp = NULL;
     PIO_STACK_LOCATION NextIrpSp;
     PAFD_SEND_INFO SendReq = NULL;
-    PAFD_MAPBUF Map;
-    SIZE_T TotalBytesCopied = 0, TotalBytesProcessed = 0, SpaceAvail, i;
-    UINT SendLength, BytesCopied;
-    BOOLEAN HaltSendQueue;
+    SIZE_T TotalBytesCopied = 0, TotalBytesProcessed = 0;
+    UINT SendLength;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -63,6 +190,13 @@ static NTSTATUS NTAPI SendComplete
             IoCompleteRequest( NextIrp, IO_NETWORK_INCREMENT );
         }
 
+        /* Every owner of the window is gone, so the window holds nothing that
+         * anyone is still accounting for.  Leaving the counts behind would
+         * strand them: a later send folds a stale SendOrphanedBytes into its
+         * own, and a stale BytesUsed shrinks the window for good. */
+        FCB->Send.BytesUsed = 0;
+        FCB->SendOrphanedBytes = 0;
+
         RetryDisconnectCompletion(FCB);
 
         SocketStateUnlock( FCB );
@@ -92,6 +226,11 @@ static NTSTATUS NTAPI SendComplete
             IoCompleteRequest( NextIrp, IO_NETWORK_INCREMENT );
         }
 
+        /* As above: the queue was emptied without the drain loop, so drop the
+         * window accounting with it. */
+        FCB->Send.BytesUsed = 0;
+        FCB->SendOrphanedBytes = 0;
+
         RetryDisconnectCompletion(FCB);
 
         SocketStateUnlock( FCB );
@@ -105,16 +244,29 @@ static NTSTATUS NTAPI SendComplete
 
     TotalBytesProcessed = 0;
     SendLength = Irp->IoStatus.Information;
-    HaltSendQueue = FALSE;
     while (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && SendLength > 0) {
         NextIrpEntry = RemoveHeadList(&FCB->PendingIrpList[FUNCTION_SEND]);
         NextIrp = CONTAINING_RECORD(NextIrpEntry, IRP, Tail.Overlay.ListEntry);
         NextIrpSp = IoGetCurrentIrpStackLocation( NextIrp );
         SendReq = GetLockedData(NextIrp, NextIrpSp);
-        Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
 
         TotalBytesCopied = (ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3];
-        ASSERT(TotalBytesCopied != 0);
+
+        /* This send is still only waiting for window space -- it owns none of
+         * the bytes the transport just reported, and neither does anything
+         * behind it.  Whatever is left is a cancelled send's, and is retired
+         * against FCB->SendOrphanedBytes once the loop ends.  Put the IRP back
+         * and stop; the block below is what finally buffers it.  (The old
+         * ASSERT(TotalBytesCopied != 0) here assumed every queued send owns
+         * window bytes, which was never true of one parked by
+         * LeaveIrpUntilLater().  ASSERT(SendLength == 0) below is the guard
+         * that actually catches a miscount.) */
+        if (TotalBytesCopied == 0)
+        {
+            InsertHeadList(&FCB->PendingIrpList[FUNCTION_SEND],
+                           &NextIrp->Tail.Overlay.ListEntry);
+            break;
+        }
 
         /* If we didn't get enough, keep waiting */
         if (TotalBytesCopied > SendLength)
@@ -131,7 +283,6 @@ static NTSTATUS NTAPI SendComplete
             /* Pend the IRP */
             InsertHeadList(&FCB->PendingIrpList[FUNCTION_SEND],
                            &NextIrp->Tail.Overlay.ListEntry);
-            HaltSendQueue = TRUE;
             break;
         }
 
@@ -142,6 +293,16 @@ static NTSTATUS NTAPI SendComplete
         FCB->Send.BytesUsed -= TotalBytesCopied;
         TotalBytesProcessed += TotalBytesCopied;
         SendLength -= TotalBytesCopied;
+
+        /* That was only a piece of it.  Keep its place at the head, the rest
+         * goes into the window below. */
+        if (SendNeedsRoom(NextIrp))
+        {
+            NextIrp->Tail.Overlay.DriverContext[3] = NULL;
+            InsertHeadList(&FCB->PendingIrpList[FUNCTION_SEND],
+                           &NextIrp->Tail.Overlay.ListEntry);
+            break;
+        }
 
         (void)IoSetCancelRoutine(NextIrp, NULL);
 
@@ -154,72 +315,56 @@ static NTSTATUS NTAPI SendComplete
         IoCompleteRequest(NextIrp, IO_NETWORK_INCREMENT);
     }
 
+    /* Whatever is left belongs to sends that were cancelled after their
+     * payload had already been copied into the window -- see
+     * AfdReleaseSendWindowOwnership().  The transport transmitted those bytes
+     * and counted them here, but there is no longer an IRP to complete for
+     * them, so retire them against the running total directly.  They are
+     * always the tail of the window: an interior stretch is folded into the
+     * IRP that owns the bytes after it, and anything buffered later takes
+     * them over as it is appended behind them. */
+    if (SendLength > 0 && FCB->SendOrphanedBytes > 0)
+    {
+        UINT Orphaned = MIN(SendLength, FCB->SendOrphanedBytes);
+
+        FCB->SendOrphanedBytes -= Orphaned;
+        FCB->Send.BytesUsed -= Orphaned;
+        TotalBytesProcessed += Orphaned;
+        SendLength -= Orphaned;
+    }
+
+    /* Still non-zero means the transport reported bytes that neither a pending
+     * send IRP nor the orphan counter claims, i.e. the window accounting has
+     * drifted.  The bare ASSERT said only that it happened; on the ASUS it
+     * fired 80 ms into a file transfer (2026-08-28 boot 70) and left nothing to
+     * work from.  Print the terms first - the assert still fires, this only
+     * makes it say WHICH side is short. */
+    if (SendLength != 0)
+    {
+        AFD_DbgPrint(MIN_TRACE,("send window drift: SendLength=%u left, "
+                     "Information=%u, orphaned=%u, BytesUsed=%u, processed=%u, "
+                     "pendingEmpty=%u\n",
+                     SendLength, (UINT)Irp->IoStatus.Information,
+                     FCB->SendOrphanedBytes, FCB->Send.BytesUsed,
+                     (UINT)TotalBytesProcessed,
+                     (UINT)IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND])));
+    }
+
     ASSERT(SendLength == 0);
 
-   if ( !HaltSendQueue && !IsListEmpty( &FCB->PendingIrpList[FUNCTION_SEND] ) ) {
-        NextIrpEntry = FCB->PendingIrpList[FUNCTION_SEND].Flink;
+    /* Fill the room that became free, strictly in the order of the queue.  A
+     * send whose payload is already in the window completely needs nothing here:
+     * buffering it again would send it twice.  Only the last send with bytes in
+     * the window can be there in part, and those behind it have none in it. */
+    for (NextIrpEntry = FCB->PendingIrpList[FUNCTION_SEND].Flink;
+         NextIrpEntry != &FCB->PendingIrpList[FUNCTION_SEND] &&
+         FCB->Send.BytesUsed < FCB->Send.Size;
+         NextIrpEntry = NextIrpEntry->Flink)
+    {
         NextIrp = CONTAINING_RECORD(NextIrpEntry, IRP, Tail.Overlay.ListEntry);
-        NextIrpSp = IoGetCurrentIrpStackLocation( NextIrp );
-        SendReq = GetLockedData(NextIrp, NextIrpSp);
-        Map = (PAFD_MAPBUF)(SendReq->BufferArray + SendReq->BufferCount);
 
-        AFD_DbgPrint(MID_TRACE,("SendReq @ %p\n", SendReq));
-
-        SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
-        TotalBytesCopied = 0;
-
-        /* Count the total transfer size */
-        SendLength = 0;
-        for (i = 0; i < SendReq->BufferCount; i++)
-        {
-            SendLength += SendReq->BufferArray[i].len;
-        }
-
-        /* Make sure we've got the space */
-        if (SendLength > SpaceAvail)
-        {
-           /* Blocking sockets have to wait here */
-           if (SendLength <= FCB->Send.Size && !((SendReq->AfdFlags & AFD_IMMEDIATE) || (FCB->NonBlocking)))
-           {
-               FCB->PollState &= ~AFD_EVENT_SEND;
-
-               NextIrp = NULL;
-           }
-
-           /* Check if we can send anything */
-           if (SpaceAvail == 0)
-           {
-               FCB->PollState &= ~AFD_EVENT_SEND;
-
-               /* We should never be non-overlapped and get to this point */
-               ASSERT(SendReq->AfdFlags & AFD_OVERLAPPED);
-
-               NextIrp = NULL;
-           }
-        }
-
-        if (NextIrp != NULL)
-        {
-            for( i = 0; i < SendReq->BufferCount; i++ ) {
-                BytesCopied = MIN(SendReq->BufferArray[i].len, SpaceAvail);
-
-                Map[i].BufferAddress =
-                   MmMapLockedPages( Map[i].Mdl, KernelMode );
-
-                RtlCopyMemory( FCB->Send.Window + FCB->Send.BytesUsed,
-                               Map[i].BufferAddress,
-                               BytesCopied );
-
-                MmUnmapLockedPages( Map[i].BufferAddress, Map[i].Mdl );
-
-                TotalBytesCopied += BytesCopied;
-                SpaceAvail -= BytesCopied;
-                FCB->Send.BytesUsed += BytesCopied;
-            }
-
-            NextIrp->IoStatus.Information = TotalBytesCopied;
-            NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)NextIrp->IoStatus.Information;
-        }
+        if (SendNeedsRoom(NextIrp))
+            CopySendToWindow(FCB, NextIrp, FALSE);
     }
 
     if (FCB->Send.Size - FCB->Send.BytesUsed != 0 && !FCB->SendClosed &&
@@ -238,13 +383,7 @@ static NTSTATUS NTAPI SendComplete
     /* Some data is still waiting */
     if( FCB->Send.BytesUsed )
     {
-        Status = TdiSend( &FCB->SendIrp.InFlightRequest,
-                          FCB->Connection.Object,
-                          0,
-                          FCB->Send.Window,
-                          FCB->Send.BytesUsed,
-                          SendComplete,
-                          FCB );
+        TransmitSendWindow(FCB);
     }
     else
     {
@@ -325,6 +464,212 @@ static NTSTATUS NTAPI PacketSocketSendComplete
     return STATUS_SUCCESS;
 }
 
+#ifdef _WIN64
+static
+NTSTATUS
+AfdConvert32BitUdpWrite(PIRP Irp,
+                        PAFD_SEND_INFO_UDP32 SendReq32,
+                        PAFD_SEND_INFO_UDP* pOutSendReq)
+{
+    PAFD_SEND_INFO_UDP SendReq;
+    
+    SendReq = ExAllocatePoolWithTag(NonPagedPool,
+                                    sizeof(*SendReq),
+                                    TAG_AFD_DATA_BUFFER);
+    if (!SendReq)
+    {
+        return STATUS_NO_MEMORY;
+    }
+
+    SendReq->BufferCount    = SendReq32->BufferCount;
+    SendReq->BufferArray    = UlongToPtr(SendReq32->BufferArray);
+    SendReq->AfdFlags       = SendReq32->AfdFlags;
+    
+    SendReq->TdiRequest.SendDatagramInformation = 
+        UlongToPtr(SendReq32->TdiRequest.SendDatagramInformation);
+        
+    SendReq->TdiRequest.Request.Handle.AddressHandle = 
+        UlongToPtr(SendReq32->TdiRequest.Request.Handle.AddressHandle);
+    
+    SendReq->TdiRequest.Request.RequestNotifyObject = 
+        UlongToPtr(SendReq32->TdiRequest.Request.RequestNotifyObject);
+        
+    SendReq->TdiRequest.Request.RequestContext = 
+        UlongToPtr(SendReq32->TdiRequest.Request.RequestContext);
+        
+    SendReq->TdiRequest.Request.TdiStatus = SendReq32->TdiRequest.Request.TdiStatus;
+    
+    SendReq->TdiConnection.UserDataLength = SendReq32->TdiConnection.UserDataLength;
+    SendReq->TdiConnection.UserData = UlongToPtr(SendReq32->TdiConnection.UserData);
+    
+    SendReq->TdiConnection.OptionsLength = SendReq32->TdiConnection.OptionsLength;
+    SendReq->TdiConnection.Options = UlongToPtr(SendReq32->TdiConnection.Options);
+    
+    SendReq->TdiConnection.RemoteAddressLength = SendReq32->TdiConnection.RemoteAddressLength;
+    SendReq->TdiConnection.RemoteAddress = UlongToPtr(SendReq32->TdiConnection.RemoteAddress);
+    
+    Irp->Tail.Overlay.DriverContext[0] = SendReq;
+    *pOutSendReq = SendReq;
+    
+    ExFreePoolWithTag(SendReq32, TAG_AFD_DATA_BUFFER);
+    return STATUS_SUCCESS;
+}
+#endif
+
+static
+NTSTATUS
+AfdConnectedSocketWriteDataUdp(PAFD_FCB FCB,
+                               PDEVICE_OBJECT DeviceObject, PIRP Irp,
+                               PIO_STACK_LOCATION IrpSp, BOOLEAN Short)
+{
+    PAFD_SEND_INFO_UDP SendReq;
+    PTDI_CONNECTION_INFORMATION TargetAddress;
+    KPROCESSOR_MODE LockMode;
+    NTSTATUS Status;
+
+    /* Check that the socket is bound */
+    if (FCB->SharedData.State != SOCKET_STATE_BOUND || !FCB->RemoteAddress)
+    {
+        AFD_DbgPrint(MIN_TRACE,("Invalid parameter\n"));
+        return UnlockAndMaybeComplete(FCB, 
+                                      STATUS_INVALID_PARAMETER, 
+                                      Irp,
+                                      0);
+    }
+
+    if (!(SendReq = LockRequest(Irp, IrpSp, FALSE, &LockMode)))
+    {
+        return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+    }
+    
+#ifdef _WIN64
+    if ((IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+         IrpSp->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) &&
+        IoIs32bitProcess(Irp))
+    {
+        Status = AfdConvert32BitUdpWrite(Irp, (PAFD_SEND_INFO_UDP32)SendReq, &SendReq);
+        if (!NT_SUCCESS(Status))
+        {
+            return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
+        }
+        
+        SendReq->BufferArray = LockBuffers(SendReq->BufferArray,
+                                           SendReq->BufferCount,
+                                           NULL, NULL,
+                                           FALSE, FALSE, LockMode,
+                                           TRUE);
+    }
+    else
+#endif
+    {
+        /* Must lock buffers before handing off user data */
+        SendReq->BufferArray = LockBuffers(SendReq->BufferArray,
+                                              SendReq->BufferCount,
+                                              NULL, NULL,
+                                              FALSE, FALSE, LockMode,
+                                              FALSE);
+    }
+    
+    if(!SendReq->BufferArray) 
+    {
+        return UnlockAndMaybeComplete(FCB, 
+                                      STATUS_ACCESS_VIOLATION,
+                                      Irp, 
+                                      0);
+    }
+
+    Status = TdiBuildConnectionInfo(&TargetAddress, FCB->RemoteAddress);
+
+    if (!NT_SUCCESS(Status))
+    {
+        UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
+        return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
+    }
+    
+    FCB->PollState &= ~AFD_EVENT_SEND;
+
+    Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
+    if (Status == STATUS_PENDING)
+    {
+        Status = TdiSendDatagram(&FCB->SendIrp.InFlightRequest,
+                                 FCB->AddressFile.Object,
+                                 SendReq->BufferArray[0].buf,
+                                 SendReq->BufferArray[0].len,
+                                 TargetAddress,
+                                 PacketSocketSendComplete,
+                                 FCB);
+                                 
+        if (Status != STATUS_PENDING)
+        {
+            NT_VERIFY(RemoveHeadList(&FCB->PendingIrpList[FUNCTION_SEND]) == &Irp->Tail.Overlay.ListEntry);
+            Irp->IoStatus.Status = Status;
+            Irp->IoStatus.Information = 0;
+            (void)IoSetCancelRoutine(Irp, NULL);
+            UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
+            UnlockRequest(Irp, IoGetCurrentIrpStackLocation(Irp));
+            IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+        }
+    }
+
+    ExFreePoolWithTag(TargetAddress, TAG_AFD_TDI_CONNECTION_INFORMATION);
+
+    SocketStateUnlock(FCB);
+
+    return STATUS_PENDING;
+}
+
+/*
+ * A buffered stream send is about to leave PendingIrpList[FUNCTION_SEND]
+ * without SendComplete() having accounted for it -- it is being cancelled,
+ * which is what AfdCleanupSocket() does to every pending IRP when the last
+ * handle to the socket is closed.
+ *
+ * Its payload is already in FCB->Send.Window, is counted in
+ * FCB->Send.BytesUsed, and is very likely inside an in-flight TdiSend.  TCP has
+ * no un-send: those bytes are still going to the peer, and the transport will
+ * still report them in Irp->IoStatus.Information.  Dropping the count with the
+ * IRP is what left SendComplete() draining the queue empty with bytes still
+ * unaccounted for and tripping ASSERT(SendLength == 0).
+ *
+ * So pass the ownership on rather than discarding it.  The next IRP that holds
+ * window bytes owns the stretch immediately after this one, so folding the
+ * count into it preserves both the total and the order the drain loop consumes
+ * them in -- and it stays correct across IRPs that hold no window bytes at all
+ * (queued by LeaveIrpUntilLater()), since those occupy nothing to step over.
+ * If nothing follows, the bytes are the tail of the window and go to the FCB.
+ *
+ * Must be called with the socket lock held and while Irp is still linked.
+ */
+VOID
+AfdReleaseSendWindowOwnership(PAFD_FCB FCB, PIRP Irp)
+{
+    ULONG_PTR Buffered = (ULONG_PTR)Irp->Tail.Overlay.DriverContext[3];
+    PLIST_ENTRY Entry;
+    PIRP NextIrp;
+
+    /* Never got window space, so it owns none of it. */
+    if (Buffered == 0)
+        return;
+
+    Irp->Tail.Overlay.DriverContext[3] = NULL;
+
+    for (Entry = Irp->Tail.Overlay.ListEntry.Flink;
+         Entry != &FCB->PendingIrpList[FUNCTION_SEND];
+         Entry = Entry->Flink)
+    {
+        NextIrp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+
+        if (NextIrp->Tail.Overlay.DriverContext[3] != NULL)
+        {
+            NextIrp->Tail.Overlay.DriverContext[3] = (PVOID)
+                ((ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3] + Buffered);
+            return;
+        }
+    }
+
+    FCB->SendOrphanedBytes += (UINT)Buffered;
+}
+
 NTSTATUS NTAPI
 AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                             PIO_STACK_LOCATION IrpSp, BOOLEAN Short) {
@@ -332,7 +677,10 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PFILE_OBJECT FileObject = IrpSp->FileObject;
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_SEND_INFO SendReq;
-    UINT TotalBytesCopied = 0, i, SpaceAvail = 0, BytesCopied, SendLength;
+#ifdef _WIN64
+    PAFD_SEND_INFO32 SendReq32 = NULL;
+#endif
+    UINT TotalBytesCopied = 0, SpaceAvail = 0, SendLength;
     KPROCESSOR_MODE LockMode;
 
     UNREFERENCED_PARAMETER(DeviceObject);
@@ -344,75 +692,16 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     FCB->EventSelectDisabled &= ~AFD_EVENT_SEND;
 
-    if( FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS )
+    /* None of this request is in the send window yet.  Every send IRP that
+     * reaches PendingIrpList[FUNCTION_SEND] without having been buffered
+     * leaves this NULL -- including every datagram send, which never uses the
+     * window at all -- which is how AfdReleaseSendWindowOwnership() tells a
+     * buffered send from one that owns no window bytes. */
+    Irp->Tail.Overlay.DriverContext[3] = NULL;
+
+    if(FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
     {
-        PAFD_SEND_INFO_UDP SendReq;
-        PTDI_CONNECTION_INFORMATION TargetAddress;
-
-        /* Check that the socket is bound */
-        if( FCB->SharedData.State != SOCKET_STATE_BOUND || !FCB->RemoteAddress )
-        {
-            AFD_DbgPrint(MIN_TRACE,("Invalid parameter\n"));
-            return UnlockAndMaybeComplete( FCB, STATUS_INVALID_PARAMETER, Irp,
-                                           0 );
-        }
-
-        if( !(SendReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
-            return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp, 0 );
-
-        /* Must lock buffers before handing off user data */
-        SendReq->BufferArray = LockBuffers( SendReq->BufferArray,
-                                            SendReq->BufferCount,
-                                            NULL, NULL,
-                                            FALSE, FALSE, LockMode );
-
-        if( !SendReq->BufferArray ) {
-            return UnlockAndMaybeComplete( FCB, STATUS_ACCESS_VIOLATION,
-                                           Irp, 0 );
-        }
-
-        Status = TdiBuildConnectionInfo( &TargetAddress, FCB->RemoteAddress );
-
-        if( NT_SUCCESS(Status) ) {
-            FCB->PollState &= ~AFD_EVENT_SEND;
-
-            Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
-            if (Status == STATUS_PENDING)
-            {
-                if (SendReq->BufferCount > 1)
-                {
-                    AFD_DbgPrint(MIN_TRACE,("WARN: More than one buffer %ld\n", SendReq->BufferCount));
-                }
-                Status = TdiSendDatagram(&FCB->SendIrp.InFlightRequest,
-                                         FCB->AddressFile.Object,
-                                         SendReq->BufferArray[0].buf,
-                                         SendReq->BufferArray[0].len,
-                                         TargetAddress,
-                                         PacketSocketSendComplete,
-                                         FCB);
-                if (Status != STATUS_PENDING)
-                {
-                    NT_VERIFY(RemoveHeadList(&FCB->PendingIrpList[FUNCTION_SEND]) == &Irp->Tail.Overlay.ListEntry);
-                    Irp->IoStatus.Status = Status;
-                    Irp->IoStatus.Information = ((Status == STATUS_SUCCESS) ? SendReq->BufferArray[0].len : 0);
-                    (void)IoSetCancelRoutine(Irp, NULL);
-                    UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
-                    UnlockRequest(Irp, IoGetCurrentIrpStackLocation(Irp));
-                    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
-                }
-            }
-
-            ExFreePoolWithTag(TargetAddress, TAG_AFD_TDI_CONNECTION_INFORMATION);
-
-            SocketStateUnlock(FCB);
-
-            return STATUS_PENDING;
-        }
-        else
-        {
-            UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, FALSE);
-            return UnlockAndMaybeComplete( FCB, Status, Irp, 0 );
-        }
+        return AfdConnectedSocketWriteDataUdp(FCB, DeviceObject, Irp, IrpSp, Short);
     }
 
     if (FCB->PollState & AFD_EVENT_CLOSE)
@@ -442,12 +731,49 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !(SendReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete
             ( FCB, STATUS_NO_MEMORY, Irp, 0 );
+            
+#ifdef _WIN64
+    if ((IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+         IrpSp->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) &&
+        IoIs32bitProcess(Irp))
+    {
+        SendReq32 = (PAFD_SEND_INFO32)SendReq;
+        SendReq = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(*SendReq),
+                                        TAG_AFD_DATA_BUFFER);
 
-    SendReq->BufferArray = LockBuffers( SendReq->BufferArray,
-                                        SendReq->BufferCount,
-                                        NULL, NULL,
-                                        FALSE, FALSE, LockMode );
+        if (!SendReq)
+        {
+            return UnlockAndMaybeComplete(FCB, 
+                                          STATUS_NO_MEMORY,
+                                          Irp, 0);
+        }
 
+        SendReq->BufferCount     = SendReq32->BufferCount;
+        SendReq->BufferArray     = UlongToPtr(SendReq32->BufferArray);
+        SendReq->AfdFlags        = SendReq32->AfdFlags;
+        SendReq->TdiFlags        = SendReq32->TdiFlags;
+        
+        Irp->Tail.Overlay.DriverContext[0] = SendReq;
+        
+        ExFreePoolWithTag(SendReq32, TAG_AFD_DATA_BUFFER);
+        
+        SendReq->BufferArray = LockBuffers(SendReq->BufferArray,
+                                           SendReq->BufferCount,
+                                           NULL, NULL,
+                                           FALSE, FALSE, LockMode,
+                                           TRUE);
+    }
+    else
+#endif
+    {
+        SendReq->BufferArray = LockBuffers(SendReq->BufferArray,
+                                           SendReq->BufferCount,
+                                           NULL, NULL,
+                                           FALSE, FALSE, LockMode,
+                                           FALSE);
+    }
+    
     if( !SendReq->BufferArray ) {
         return UnlockAndMaybeComplete( FCB, STATUS_ACCESS_VIOLATION,
                                        Irp, 0 );
@@ -466,65 +792,59 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
 
+    /* Sends have to reach the connection in the order they were issued.  If an
+     * earlier send is still waiting for window space, letting this one take
+     * space now would put its bytes into the window -- and so onto the wire --
+     * ahead of the older request's, and would leave the pending list in an
+     * order the send window no longer matches, which SendComplete()'s drain
+     * loop reads as an IRP owning no bytes.  Treat the window as full instead,
+     * so the checks below apply the caller's own blocking/overlapped policy
+     * exactly as they do for a genuinely full window.  Sends that still need
+     * space can only be at the tail, so the last entry is the one to look at. */
+    if (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]))
+    {
+        PIRP LastIrp = CONTAINING_RECORD(FCB->PendingIrpList[FUNCTION_SEND].Blink,
+                                         IRP, Tail.Overlay.ListEntry);
+
+        if (SendNeedsRoom(LastIrp))
+            SpaceAvail = 0;
+    }
+
     AFD_DbgPrint(MID_TRACE,("We can accept %u bytes\n",
                             SpaceAvail));
 
-    /* Count the total transfer size */
-    SendLength = 0;
-    for (i = 0; i < SendReq->BufferCount; i++)
+    SendLength = SendRequestLength(SendReq);
+    Irp->IoStatus.Information = 0;
+
+    SendReq->AfdFlags &= ~AFD_SEND_MAY_END_EARLY;
+    if (!(SendReq->AfdFlags & AFD_OVERLAPPED) &&
+        ((SendReq->AfdFlags & AFD_IMMEDIATE) || FCB->NonBlocking))
     {
-        SendLength += SendReq->BufferArray[i].len;
+        SendReq->AfdFlags |= AFD_SEND_MAY_END_EARLY;
     }
 
-    /* Make sure we've got the space */
-    if (SendLength > SpaceAvail)
+    /* Check if we can send anything */
+    if (SendLength > 0 && SpaceAvail == 0)
     {
-        /* Blocking sockets have to wait here */
-        if (SendLength <= FCB->Send.Size && !((SendReq->AfdFlags & AFD_IMMEDIATE) || (FCB->NonBlocking)))
+        FCB->PollState &= ~AFD_EVENT_SEND;
+
+        /* Callers that don't want to wait fail if we can send nothing */
+        if (SendReq->AfdFlags & AFD_SEND_MAY_END_EARLY)
         {
-            FCB->PollState &= ~AFD_EVENT_SEND;
-            return LeaveIrpUntilLater(FCB, Irp, FUNCTION_SEND);
+            UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
+            return UnlockAndMaybeComplete( FCB, STATUS_CANT_WAIT, Irp, 0 );
         }
 
-        /* Check if we can send anything */
-        if (SpaceAvail == 0)
-        {
-            FCB->PollState &= ~AFD_EVENT_SEND;
-
-            /* Non-overlapped sockets will fail if we can send nothing */
-            if (!(SendReq->AfdFlags & AFD_OVERLAPPED))
-            {
-                UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
-                return UnlockAndMaybeComplete( FCB, STATUS_CANT_WAIT, Irp, 0 );
-            }
-            else
-            {
-                /* Overlapped sockets just pend */
-                return LeaveIrpUntilLater(FCB, Irp, FUNCTION_SEND);
-            }
-        }
+        /* Everyone else just pends */
+        return LeaveIrpUntilLater(FCB, Irp, FUNCTION_SEND);
     }
 
-    for ( i = 0; SpaceAvail > 0 && i < SendReq->BufferCount; i++ )
-    {
-        BytesCopied = MIN(SendReq->BufferArray[i].len, SpaceAvail);
+    /* What doesn't fit now follows from SendComplete() */
+    if (SendLength > 0)
+        CopySendToWindow(FCB, Irp, TRUE);
 
-        AFD_DbgPrint(MID_TRACE,("Copying Buffer %u, %p:%u to %p\n",
-                                i,
-                                SendReq->BufferArray[i].buf,
-                                BytesCopied,
-                                FCB->Send.Window + FCB->Send.BytesUsed));
-
-        RtlCopyMemory(FCB->Send.Window + FCB->Send.BytesUsed,
-                      SendReq->BufferArray[i].buf,
-                      BytesCopied);
-
-        TotalBytesCopied += BytesCopied;
-        SpaceAvail -= BytesCopied;
-        FCB->Send.BytesUsed += BytesCopied;
-    }
-
-    Irp->IoStatus.Information = TotalBytesCopied;
+    TotalBytesCopied = (UINT)Irp->IoStatus.Information;
+    SpaceAvail = FCB->Send.Size - FCB->Send.BytesUsed;
 
     if( TotalBytesCopied == 0 ) {
         AFD_DbgPrint(MID_TRACE,("Empty send\n"));
@@ -544,20 +864,9 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         FCB->PollState &= ~AFD_EVENT_SEND;
     }
 
-    /* We use the IRP tail for some temporary storage here */
-    Irp->Tail.Overlay.DriverContext[3] = (PVOID)Irp->IoStatus.Information;
-
     Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
-    if (Status == STATUS_PENDING && !FCB->SendIrp.InFlightRequest)
-    {
-        TdiSend(&FCB->SendIrp.InFlightRequest,
-                FCB->Connection.Object,
-                0,
-                FCB->Send.Window,
-                FCB->Send.BytesUsed,
-                SendComplete,
-                FCB);
-    }
+    if (Status == STATUS_PENDING)
+        TransmitSendWindow(FCB);
 
     SocketStateUnlock(FCB);
 
@@ -573,6 +882,7 @@ AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_SEND_INFO_UDP SendReq;
     KPROCESSOR_MODE LockMode;
+    BOOLEAN Convert32Bit = FALSE;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -581,6 +891,11 @@ AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
 
     FCB->EventSelectDisabled &= ~AFD_EVENT_SEND;
+
+    /* A datagram send never uses FCB->Send.Window, so it owns no window
+     * bytes; say so explicitly, since it shares PendingIrpList[FUNCTION_SEND]
+     * with the stream sends that do. */
+    Irp->Tail.Overlay.DriverContext[3] = NULL;
 
     /* Check that the socket is bound */
     if( FCB->SharedData.State != SOCKET_STATE_BOUND &&
@@ -598,6 +913,21 @@ AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if( !(SendReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+
+#ifdef _WIN64
+    if ((IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+         IrpSp->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) &&
+        IoIs32bitProcess(Irp))
+    {
+        Status = AfdConvert32BitUdpWrite(Irp, (PAFD_SEND_INFO_UDP32)SendReq, &SendReq);
+        Convert32Bit = TRUE;
+
+        if (!NT_SUCCESS(Status))
+        {
+            return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
+        }
+    }
+#endif
 
     if (FCB->SharedData.State == SOCKET_STATE_CREATED)
     {
@@ -625,7 +955,8 @@ AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     SendReq->BufferArray = LockBuffers( SendReq->BufferArray,
                                         SendReq->BufferCount,
                                         NULL, NULL,
-                                        FALSE, FALSE, LockMode );
+                                        FALSE, FALSE, LockMode,
+                                        Convert32Bit );
 
     if( !SendReq->BufferArray )
         return UnlockAndMaybeComplete( FCB, STATUS_ACCESS_VIOLATION,

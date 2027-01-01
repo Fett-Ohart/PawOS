@@ -1,0 +1,26 @@
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_WELCOMESCREEN DIALOGEX 0, 0, 100, 100
+STYLE WS_POPUP | WS_CLIPCHILDREN
+FONT 8, "MS Shell Dlg"
+BEGIN
+END
+
+STRINGTABLE
+BEGIN
+    IDS_WELCOME_TYPE    "Type your password"
+    IDS_WELCOME_READY   "Welcome back"
+    IDS_WELCOME_LOCKED  "This computer is locked"
+    IDS_WELCOME_CAPS    "Caps Lock is on"
+    IDS_WELCOME_WRONG   "That's not it. Try once more."
+    IDS_WELCOME_COMING  "Loading your settings..."
+    IDS_WELCOME_ENTER   "Come in"
+    IDS_WELCOME_OTHER   "Other User"
+    IDS_WELCOME_RESTART "Restart"
+    IDS_WELCOME_OFF     "Turn Off"
+    IDS_WELCOME_SWITCH  "Switch User"
+    IDS_WELCOME_SIGNEDIN "Signed in"
+    IDS_WELCOME_MORE    "More people: turn the mouse wheel"
+    IDS_WELCOME_OPEN    "Programs still open"
+END

@@ -40,6 +40,7 @@ typedef struct _GLOBAL_DATA
 
     /* Display page */
     HIGHCONTRAST highContrast;
+    WCHAR szContrastScheme[128];
     UINT uCaretBlinkTime;
     UINT uCaretWidth;
     BOOL fShowCaret;
@@ -62,6 +63,7 @@ typedef struct _GLOBAL_DATA
 
 extern HINSTANCE hApplet;
 
+BOOL EditSettings(HWND hwndPage, UINT uDialog, DLGPROC DlgProc, PGLOBAL_DATA pGlobalData);
 void ShowLastWin32Error(HWND hWndOwner);
 
 INT_PTR CALLBACK DisplayPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);

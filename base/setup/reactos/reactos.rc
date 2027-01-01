@@ -29,7 +29,9 @@ IDI_PARTITION   ICON "res/partition.ico"
 
 /* Bitmaps */
 IDB_WATERMARK   BITMAP "res/watermark.bmp"
+3100 BITMAP "res/watermarkx3.bmp" /* IDB_WATERMARK at 300% */
 IDB_HEADER      BITMAP "res/header.bmp"
+3101 BITMAP "res/headerx3.bmp" /* IDB_HEADER at 300% */
 
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "reactos.exe.manifest"
 
@@ -37,6 +39,25 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "reactos.exe.manifest"
 #pragma code_page(65001)
 
 #include <driveteam/teamdlg.rc>
+
+/* "Install next to the other system", see besidepage.c */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_BESIDEPAGE DIALOGEX 0, 0, 317, 143
+STYLE DS_SHELLFONT | WS_CHILD
+FONT 8, "MS Shell Dlg"
+BEGIN
+    /* No LTEXT here: it starts a new group, and the arrow keys stop there */
+    AUTORADIOBUTTON "", IDC_BESIDE, 7, 4, 303, 11, WS_GROUP | WS_TABSTOP
+    CONTROL "Drive:\nPawOS gets:\nStays as it is:", IDC_BESIDELABELS, "Static", SS_LEFT, 19, 19, 56, 28
+    CONTROL "", IDC_BESIDEFACTS, "Static", SS_LEFT | SS_NOPREFIX, 76, 19, 234, 28
+    CONTROL "", IDC_BESIDETEXT, "Static", SS_LEFT | SS_NOPREFIX, 19, 49, 291, 34
+    CONTROL "", IDC_BESIDEPROBLEM, "Static", SS_LEFT | SS_NOPREFIX, 19, 19, 291, 64
+    AUTORADIOBUTTON "", IDC_ERASEDRIVE, 7, 86, 303, 11
+    CONTROL "", IDC_ERASETEXT, "Static", SS_LEFT | SS_NOPREFIX, 19, 98, 291, 9
+    AUTORADIOBUTTON "&Let me choose the drive and the partitions myself", IDC_CHOOSEMYSELF, 7, 113, 303, 11
+    CONTROL "For a certain size, for one of several drives, or for teaming up drives.", -1, "Static", SS_LEFT, 19, 125, 291, 9
+END
 
 #ifdef LANGUAGE_BG_BG
     #include "lang/bg-BG.rc"
@@ -128,3 +149,6 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "reactos.exe.manifest"
 #ifdef LANGUAGE_ZH_TW
     #include "lang/zh-TW.rc"
 #endif
+
+/* The full screen behind the Setup window */
+#include "stage.rc"

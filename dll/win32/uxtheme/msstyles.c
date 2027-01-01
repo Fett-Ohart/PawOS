@@ -893,8 +893,9 @@ static BOOL prepare_alpha (HBITMAP bmp, BOOL* hasAlpha)
     return TRUE;
 }
 
-HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha)
+HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, int cells, BOOL vertical, BOOL* hasAlpha)
 {
+    int dpi = UXTHEME_GetDpi();
     WCHAR szFile[MAX_PATH];
     LPWSTR tmp;
     PTHEME_IMAGE img;
@@ -910,7 +911,7 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
     img = tc->tf->images;
     while (img)
     {
-        if (lstrcmpiW (szFile, img->name) == 0)
+        if (img->dpi == dpi && lstrcmpiW (szFile, img->name) == 0)
         {
             TRACE ("found %p %s: %p\n", img, debugstr_w (img->name), img->image);
             *hasAlpha = img->hasAlpha;
@@ -920,6 +921,14 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
     }
     /* Not found? Load from resources */
     img = HeapAlloc (GetProcessHeap(), 0, sizeof (THEME_IMAGE));
+    img->dpi = dpi;
+    if (dpi != 96)
+    {
+        img->image = UXTHEME_LoadArt(tc->hTheme, szFile, dpi, cells, vertical);
+        prepare_alpha (img->image, hasAlpha);
+    }
+    else
+    {
 #ifdef ENABLE_PNG_SUPPORT
     if (MSSTYLES_TryLoadPng(tc->hTheme, szFile, TEXT(L"IMAGE"), &img->image)) // ...as PNG...
     {
@@ -933,6 +942,7 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
 #ifdef ENABLE_PNG_SUPPORT
     }
 #endif /* ENABLE_PNG_SUPPORT */
+    }
     img->hasAlpha = *hasAlpha;
     /* ...and stow away for later reuse. */
     lstrcpyW (img->name, szFile);
@@ -1097,6 +1107,24 @@ HRESULT MSSTYLES_GetPropertyInt(PTHEME_PROPERTY tp, int *piVal)
         TRACE("Could not parse int property\n");
         return E_PROP_ID_UNSUPPORTED;
     }
+    switch (tp->iPropertyId)
+    {
+        case TMT_BORDERSIZE:
+            /* a thin line gets thicker later than the rest, like those in the pictures */
+            if (*piVal > 0)
+                *piVal = max(1, (*piVal * UXTHEME_GetDpi() + 29) / 96);
+            break;
+        case TMT_ROUNDCORNERWIDTH:
+        case TMT_ROUNDCORNERHEIGHT:
+        case TMT_PROGRESSCHUNKSIZE:
+        case TMT_PROGRESSSPACESIZE:
+        case TMT_TEXTBORDERSIZE:
+            *piVal = UXTHEME_Scale(*piVal);
+            break;
+        default:
+            if (tp->iPrimitiveType == TMT_SIZE)
+                *piVal = UXTHEME_Scale(*piVal);
+    }
     return S_OK;
 }
 
@@ -1138,8 +1166,8 @@ HRESULT MSSTYLES_GetPropertyPosition(PTHEME_PROPERTY tp, POINT *pPoint)
         TRACE("Could not parse position property\n");
         return E_PROP_ID_UNSUPPORTED;
     }
-    pPoint->x = x;
-    pPoint->y = y;
+    pPoint->x = UXTHEME_Scale(x);
+    pPoint->y = UXTHEME_Scale(y);
     return S_OK;
 }
 
@@ -1171,6 +1199,10 @@ HRESULT MSSTYLES_GetPropertyRect(PTHEME_PROPERTY tp, RECT *pRect)
         TRACE("Could not parse rect property\n");
         return E_PROP_ID_UNSUPPORTED;
     }
+    pRect->left = UXTHEME_Scale(pRect->left);
+    pRect->top = UXTHEME_Scale(pRect->top);
+    pRect->right = UXTHEME_Scale(pRect->right);
+    pRect->bottom = UXTHEME_Scale(pRect->bottom);
     return S_OK;
 }
 
@@ -1191,5 +1223,9 @@ HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMar
         TRACE("Could not parse margins property\n");
         return E_PROP_ID_UNSUPPORTED;
     }
+    pMargins->cxLeftWidth = UXTHEME_Scale(pMargins->cxLeftWidth);
+    pMargins->cxRightWidth = UXTHEME_Scale(pMargins->cxRightWidth);
+    pMargins->cyTopHeight = UXTHEME_Scale(pMargins->cyTopHeight);
+    pMargins->cyBottomHeight = UXTHEME_Scale(pMargins->cyBottomHeight);
     return S_OK;
 }

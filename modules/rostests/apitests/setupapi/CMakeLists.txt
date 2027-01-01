@@ -1,9 +1,16 @@
 
 list(APPEND SOURCE
+    CM_Get_Device_Interface_List.c
+    CM_MapCrToWin32Err.c
+    SetupCopyOEMInf.c
     devclass.c
+    DevQuery.c
+    SetupDiCreateDeviceInfo.c
+    SetupDiDeviceProperty.c
     SetupDiInstallClassExA.c
     SetupDiGetActualModelsSection.c
     SetupInstallServicesFromInfSectionEx.c
+    SwDevice.c
     testlist.c)
 
 add_executable(setupapi_apitest ${SOURCE})

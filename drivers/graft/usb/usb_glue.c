@@ -30,6 +30,7 @@ typedef struct _GADGET
     void *Dev;                                  /* what the Linux side calls it */
     KSPIN_LOCK Lock;
     USBD_PIPE_HANDLE Pipe[ENDPOINTS];
+    ULONG NextFrame[ENDPOINTS];                 /* where a stream of sound to a gadget goes on */
     USBD_CONFIGURATION_HANDLE Configuration;
     PUSB_CONFIGURATION_DESCRIPTOR Descriptor;
     USBD_INTERFACE_HANDLE Interface[32];
@@ -201,6 +202,26 @@ static NTSTATUS NTAPI Done(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
+/* A stream to a gadget that got behind. PawOS (like Windows) would throw away the pieces whose moment has passed. Linux's
+   drivers count on every piece being sent, just later: a lost piece cuts a packet of theirs in half. So then we name the
+   moment ourselves. Only for USB 1 speed, where one piece is one frame, and only where the controller's driver tells the time */
+static BOOLEAN StartsLate(GADGET *g, struct host_usb_transfer *t, ULONG *Frame)
+{
+    ULONG Now = 0, *Next = &g->NextFrame[SLOT(t->endpoint)];
+    BOOLEAN Late;
+    KIRQL Irql;
+
+    if (t->endpoint & 0x80 || !g->HaveCalls || g->Calls.IsDeviceHighSpeed(g->Calls.BusContext)) return FALSE;
+    if (!NT_SUCCESS(g->Calls.QueryBusTime(g->Calls.BusContext, &Now)) || !Now) return FALSE; /* usbport says yes and tells nothing */
+    KeAcquireSpinLock(&g->Lock, &Irql);
+    Late = (LONG)(*Next - Now) < 2 || (LONG)(*Next - Now) > 1000;
+    if (Late) *Next = Now + 5;
+    *Frame = *Next;
+    *Next += t->packets;
+    KeReleaseSpinLock(&g->Lock, Irql);
+    return Late;
+}
+
 BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
 {
     GADGET *g = host;
@@ -248,7 +269,7 @@ BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
         c->Hdr.Function = URB_FUNCTION_ISOCH_TRANSFER;
         c->Hdr.Length = (USHORT)GET_ISO_URB_SIZE(t->packets);
         c->PipeHandle = Pipe;
-        c->TransferFlags = Way | USBD_START_ISO_TRANSFER_ASAP;
+        c->TransferFlags = Way | (StartsLate(g, t, &c->StartFrame) ? 0 : USBD_START_ISO_TRANSFER_ASAP);
         c->TransferBufferLength = t->length;
         c->TransferBuffer = t->buffer;
         c->NumberOfPackets = t->packets;
@@ -469,6 +490,50 @@ static void LetGo(GADGET *g)
     if (g->Dev) { void *Dev = g->Dev; g->Dev = NULL; kpi_usb_remove(Dev); }
     if (g->HaveCalls) { g->HaveCalls = FALSE; g->Calls.InterfaceDereference(g->Calls.BusContext); }
 }
+
+#ifdef GRAFT_USB_NET /* a network card: NDIS has the device, ndis/ndis_glue.c asks */
+
+void *host_usb_open(void *Device, void *Below, int *HowFast)
+{
+    GADGET *g = ExAllocatePoolWithTag(NonPagedPool, sizeof(*g), TAG);
+    C_ASSERT(sizeof(SHOT *) <= sizeof(host_opaque));
+    if (!g) return NULL;
+    RtlZeroMemory(g, sizeof(*g));
+    g->Self = Device;
+    g->Below = Below;
+    KeInitializeSpinLock(&g->Lock);
+    IoInitializeRemoveLock(&g->Busy, TAG, 0, 0);
+    *HowFast = Speed(g);
+    return g;
+}
+int host_usb_here(void *host)
+{
+    GADGET *g = host;
+    PIRP Irp = IoAllocateIrp(g->Below->StackSize, FALSE);
+    PIO_STACK_LOCATION Next;
+    ULONG Port = 0;
+    NTSTATUS Status;
+    if (!Irp) return 1;
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Next = IoGetNextIrpStackLocation(Irp);
+    Next->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
+    Next->Parameters.DeviceIoControl.IoControlCode = IOCTL_INTERNAL_USB_GET_PORT_STATUS;
+    Next->Parameters.Others.Argument1 = &Port;
+    Status = SendAndWait(g->Below, Irp);
+    IoFreeIrp(Irp);
+    if (Status == STATUS_NOT_SUPPORTED || Status == STATUS_NOT_IMPLEMENTED) return 1; /* can't tell */
+    return NT_SUCCESS(Status) && (Port & USBD_PORT_CONNECTED);
+}
+void host_usb_close(void *host)
+{
+    GADGET *g = host;
+    LetGo(g);
+    if (NT_SUCCESS(IoAcquireRemoveLock(&g->Busy, g))) IoReleaseRemoveLockAndWait(&g->Busy, g);
+    if (g->Descriptor) ExFreePoolWithTag(g->Descriptor, TAG);
+    ExFreePoolWithTag(g, TAG);
+}
+
+#else
 
 static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
 {
@@ -708,3 +773,5 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     if (e) EndWatch();
     return e ? STATUS_DRIVER_UNABLE_TO_LOAD : STATUS_SUCCESS;
 }
+
+#endif

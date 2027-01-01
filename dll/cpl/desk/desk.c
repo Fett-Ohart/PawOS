@@ -124,7 +124,7 @@ static const struct
     LPWSTR Name;
 } PropPages[] =
 {
-    /* { IDD_THEMES, ThemesPageProc, NULL, L"Themes" }, */ /* TODO: */
+    { IDD_THEMES, ThemesPageProc, NULL, L"Themes" },
     { IDD_BACKGROUND, BackgroundPageProc, NULL, L"Desktop" },
     { IDD_SCREENSAVER, ScreenSaverPageProc, NULL, L"Screen Saver" },
     { IDD_APPEARANCE, AppearancePageProc, NULL, L"Appearance" },
@@ -172,7 +172,9 @@ DisplayApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
         int argc;
         int i;
 
-        nPage = _wtoi((PWSTR)lParam);
+        /* The numbers are older than the Themes page: 0 is the desktop, 3 the settings of the screen */
+        if (iswdigit(*(PCWSTR)lParam))
+            nPage = _wtoi((PCWSTR)lParam) + 1;
 
         argv = CommandLineToArgvW((LPCWSTR)lParam, &argc);
 

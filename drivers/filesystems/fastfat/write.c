@@ -33,7 +33,7 @@ Abstract:
 //
 
 #define CollectWriteStats(VCB,OPEN_TYPE,BYTE_COUNT) {                                        \
-    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common; \
+    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common; \
     if (((OPEN_TYPE) == UserFileOpen)) {                                                     \
         Stats->UserFileWrites += 1;                                                          \
         Stats->UserFileWriteBytes += (ULONG)(BYTE_COUNT);                                    \
@@ -387,6 +387,16 @@ Return Value:
 
     NT_ASSERT( Vcb != NULL );
 
+    if ((TypeOfOpen == UserFileOpen) &&
+        !PagingIo &&
+        !SynchronousIo &&
+        (StartingByte.QuadPart == (LONGLONG)-2)) {
+
+        Irp->IoStatus.Information = 0;
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
     //
     //  Save callers who try to do cached IO to the raw volume from themselves.
     //
@@ -573,6 +583,16 @@ Return Value:
         //
         //  We need to skip over any clean sectors at the start of the write.
         //
+#ifdef __REACTOS__
+        //  Two flushes can come here at once.  Each one takes the sectors off the
+        //  Mcb that it is going to write, so only one may look at a time.  Others
+        //  can still add sectors meanwhile.
+        //
+
+        ExAcquireFastMutex( &Vcb->DirtyFatWriteMutex );
+
+        //
+#endif
         //  Also check the two cases where there are no dirty fats in the
         //  desired write range, and complete them with success.
         //
@@ -593,6 +613,10 @@ Return Value:
 
             DebugTrace(0, DEBUG_TRACE_DEBUG_HOOKS,
                        "No dirty fat sectors in the write range.\n", 0);
+
+#ifdef __REACTOS__
+            ExReleaseFastMutex( &Vcb->DirtyFatWriteMutex );
+#endif
 
             FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
             return STATUS_SUCCESS;
@@ -709,7 +733,18 @@ Return Value:
                         //  and compute the start of the next dirty run.
                         //
 
+#ifdef __REACTOS__
+                        //  Somebody may have made it dirty since we looked at the
+                        //  run before it: then the next dirty run starts here.
+                        //
+
+                        if (CleanLbo != 0) {
+
+                            CleanByteCount = 0;
+                        }
+#else
                         NT_ASSERT (CleanLbo == 0);
+#endif
 
                         //
                         //  If the next dirty run starts beyond the desired
@@ -744,6 +779,20 @@ Return Value:
 
         WriteLength = (DirtyVbo + DirtyByteCount) - StartingDirtyVbo;
 
+#ifdef __REACTOS__
+        //
+        //  Set the sectors clean before the write, not after it.  Nothing
+        //  keeps others from changing FAT entries while we write, and what
+        //  they add to the Mcb meanwhile has to stay in there.
+        //
+
+        FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                           StartingDirtyVbo,
+                           WriteLength );
+
+        ExReleaseFastMutex( &Vcb->DirtyFatWriteMutex );
+#endif
+
         //
         // We must now assume that the write will complete with success,
         // and initialize our expected status in RaiseIosb.  It will be
@@ -769,9 +818,25 @@ Return Value:
 
             if ((ULONG)Vcb->Bpb.Fats > 2) {
 
+#ifdef __REACTOS__
+                IoRuns = ExAllocatePoolWithTag( PagedPool,
+                                                (ULONG)(Vcb->Bpb.Fats*sizeof(IO_RUN)),
+                                                TAG_IO_RUNS );
+
+                if (IoRuns == NULL) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+
+                    FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES );
+                }
+#else
                 IoRuns = FsRtlAllocatePoolWithTag( PagedPool,
                                                    (ULONG)(Vcb->Bpb.Fats*sizeof(IO_RUN)),
                                                    TAG_IO_RUNS );
+#endif
 
             } else {
 
@@ -790,7 +855,15 @@ Return Value:
             //  Keep track of meta-data disk ios.
             //
 
-            Vcb->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common.MetaDataDiskWrites += Vcb->Bpb.Fats;
+            Vcb->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common.MetaDataDiskWrites += Vcb->Bpb.Fats;
+
+            //
+            //  FatMultipleAsync only updates the master IRP status from a
+            //  child IRP on failure.  Seed the master IRP with the expected
+            //  success result before issuing the FAT copy writes.
+            //
+
+            Irp->IoStatus = RaiseIosb;
 
             _SEH2_TRY {
 
@@ -801,6 +874,16 @@ Return Value:
                                   IoRuns );
 
             } _SEH2_FINALLY {
+
+#ifdef __REACTOS__
+                if (_SEH2_AbnormalTermination()) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+                }
+#endif
 
                 if (IoRuns != StackIoRuns) {
 
@@ -862,12 +945,20 @@ Return Value:
 
         if ( NT_SUCCESS( Status = Irp->IoStatus.Status )) {
 
+#ifndef __REACTOS__
             FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
                                StartingDirtyVbo,
                                WriteLength );
+#endif
 
         } else {
 
+#ifdef __REACTOS__
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                            StartingDirtyVbo,
+                            StartingDirtyVbo,
+                            WriteLength );
+#endif
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 
@@ -2691,9 +2782,9 @@ Return Value:
 
         if ( TypeOfOpen == UserDirectoryOpen ) {
 
-            DebugTrace( 0, Dbg, "FatCommonWrite -> STATUS_INVALID_PARAMETER\n", 0);
+            DebugTrace( 0, Dbg, "FatCommonWrite -> STATUS_INVALID_DEVICE_REQUEST\n", 0);
 
-            try_return( Status = STATUS_INVALID_PARAMETER );
+            try_return( Status = STATUS_INVALID_DEVICE_REQUEST );
         }
 
         //
@@ -2895,6 +2986,24 @@ Return Value:
                 FcbOrDcb->Header.FileSize.LowPart = InitialFileSize;
                 FcbOrDcb->Header.ValidDataLength.LowPart = InitialValidDataLength;
 
+                //
+                //  ValidDataLength must never exceed FileSize.  When this write
+                //  began as an extend that also pushed out ValidDataLength, the
+                //  captured InitialValidDataLength can be larger than the
+                //  InitialFileSize we are restoring here (for example a zero
+                //  length / write-to-EOF request whose copy faulted after the
+                //  size was provisionally grown).  Restoring the two fields
+                //  verbatim would leave the Fcb with ValidDataLength > FileSize,
+                //  which violates the invariant FatCommonWrite (and the rest of
+                //  the driver) relies on.  Clamp it so the rolled-back state is
+                //  always self consistent.
+                //
+
+                if (FcbOrDcb->Header.ValidDataLength.LowPart > FcbOrDcb->Header.FileSize.LowPart) {
+
+                    FcbOrDcb->Header.ValidDataLength.LowPart = FcbOrDcb->Header.FileSize.LowPart;
+                }
+
                 NT_ASSERT( FcbOrDcb->Header.FileSize.LowPart <= FcbOrDcb->Header.AllocationSize.LowPart );
 
                 //
@@ -3069,5 +3178,3 @@ Return Value:
     ExFreePool( Parameter );
 
 }
-
-

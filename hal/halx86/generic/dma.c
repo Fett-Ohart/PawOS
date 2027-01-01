@@ -153,7 +153,16 @@ static DMA_OPERATIONS HalpDmaOperations = {
 };
 #endif
 
-#define MAX_MAP_REGISTERS 64
+/*
+ * Upper limit of the shared pool of bounce buffers, in pages. Every running
+ * transfer of every device that can only address 32 bits takes its buffers
+ * here, so the pool has to be able to grow with the number of processors and
+ * devices. Memory is only taken when it is needed.
+ */
+#define MAX_MAP_REGISTERS 2048
+
+/* The pool grows by at least this many pages (64 KB) */
+#define MAP_REGISTER_GROWTH 16
 
 #define TAG_DMA ' AMD'
 
@@ -211,7 +220,9 @@ HalpInitDma(VOID)
      */
     InitializeListHead(&HalpDmaAdapterList);
     KeInitializeSpinLock(&HalpDmaAdapterListLock);
-    KeInitializeEvent(&HalpDmaLock, NotificationEvent, TRUE);
+    /* An auto-reset event: a notification event never resets, so every
+     * waiter passed it and growths / adapter creation ran concurrently. */
+    KeInitializeEvent(&HalpDmaLock, SynchronizationEvent, TRUE);
     HalpMasterAdapter = HalpDmaAllocateMasterAdapter();
 
     /*
@@ -276,10 +287,25 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
     PHYSICAL_ADDRESS BoundryAddressMultiple;
     KIRQL OldIrql;
     ULONG MapRegisterCount;
+    ULONG PlaceHolderCount;
 
-    /* Check if enough map register slots are available. */
+    /*
+     * Check if enough map register slots are available.
+     *
+     * The loop below burns an extra slot as a placeholder whenever the new
+     * block does not continue the previous one, and (for non-EISA DMA) on
+     * every 64Kb break inside it.  Those slots used to be left out of this
+     * check, so a growth that exactly filled the table walked one entry past
+     * MapRegisterBase[MAX_MAP_REGISTERS] and cleared one bit past the end of
+     * the bitmap - a write into whatever nonpaged pool block follows them.
+     * Reserve room for the placeholders instead.
+     */
     MapRegisterCount = BYTES_TO_PAGES(SizeOfMapBuffers);
-    if (MapRegisterCount + AdapterObject->NumberOfMapRegisters > MAX_MAP_REGISTERS)
+    PlaceHolderCount = (AdapterObject->NumberOfMapRegisters != 0) ? 1 : 0;
+    if (!HalpEisaDma) PlaceHolderCount += MapRegisterCount >> 4;
+
+    if (MapRegisterCount + PlaceHolderCount +
+        AdapterObject->NumberOfMapRegisters > MAX_MAP_REGISTERS)
     {
         DPRINT("No more map register slots available! (Current: %d | Requested: %d | Limit: %d)\n",
                AdapterObject->NumberOfMapRegisters,
@@ -295,7 +321,27 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
     HighestAcceptableAddress = HalpGetAdapterMaximumPhysicalAddress(AdapterObject);
     LowestAcceptableAddress.HighPart = 0;
     LowestAcceptableAddress.LowPart = HighestAcceptableAddress.LowPart == 0xFFFFFFFF ? 0x1000000 : 0;
-    BoundryAddressMultiple.QuadPart = 0;
+
+    /*
+     * Keep each allocation within a single 64Kb region.  The loop below burns
+     * a map register as a placeholder whenever a run of pages crosses a 64Kb
+     * boundary, because the legacy DMA controller cannot cross one.  When that
+     * happens *inside* an allocation it permanently fragments the shared map
+     * register bitmap: with MAX_MAP_REGISTERS pages chopped every 64Kb, a
+     * contiguous run of the full 16 registers that HalGetAdapter hands out to
+     * a busmaster becomes unobtainable, and such a request then waits on the
+     * master adapter queue forever.  Asking for a non-straddling block yields
+     * an aligned region instead, so the placeholder is only ever needed
+     * between separate allocations.
+     */
+    if (SizeOfMapBuffers <= 0x10000)
+    {
+        BoundryAddressMultiple.QuadPart = 0x10000;
+    }
+    else
+    {
+        BoundryAddressMultiple.QuadPart = 0;
+    }
 
     VirtualAddress = MmAllocateContiguousMemorySpecifyCache(MapRegisterCount << PAGE_SHIFT,
                                                             LowestAcceptableAddress,
@@ -362,6 +408,17 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
                     CurrentEntry++;
                     AdapterObject->NumberOfMapRegisters++;
                 }
+            }
+
+            /*
+             * Belt and braces: whatever the placeholder arithmetic above
+             * worked out to, never touch an entry outside the table.
+             */
+            if ((ULONG)(CurrentEntry - AdapterObject->MapRegisterBase) >= MAX_MAP_REGISTERS)
+            {
+                DPRINT1("HalpGrowMapBuffers: map register table full, %lu page(s) dropped\n",
+                        MapRegisterCount);
+                break;
             }
 
             RtlClearBit(AdapterObject->MapRegisters,
@@ -431,6 +488,17 @@ HalpDmaAllocateMasterAdapter(VOID)
 
     RtlZeroMemory(MasterAdapter->MapRegisterBase,
                   SizeOfBitmap * sizeof(ROS_MAP_REGISTER_ENTRY));
+
+#ifdef _M_AMD64
+    /*
+     * The global map-buffer pool is used by bus-master devices on amd64.
+     * Do not exhaust the scarce ISA 24-bit window for this pool; individual
+     * legacy adapters still carry their own addressing limits.
+     */
+    MasterAdapter->MasterDevice = TRUE;
+    MasterAdapter->Dma32BitAddresses = TRUE;
+#endif
+
     if (!HalpGrowMapBuffers(MasterAdapter, 0x10000))
     {
         ExFreePool(MasterAdapter);
@@ -703,15 +771,19 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
     /*
      * Calculate the number of map registers.
      *
-     * - For EISA and PCI scatter/gather no map registers are needed.
+     * - For EISA and 64-bit PCI scatter/gather no map registers are needed.
      * - For ISA slave scatter/gather one map register is needed.
      * - For all other cases the number of map registers depends on
      *   DeviceDescription->MaximumLength.
+     *
+     * PCI scatter/gather devices with only 32-bit addressing still need map
+     * registers so IoMapTransfer can bounce buffers above the device limit.
      */
     MaximumLength = DeviceDescription->MaximumLength & MAXLONG;
     if ((DeviceDescription->ScatterGather) &&
         ((DeviceDescription->InterfaceType == Eisa) ||
-         (DeviceDescription->InterfaceType == PCIBus)))
+         ((DeviceDescription->InterfaceType == PCIBus) &&
+          (DeviceDescription->Dma64BitAddresses))))
     {
         MapRegisters = 0;
     }
@@ -1106,35 +1178,67 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
  *
  * @implemented
  */
- VOID
- NTAPI
- HalPutScatterGatherList(IN PADAPTER_OBJECT AdapterObject,
-                         IN PSCATTER_GATHER_LIST ScatterGather,
-						 IN BOOLEAN WriteToDevice)
+VOID
+NTAPI
+HalPutScatterGatherList(IN PADAPTER_OBJECT AdapterObject,
+                        IN PSCATTER_GATHER_LIST ScatterGather,
+                        IN BOOLEAN WriteToDevice)
 {
     PSCATTER_GATHER_CONTEXT AdapterControlContext = (PSCATTER_GATHER_CONTEXT)ScatterGather->Reserved;
-	ULONG i;
+    PVOID MapRegisterBase;
+    BOOLEAN FreeAdapterControlContext;
+    ULONG i;
 
-	for (i = 0; i < ScatterGather->NumberOfElements; i++)
-	{
-	     IoFlushAdapterBuffers(AdapterObject,
-		                       AdapterControlContext->Mdl,
-							   AdapterControlContext->MapRegisterBase,
-							   AdapterControlContext->CurrentVa,
-							   ScatterGather->Elements[i].Length,
-							   AdapterControlContext->WriteToDevice);
-		 AdapterControlContext->CurrentVa += ScatterGather->Elements[i].Length;
-	}
+    for (i = 0; i < ScatterGather->NumberOfElements; i++)
+    {
+        MapRegisterBase = AdapterControlContext->MapRegisterBase;
+        if ((MapRegisterBase != NULL) &&
+            !((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG))
+        {
+            PROS_MAP_REGISTER_ENTRY MapRegister;
+            PHYSICAL_ADDRESS ElementAddress;
+            ULONG j;
 
-	IoFreeMapRegisters(AdapterObject,
-	                   AdapterControlContext->MapRegisterBase,
-					   AdapterControlContext->MapRegisterCount);
+            MapRegister = MapRegisterBase;
+            ElementAddress = ScatterGather->Elements[i].Address;
+            ElementAddress.QuadPart -= BYTE_OFFSET(ElementAddress.LowPart);
+
+            for (j = 0; j < AdapterControlContext->MapRegisterCount; j++)
+            {
+                if (MapRegister[j].PhysicalAddress.QuadPart == ElementAddress.QuadPart)
+                {
+                    MapRegisterBase = &MapRegister[j];
+                    break;
+                }
+            }
+        }
+
+        IoFlushAdapterBuffers(AdapterObject,
+                              AdapterControlContext->Mdl,
+                              MapRegisterBase,
+                              AdapterControlContext->CurrentVa,
+                              ScatterGather->Elements[i].Length,
+                              AdapterControlContext->WriteToDevice);
+        AdapterControlContext->CurrentVa += ScatterGather->Elements[i].Length;
+    }
+
+    if ((AdapterControlContext->MapRegisterBase != NULL) &&
+        !((ULONG_PTR)AdapterControlContext->MapRegisterBase & MAP_BASE_SW_SG))
+    {
+        ((PROS_MAP_REGISTER_ENTRY)AdapterControlContext->MapRegisterBase)->Counter = 0;
+    }
+
+    IoFreeMapRegisters(AdapterObject,
+                       AdapterControlContext->MapRegisterBase,
+                       AdapterControlContext->MapRegisterCount);
 
 
-	ExFreePoolWithTag(ScatterGather, TAG_DMA);
+    FreeAdapterControlContext = !AdapterControlContext->UsingUserBuffer;
+
+    ExFreePoolWithTag(ScatterGather, TAG_DMA);
 
     /* If this is our buffer, release it */
-    if (!AdapterControlContext->UsingUserBuffer)
+    if (FreeAdapterControlContext)
         ExFreePoolWithTag(AdapterControlContext, TAG_DMA);
 
     DPRINT("S/G DMA has finished!\n");
@@ -1155,6 +1259,7 @@ HalCalculateScatterGatherListSize(
 
     UNIMPLEMENTED_ONCE;
 
+    /* A buffer that does not start on a page boundary touches one page more */
     NumberOfMapRegisters = ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length);
     SgSize = sizeof(SCATTER_GATHER_CONTEXT);
 
@@ -1422,23 +1527,83 @@ HalpGrowMapBufferWorker(IN PVOID DeferredContext)
      */
     KeWaitForSingleObject(&HalpDmaLock, Executive, KernelMode, FALSE, NULL);
     Succeeded = HalpGrowMapBuffers(WorkItem->AdapterObject->MasterAdapter,
-                                   WorkItem->NumberOfMapRegisters << PAGE_SHIFT);
+                                   max(WorkItem->NumberOfMapRegisters, MAP_REGISTER_GROWTH) << PAGE_SHIFT);
     KeSetEvent(&HalpDmaLock, 0, 0);
 
-    if (Succeeded)
+    /*
+     * Flush the adapter queue no matter how the growth went: map registers
+     * freed by other adapters since this work item was queued may already
+     * satisfy the queue head, and this routine and IoFreeMapRegisters are
+     * the only places that ever re-examine the queue. The easiest way to
+     * flush is to call IoFreeMapRegisters to not free any registers. Note
+     * that we use the magic (PVOID)2 map register base to bypass the
+     * parameter checking.
+     */
+    OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
+    IoFreeMapRegisters(WorkItem->AdapterObject, (PVOID)2, 0);
+    KfLowerIrql(OldIrql);
+
+    if (!Succeeded)
     {
-        /*
-         * Flush the adapter queue now that new map registers are ready. The
-         * easiest way to do that is to call IoFreeMapRegisters to not free
-         * any registers. Note that we use the magic (PVOID)2 map register
-         * base to bypass the parameter checking.
-         */
-        OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
-        IoFreeMapRegisters(WorkItem->AdapterObject, (PVOID)2, 0);
-        KfLowerIrql(OldIrql);
+        PADAPTER_OBJECT MasterAdapter = WorkItem->AdapterObject->MasterAdapter;
+        BOOLEAN QueueStuck;
+
+        KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
+        QueueStuck = !IsListEmpty(&MasterAdapter->AdapterQueue);
+        KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
+
+        if (QueueStuck)
+        {
+            /*
+             * Growth failed with adapters still queued. Giving up here
+             * strands them forever: their execution routines only run from
+             * the queue walk above, so a request the current bitmap cannot
+             * satisfy would never be delivered to its driver and the IRP
+             * behind it would stay pending for good. Retry the growth
+             * instead, with a delay so a persistent failure does not
+             * busy-loop a worker thread on contiguous-memory allocation.
+             */
+            static LONG HalpGrowRetries = 0;
+            LONG Retries = InterlockedIncrement(&HalpGrowRetries);
+            LARGE_INTEGER Delay;
+
+            if (Retries == 1 || (Retries % 40) == 0)
+            {
+                DPRINT1("HalpGrowMapBufferWorker: growth failed with adapters still queued (%ld retries)\n",
+                        Retries);
+            }
+
+            Delay.QuadPart = -250 * 10000;    /* 250 ms */
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
+            return;
+        }
     }
 
     ExFreePool(WorkItem);
+}
+
+/**
+ * @name HalpQueueGrowMapBuffers
+ *
+ * Has a worker make more map registers and hand them to the adapters that wait.
+ */
+static
+VOID
+HalpQueueGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
+                        IN ULONG NumberOfMapRegisters)
+{
+    PGROW_WORK_ITEM WorkItem;
+
+    WorkItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(GROW_WORK_ITEM), TAG_DMA);
+    if (WorkItem)
+    {
+        ExInitializeWorkItem(&WorkItem->WorkQueueItem, HalpGrowMapBufferWorker, WorkItem);
+        WorkItem->AdapterObject = AdapterObject;
+        WorkItem->NumberOfMapRegisters = NumberOfMapRegisters;
+
+        ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
+    }
 }
 
 /**
@@ -1473,12 +1638,22 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
                           IN PDRIVER_CONTROL ExecutionRoutine)
 {
     PADAPTER_OBJECT MasterAdapter;
-    PGROW_WORK_ITEM WorkItem;
     ULONG Index = MAXULONG;
     ULONG Result;
     KIRQL OldIrql;
 
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    /*
+     * A request for more map registers than one transfer may use is refused
+     * whether or not the channel is free: IoFreeAdapterChannel starts the
+     * requests queued on the channel without checking them again.
+     */
+    if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters) &&
+        (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     /* Set up the wait context block in case we can't run right away. */
     WaitContextBlock->DeviceRoutine = ExecutionRoutine;
@@ -1498,13 +1673,6 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
 
     if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters))
     {
-        if (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel)
-        {
-            AdapterObject->NumberOfMapRegisters = 0;
-            IoFreeAdapterChannel(AdapterObject);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-
         /*
          * Get the map registers. This is partly complicated by the fact
          * that new map registers can only be allocated at PASSIVE_LEVEL
@@ -1546,17 +1714,7 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
         {
             InsertTailList(&MasterAdapter->AdapterQueue, &AdapterObject->AdapterQueue);
 
-            WorkItem = ExAllocatePoolWithTag(NonPagedPool,
-                                             sizeof(GROW_WORK_ITEM),
-                                             TAG_DMA);
-            if (WorkItem)
-            {
-                ExInitializeWorkItem(&WorkItem->WorkQueueItem, HalpGrowMapBufferWorker, WorkItem);
-                WorkItem->AdapterObject = AdapterObject;
-                WorkItem->NumberOfMapRegisters = NumberOfMapRegisters;
-
-                ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
-            }
+            HalpQueueGrowMapBuffers(AdapterObject, NumberOfMapRegisters);
 
             KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
 
@@ -1572,6 +1730,22 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
     }
 
     AdapterObject->CurrentWcb = WaitContextBlock;
+
+    if (AdapterObject->MapRegisterBase != NULL)
+    {
+        /*
+         * Software scatter/gather grants carry MAP_BASE_SW_SG in the low
+         * bits of the pointer, so the entry has to be reached through the
+         * masked pointer.  Skipping them let such a grant start with
+         * whatever the previous owner of that entry had left in Counter,
+         * and a left-over MAXULONG (the "whole buffer was bounced" marker)
+         * is then taken by IoMapTransfer as a map register *index*: it
+         * reads a physical address from far outside the table and programs
+         * the device with it.
+         */
+        ((PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)AdapterObject->MapRegisterBase &
+                                   ~MAP_BASE_SW_SG))->Counter = 0;
+    }
 
     Result = ExecutionRoutine(WaitContextBlock->DeviceObject,
                               WaitContextBlock->CurrentIrp,
@@ -1643,6 +1817,9 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
 
     for (;;)
     {
+        /* Every request has to find its own registers */
+        Index = MAXULONG;
+
         /*
          * To keep map registers, call here with AdapterObject->
          * NumberOfMapRegisters set to zero. This trick is used in
@@ -1665,8 +1842,18 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
         AdapterObject->CurrentWcb = WaitContextBlock;
         AdapterObject->NumberOfMapRegisters = WaitContextBlock->NumberOfMapRegisters;
 
-        if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->MasterAdapter))
+        /*
+         * An adapter that reaches all memory has no use for map registers. Asking
+         * for them here, for a request that only waited because another processor
+         * held the channel, left the request stuck when there were too few.
+         */
+        if ((WaitContextBlock->NumberOfMapRegisters) &&
+            (AdapterObject->NeedsMapRegisters) &&
+            (MasterAdapter != NULL))
         {
+            ASSERT(MasterAdapter != NULL);
+            ASSERT(WaitContextBlock->NumberOfMapRegisters <= AdapterObject->MapRegistersPerChannel);
+
             KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
 
             if (IsListEmpty(&MasterAdapter->AdapterQueue))
@@ -1687,8 +1874,12 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
             if (Index == MAXULONG)
             {
                 InsertTailList(&MasterAdapter->AdapterQueue, &AdapterObject->AdapterQueue);
+#ifndef _MINIHAL_
+                HalpQueueGrowMapBuffers(AdapterObject, WaitContextBlock->NumberOfMapRegisters);
+#endif
                 KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
-                break;
+                /* Whoever grants the registers goes on from here */
+                return;
             }
 
             KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
@@ -1697,6 +1888,30 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
         {
             AdapterObject->MapRegisterBase = NULL;
             AdapterObject->NumberOfMapRegisters = 0;
+        }
+
+        /*
+         * Reset the progress counter, the way HalAllocateAdapterChannel and
+         * IoFreeMapRegisters do on the grants they hand out.  Leaving it
+         * alone here let a transfer dispatched off the channel queue start
+         * with whatever the previous owner of that entry had left behind, so
+         * its first IoMapTransfer round would index the map registers from
+         * that stale offset - outside the range it was actually given.
+         */
+        if (AdapterObject->MapRegisterBase != NULL)
+        {
+            /*
+             * Software scatter/gather grants carry MAP_BASE_SW_SG in the low
+             * bits of the pointer, so the entry has to be reached through the
+             * masked pointer.  Skipping them let such a grant start with
+             * whatever the previous owner of that entry had left in Counter,
+             * and a left-over MAXULONG (the "whole buffer was bounced" marker)
+             * is then taken by IoMapTransfer as a map register *index*: it
+             * reads a physical address from far outside the table and programs
+             * the device with it.
+             */
+            ((PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)AdapterObject->MapRegisterBase &
+                                       ~MAP_BASE_SW_SG))->Counter = 0;
         }
 
         /* Call the adapter control routine. */
@@ -1778,22 +1993,45 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
         ListEntry = RemoveHeadList(&MasterAdapter->AdapterQueue);
         AdapterObject = CONTAINING_RECORD(ListEntry, struct _ADAPTER_OBJECT, AdapterQueue);
 
-        Index = RtlFindClearBitsAndSet(MasterAdapter->MapRegisters,
-                                       AdapterObject->NumberOfMapRegisters,
-                                       0);
-        if (Index == MAXULONG)
+        if (AdapterObject->NumberOfMapRegisters == 0)
         {
-            InsertHeadList(&MasterAdapter->AdapterQueue, ListEntry);
-            break;
+            /*
+             * Nothing to reserve.  RtlFindClearBitsAndSet() answers a request
+             * for zero bits with index 0 without setting anything, so going
+             * through the code below would hand this adapter a base pointing
+             * at map register 0 - which belongs to whichever transfer holds
+             * it right now - and then zero that transfer's progress counter,
+             * making its next IoMapTransfer round hand the device a bounce
+             * page that is already in use by someone else.
+             */
+            KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
+            AdapterObject->MapRegisterBase = NULL;
         }
-
-        KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
-
-        AdapterObject->MapRegisterBase = MasterAdapter->MapRegisterBase + Index;
-        if (!AdapterObject->ScatterGather)
+        else
         {
-            AdapterObject->MapRegisterBase =
-                (PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)AdapterObject->MapRegisterBase | MAP_BASE_SW_SG);
+            Index = RtlFindClearBitsAndSet(MasterAdapter->MapRegisters,
+                                           AdapterObject->NumberOfMapRegisters,
+                                           0);
+            if (Index == MAXULONG)
+            {
+                InsertHeadList(&MasterAdapter->AdapterQueue, ListEntry);
+                break;
+            }
+
+            KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
+
+            AdapterObject->MapRegisterBase = MasterAdapter->MapRegisterBase + Index;
+
+            /* A fresh grant starts with no transfer progress on record, for
+             * software scatter/gather just as much as for the hardware kind
+             * (see HalAllocateAdapterChannel). */
+            MasterAdapter->MapRegisterBase[Index].Counter = 0;
+
+            if (!AdapterObject->ScatterGather)
+            {
+                AdapterObject->MapRegisterBase =
+                    (PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)AdapterObject->MapRegisterBase | MAP_BASE_SW_SG);
+            }
         }
 
         Result = ((PDRIVER_CONTROL)AdapterObject->CurrentWcb->DeviceRoutine)(AdapterObject->CurrentWcb->DeviceObject,
@@ -1807,16 +2045,12 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
                 /* fall through */
 
             case DeallocateObject:
-                if (AdapterObject->NumberOfMapRegisters)
-                {
-                    KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
-                    RtlClearBits(MasterAdapter->MapRegisters,
-                                 (ULONG)(AdapterObject->MapRegisterBase -
-                                         MasterAdapter->MapRegisterBase),
-                                 AdapterObject->NumberOfMapRegisters);
-                    KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
-                }
-
+                /*
+                 * IoFreeAdapterChannel frees AdapterObject->NumberOfMapRegisters
+                 * itself.  Clearing them here as well freed the grant twice: a
+                 * second RtlClearBits after another adapter had been given the
+                 * same bits left two transfers sharing the bounce pages.
+                 */
                 IoFreeAdapterChannel(AdapterObject);
                 break;
 
@@ -1828,6 +2062,129 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
     }
 
     KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
+}
+
+/**
+ * @name HalpMapTransferChunkLength
+ *
+ * Length of the run starting at CurrentVa that IoMapTransfer maps in one call.
+ *
+ * @remarks
+ *    IoMapTransfer walks a buffer in physically contiguous runs and decides
+ *    per run whether that run has to be bounced through the map registers.
+ *    IoFlushAdapterBuffers has to copy the bounced runs back and therefore has
+ *    to split the buffer exactly the same way, so both use this helper.
+ */
+static
+ULONG
+NTAPI
+HalpMapTransferChunkLength(IN PMDL Mdl,
+                           IN PVOID CurrentVa,
+                           IN ULONG Length)
+{
+    PPFN_NUMBER MdlPagesPtr;
+    PFN_NUMBER MdlPage1, MdlPage2;
+    ULONG TransferLength;
+
+    MdlPagesPtr = MmGetMdlPfnArray(Mdl);
+    MdlPagesPtr += ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) >> PAGE_SHIFT;
+
+    TransferLength = PAGE_SIZE - BYTE_OFFSET(CurrentVa);
+
+    /*
+     * We can only transfer pages that are physically contiguous and that don't
+     * cross the 64Kb boundary (this limitation applies only for ISA
+     * controllers).
+     */
+    while (TransferLength < Length)
+    {
+        MdlPage1 = *MdlPagesPtr;
+        MdlPage2 = *(MdlPagesPtr + 1);
+        if (MdlPage1 + 1 != MdlPage2) break;
+        if (!HalpEisaDma && ((MdlPage1 ^ MdlPage2) & ~0xF)) break;
+        TransferLength += PAGE_SIZE;
+        MdlPagesPtr++;
+    }
+
+    if (TransferLength > Length) TransferLength = Length;
+
+    return TransferLength;
+}
+
+/**
+ * @name HalpRemainingMapRegisters
+ *
+ * Map registers still usable from MapRegister onwards.
+ *
+ * @remarks
+ *    A transfer may only use the registers it was granted by
+ *    HalAllocateAdapterChannel, and no code path may ever touch an entry
+ *    outside the master adapter's table.  Both limits are enforced here so
+ *    IoMapTransfer and IoFlushAdapterBuffers agree on them.
+ */
+static
+ULONG
+NTAPI
+HalpRemainingMapRegisters(IN PADAPTER_OBJECT AdapterObject,
+                          IN PROS_MAP_REGISTER_ENTRY RealMapRegisterBase,
+                          IN ULONG MapRegister)
+{
+    PADAPTER_OBJECT MasterAdapter = AdapterObject->MasterAdapter;
+    ULONG Limit = MAXULONG;
+    ULONG Offset;
+
+    /*
+     * Bound by the grant, when one is on record -- but only for a slave
+     * adapter, which owns one channel and so one grant at a time.  A bus
+     * master can hold several HalAllocateAdapterChannel grants at once
+     * (usbport keeps one per outstanding transfer on a single adapter), and
+     * AdapterObject->NumberOfMapRegisters is whichever was granted last: a
+     * 16-register transfer flushed after a 1-register one was granted was cut
+     * off after one page, leaving the rest of its data in the map buffers.
+     * The master table bound below still keeps every access in range.
+     */
+    if (!AdapterObject->MasterDevice && AdapterObject->NumberOfMapRegisters != 0)
+    {
+        if (MapRegister >= AdapterObject->NumberOfMapRegisters) return 0;
+        Limit = AdapterObject->NumberOfMapRegisters - MapRegister;
+    }
+
+    /* Bound by the master adapter's table in any case. */
+    if ((MasterAdapter) && (MasterAdapter->MapRegisterBase))
+    {
+        Offset = (ULONG)(RealMapRegisterBase - MasterAdapter->MapRegisterBase);
+        if (Offset >= MAX_MAP_REGISTERS) return 0;
+        if (MapRegister >= (MAX_MAP_REGISTERS - Offset)) return 0;
+        if (Limit > (MAX_MAP_REGISTERS - Offset - MapRegister))
+        {
+            Limit = MAX_MAP_REGISTERS - Offset - MapRegister;
+        }
+    }
+
+    return Limit;
+}
+
+/**
+ * @name HalpMdlPhysicalAddress
+ *
+ * Physical address that CurrentVa maps to inside Mdl.
+ */
+static
+PHYSICAL_ADDRESS
+NTAPI
+HalpMdlPhysicalAddress(IN PMDL Mdl,
+                       IN PVOID CurrentVa)
+{
+    PPFN_NUMBER MdlPagesPtr;
+    PHYSICAL_ADDRESS PhysicalAddress;
+
+    MdlPagesPtr = MmGetMdlPfnArray(Mdl);
+    MdlPagesPtr += ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) >> PAGE_SHIFT;
+
+    PhysicalAddress.QuadPart = (ULONGLONG)*MdlPagesPtr << PAGE_SHIFT;
+    PhysicalAddress.QuadPart += BYTE_OFFSET(CurrentVa);
+
+    return PhysicalAddress;
 }
 
 /**
@@ -1933,7 +2290,6 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
     PROS_MAP_REGISTER_ENTRY RealMapRegisterBase;
     PHYSICAL_ADDRESS HighestAcceptableAddress;
     PHYSICAL_ADDRESS PhysicalAddress;
-    PPFN_NUMBER MdlPagesPtr;
 
     /* Sanity checks */
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
@@ -1981,20 +2337,75 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
         }
         else
         {
-            MdlPagesPtr = MmGetMdlPfnArray(Mdl);
-            MdlPagesPtr += ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) >> PAGE_SHIFT;
+            ULONG_PTR ChunkVa = (ULONG_PTR)CurrentVa;
+            ULONG Remaining = Length;
+            ULONG MapRegister = 0;
 
-            PhysicalAddress.QuadPart = *MdlPagesPtr << PAGE_SHIFT;
-            PhysicalAddress.QuadPart += BYTE_OFFSET(CurrentVa);
-
+            /*
+             * IoMapTransfer decides for every physically contiguous run of the
+             * buffer, on its own, whether that run had to be bounced through
+             * the map registers, so the copy back has to be split the same way.
+             *
+             * Deciding once from the physical address of the *first* page --
+             * as this used to do -- silently loses every bounced run of a
+             * buffer whose first page happens to sit below the device's
+             * addressing limit: the device's data stays in the map buffers and
+             * the caller's pages keep whatever they held before, which is
+             * zeroes for a fresh page and the previous owner's bytes for a
+             * recycled one.  A 32-bit busmaster on a machine with memory above
+             * 4 GB hits that on any buffer that straddles the limit.
+             */
             HighestAcceptableAddress = HalpGetAdapterMaximumPhysicalAddress(AdapterObject);
-            if ((PhysicalAddress.QuadPart + Length) > HighestAcceptableAddress.QuadPart)
+
+            while (Remaining > 0)
             {
-                HalpCopyBufferMap(Mdl,
-                                  RealMapRegisterBase,
-                                  CurrentVa,
-                                  Length,
-                                  FALSE);
+                ULONG ChunkLength;
+                ULONG MapRegistersLeft;
+
+                ChunkLength = HalpMapTransferChunkLength(Mdl,
+                                                         (PVOID)ChunkVa,
+                                                         Remaining);
+
+                /*
+                 * Split exactly the way IoMapTransfer did, and never let
+                 * HalpCopyBufferMap walk out of the master table: it
+                 * dereferences MapRegisterBase[i].VirtualAddress for every
+                 * page it copies, so an index past the end would write
+                 * through a pointer read out of unrelated nonpaged pool.
+                 */
+                MapRegistersLeft = HalpRemainingMapRegisters(AdapterObject,
+                                                             RealMapRegisterBase,
+                                                             MapRegister);
+                if (MapRegistersLeft == 0)
+                {
+                    DPRINT1("IoFlushAdapterBuffers: ran out of map registers after %lu register(s), "
+                            "0x%lx byte(s) not copied back\n", MapRegister, Remaining);
+                    ASSERT(FALSE);
+                    break;
+                }
+
+                if (BYTES_TO_PAGES(BYTE_OFFSET(ChunkVa) + ChunkLength) > MapRegistersLeft)
+                {
+                    ChunkLength = (MapRegistersLeft << PAGE_SHIFT) - BYTE_OFFSET(ChunkVa);
+                }
+
+                PhysicalAddress = HalpMdlPhysicalAddress(Mdl, (PVOID)ChunkVa);
+
+                if ((PhysicalAddress.QuadPart + ChunkLength) >
+                    HighestAcceptableAddress.QuadPart)
+                {
+                    HalpCopyBufferMap(Mdl,
+                                      RealMapRegisterBase + MapRegister,
+                                      (PVOID)ChunkVa,
+                                      ChunkLength,
+                                      FALSE);
+                }
+
+                /* Mirrors the map register accounting IoMapTransfer keeps in
+                 * RealMapRegisterBase->Counter. */
+                MapRegister += BYTES_TO_PAGES(BYTE_OFFSET(ChunkVa) + ChunkLength);
+                ChunkVa += ChunkLength;
+                Remaining -= ChunkLength;
             }
         }
     }
@@ -2112,22 +2523,8 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
      */
     RealMapRegisterBase = (PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)MapRegisterBase & ~MAP_BASE_SW_SG);
 
-    /*
-     * Try to calculate the size of the transfer. We can only transfer
-     * pages that are physically contiguous and that don't cross the
-     * 64Kb boundary (this limitation applies only for ISA controllers).
-     */
-    while (TransferLength < *Length)
-    {
-        MdlPage1 = *MdlPagesPtr;
-        MdlPage2 = *(MdlPagesPtr + 1);
-        if (MdlPage1 + 1 != MdlPage2) break;
-        if (!HalpEisaDma && ((MdlPage1 ^ MdlPage2) & ~0xF)) break;
-        TransferLength += PAGE_SIZE;
-        MdlPagesPtr++;
-    }
-
-    if (TransferLength > *Length) TransferLength = *Length;
+    /* Size of the run we can map in one go (see the helper). */
+    TransferLength = HalpMapTransferChunkLength(Mdl, CurrentVa, *Length);
 
     /*
      * If we're about to simulate software S/G and not all the pages are
@@ -2150,8 +2547,48 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
          * counters. These are used by IoFlushAdapterBuffers to track
          * the transfer progress.
          */
+        ULONG MapRegistersLeft;
+
         UseMapRegisters = FALSE;
         Counter = RealMapRegisterBase->Counter;
+
+        /*
+         * This run may only be described by map registers this transfer owns.
+         * Without this clamp a caller that asks to map more than it reserved
+         * makes the code below index RealMapRegisterBase[] past the end of
+         * its grant - and, for a grant near the end of the master table, past
+         * the end of the table itself, so HalpCopyBufferMap would then write
+         * through a VirtualAddress read out of unrelated nonpaged pool.
+         *
+         * IoMapTransfer is allowed to map less than it was asked for and
+         * reports what it mapped in *Length, so simply shorten the run and
+         * let the caller come back for the rest.
+         *
+         * Software S/G keeps a MAXULONG marker in Counter instead of a
+         * register index and always uses register 0, so it is left alone.
+         */
+        if (!((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG))
+        {
+            MapRegistersLeft = HalpRemainingMapRegisters(AdapterObject,
+                                                         RealMapRegisterBase,
+                                                         Counter);
+            if (MapRegistersLeft == 0)
+            {
+                DPRINT1("IoMapTransfer: no map register left (Counter %lu, granted %lu) - "
+                        "the caller asked to map more than it reserved\n",
+                        Counter, AdapterObject->NumberOfMapRegisters);
+                ASSERT(FALSE);
+                *Length = 0;
+                PhysicalAddress.QuadPart = 0;
+                return PhysicalAddress;
+            }
+
+            if (BYTES_TO_PAGES(ByteOffset + TransferLength) > MapRegistersLeft)
+            {
+                TransferLength = (MapRegistersLeft << PAGE_SHIFT) - ByteOffset;
+            }
+        }
+
         RealMapRegisterBase->Counter += BYTES_TO_PAGES(ByteOffset + TransferLength);
 
         /*
@@ -2163,13 +2600,44 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
         if ((PhysicalAddress.QuadPart + TransferLength) > HighestAcceptableAddress.QuadPart)
         {
             UseMapRegisters = TRUE;
-            PhysicalAddress = RealMapRegisterBase[Counter].PhysicalAddress;
-            PhysicalAddress.QuadPart += ByteOffset;
+
+            /*
+             * The clamp above guarantees this entry, and every entry
+             * HalpCopyBufferMap walks from it, is inside both the grant and
+             * the master table.  An uninitialised entry would mean the
+             * bitmap handed out a slot that was never backed by a buffer.
+             */
+            if (!((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG) &&
+                (RealMapRegisterBase[Counter].VirtualAddress == NULL))
+            {
+                DPRINT1("IoMapTransfer: map register %lu of %lu at %p has no buffer\n",
+                        Counter, AdapterObject->NumberOfMapRegisters, RealMapRegisterBase);
+                ASSERT(FALSE);
+                *Length = 0;
+                PhysicalAddress.QuadPart = 0;
+                return PhysicalAddress;
+            }
+
+            /*
+             * Software scatter/gather always bounces through the first
+             * register of the grant: that is the one HalpCopyBufferMap below
+             * is handed (RealMapRegisterBase + Counter, with Counter zeroed
+             * here), and the one the non-contiguous case above uses.  Select
+             * it *before* the device address is taken, so the address handed
+             * to the device names the buffer the data is actually copied into.
+             * Taking it from RealMapRegisterBase[Counter] first, while Counter
+             * still holds the accumulated page offset, points the device at a
+             * different register - or, if Counter carried a stale MAXULONG,
+             * at memory outside the map register table altogether.
+             */
             if ((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG)
             {
                 RealMapRegisterBase->Counter = MAXULONG;
                 Counter = 0;
             }
+
+            PhysicalAddress = RealMapRegisterBase[Counter].PhysicalAddress;
+            PhysicalAddress.QuadPart += ByteOffset;
         }
     }
 

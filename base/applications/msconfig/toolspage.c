@@ -83,13 +83,13 @@ ToolsPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
             LoadString(hInst, IDS_TOOLS_COLUMN_NAME, szTemp, 256);
             column.pszText = szTemp;
-            column.cx = 150;
+            column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
             (void)ListView_InsertColumn(hToolsListCtrl, 0, &column);
 
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             LoadString(hInst, IDS_TOOLS_COLUMN_DESCR, szTemp, 256);
             column.pszText = szTemp;
-            column.cx = 500;
+            column.cx = MulDiv(500, GetSystemMetrics(SM_CXSMICON), 16);
             (void)ListView_InsertColumn(hToolsListCtrl, 1, &column);
 
             FillListView();

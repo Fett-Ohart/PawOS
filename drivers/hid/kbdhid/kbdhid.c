@@ -137,14 +137,15 @@ KbdHid_ReadCompletion(
         return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
-    //
-    // print out raw report
-    //
-    ASSERT(DeviceExtension->Capabilities.InputReportByteLength >= 9);
-    DPRINT("[KBDHID] ReadCompletion %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", DeviceExtension->Report[0], DeviceExtension->Report[1], DeviceExtension->Report[2],
-        DeviceExtension->Report[3], DeviceExtension->Report[4], DeviceExtension->Report[5],
-        DeviceExtension->Report[6], DeviceExtension->Report[7], DeviceExtension->Report[8]);
-
+    /* HidP_UsageAndPageListDifference treats the usage lists as zero-terminated,
+     * but HidP_GetUsagesEx only writes the usages that are actually set in the
+     * report and leaves the remaining entries untouched. When a key is released
+     * the list shrinks, so without clearing it first the slot keeps the stale
+     * usage from the previous report and the difference finds no change - the
+     * key break is then lost until a later report happens to overwrite the slot.
+     * Clear the list so released keys leave a zero terminator behind. */
+    RtlZeroMemory(DeviceExtension->CurrentUsageList,
+                  sizeof(USAGE_AND_PAGE) * DeviceExtension->UsageListLength);
 
     /* get current usages */
     ButtonLength = DeviceExtension->UsageListLength;
@@ -155,7 +156,13 @@ KbdHid_ReadCompletion(
                               DeviceExtension->PreparsedData,
                               DeviceExtension->Report,
                               DeviceExtension->Capabilities.InputReportByteLength);
-    ASSERT(Status == HIDP_STATUS_SUCCESS);
+    if (Status != HIDP_STATUS_SUCCESS && Status != HIDP_STATUS_BUFFER_TOO_SMALL)
+    {
+        /* media buttons often share their collection with reports that have no buttons at all */
+        DPRINT("[KBDHID] no buttons in this report, status %x\n", Status);
+        KbdHid_InitiateRead(DeviceExtension);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     /* FIXME check if needs mapping */
 
@@ -203,6 +210,10 @@ KbdHid_InitiateRead(
 {
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
+
+    /* a collection of media buttons without any input has nothing to read */
+    if (!DeviceExtension->Capabilities.InputReportByteLength)
+        return STATUS_SUCCESS;
 
     /* re-use irp */
     IoReuseIrp(DeviceExtension->Irp, STATUS_SUCCESS);
@@ -773,7 +784,7 @@ KbdHid_StartDevice(
     IN PDEVICE_OBJECT DeviceObject)
 {
     NTSTATUS Status;
-    ULONG Buttons;
+    ULONG Buttons, Page;
     HID_COLLECTION_INFORMATION Information;
     PHIDP_PREPARSED_DATA PreparsedData;
     PKBDHID_DEVICE_EXTENSION DeviceExtension;
@@ -836,14 +847,13 @@ KbdHid_StartDevice(
            DeviceExtension->Capabilities.InputReportByteLength);
 
     /* init input report */
-    ASSERT(DeviceExtension->Capabilities.InputReportByteLength);
-    DeviceExtension->Report = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->Capabilities.InputReportByteLength, KBDHID_TAG);
+    DeviceExtension->Report = ExAllocatePoolWithTag(NonPagedPool, max(DeviceExtension->Capabilities.InputReportByteLength, 1), KBDHID_TAG);
     ASSERT(DeviceExtension->Report);
     RtlZeroMemory(DeviceExtension->Report, DeviceExtension->Capabilities.InputReportByteLength);
 
     /* build mdl */
     DeviceExtension->ReportMDL = IoAllocateMdl(DeviceExtension->Report,
-                                               DeviceExtension->Capabilities.InputReportByteLength,
+                                               max(DeviceExtension->Capabilities.InputReportByteLength, 1),
                                                FALSE,
                                                FALSE,
                                                NULL);
@@ -852,10 +862,16 @@ KbdHid_StartDevice(
     /* init mdl */
     MmBuildMdlForNonPagedPool(DeviceExtension->ReportMDL);
 
-    /* get max number of buttons */
-    Buttons = HidP_MaxUsageListLength(HidP_Input, HID_USAGE_PAGE_KEYBOARD, PreparsedData);
+    /* get max number of buttons. HidP_GetUsagesEx gives those of every page: a keyboard may have
+     * media buttons and the makers' own ones, too */
+    Buttons = 0;
+    for (Page = 0; Page < 0x100; Page++)
+    {
+        Buttons += HidP_MaxUsageListLength(HidP_Input, (USAGE)Page, PreparsedData);
+        Buttons += HidP_MaxUsageListLength(HidP_Input, (USAGE)(0xFF00 | Page), PreparsedData);
+    }
     DPRINT("[KBDHID] Buttons %lu\n", Buttons);
-    ASSERT(Buttons > 0);
+    Buttons = min(max(Buttons, 1), MAXUSHORT);
 
     /* now allocate an array for those buttons */
     Buffer = ExAllocatePoolWithTag(NonPagedPool, sizeof(USAGE_AND_PAGE) * 4 * Buttons, KBDHID_TAG);

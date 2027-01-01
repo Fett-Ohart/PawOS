@@ -95,6 +95,19 @@ static FT_Error (*pFT_Outline_EmboldenXY)(FT_Outline *, FT_Pos, FT_Pos);
 
 #define FaceFromObject(o) ((FT_Face)(ULONG_PTR)(o))
 
+#ifdef __REACTOS__
+/* The library's list of open faces has no lock of its own: programs that draw
+ * text on several threads (Firefox) damaged it, and crashed in FT_Done_Face. */
+static CRITICAL_SECTION library_cs;
+static CRITICAL_SECTION_DEBUG library_cs_debug =
+{
+    0, 0, &library_cs,
+    { &library_cs_debug.ProcessLocksList, &library_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": library_cs") }
+};
+static CRITICAL_SECTION library_cs = { &library_cs_debug, -1, 0, 0, 0, 0 };
+#endif
+
 static FT_Size freetype_set_face_size(FT_Face face, FT_UInt emsize)
 {
     FT_Size size;
@@ -197,7 +210,13 @@ static NTSTATUS create_font_object(void *args)
     FT_Face face = NULL;
     FT_Error fterror;
 
+#ifdef __REACTOS__
+    EnterCriticalSection(&library_cs);
+#endif
     fterror = pFT_New_Memory_Face(library, params->data, params->size, params->index, &face);
+#ifdef __REACTOS__
+    LeaveCriticalSection(&library_cs);
+#endif
     if (fterror != FT_Err_Ok)
     {
         WARN("Failed to create a face object, error %d.\n", fterror);
@@ -212,7 +231,13 @@ static NTSTATUS create_font_object(void *args)
 static NTSTATUS release_font_object(void *args)
 {
     struct release_font_object_params *params = args;
+#ifdef __REACTOS__
+    EnterCriticalSection(&library_cs);
+#endif
     pFT_Done_Face(FaceFromObject(params->object));
+#ifdef __REACTOS__
+    LeaveCriticalSection(&library_cs);
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -825,9 +850,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     get_design_glyph_metrics,
 };
 
-#ifndef __REACTOS__
-C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
-#endif
+C_ASSERT( sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]) == unix_funcs_count );
 
 #ifdef _WIN64
 
@@ -1055,8 +1078,6 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     wow64_get_design_glyph_metrics,
 };
 
-#ifndef __REACTOS__
-C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
-#endif
+C_ASSERT( sizeof(__wine_unix_call_wow64_funcs) / sizeof(__wine_unix_call_wow64_funcs[0]) == unix_funcs_count );
 
 #endif  /* _WIN64 */

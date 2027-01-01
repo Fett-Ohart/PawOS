@@ -20,9 +20,16 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE_SHORT%, %RAPPS_DESC%, 0
 
 [ProgramShortcuts]
+%SystemRoot%\system32\pawupdate.exe, PawOS Update, "See if there is something new", 0
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
+%SystemRoot%\system32\pawtest.exe, "Test this PC", "Finds out what PawOS knows about this PC, for reports", 0
+%SystemRoot%\system32\pawkeep.exe, "Let Claude keep testing", "A switch: Claude Code tests this PC, also after a restart or a crash", 0
 %SystemRoot%\system32\overpaw.exe, Overpaw, "Watch, tune and test the graphics card", 0
+%SystemRoot%\system32\phonepics.exe, Phone Photos, "Copy photos and videos from a phone or camera", 0
+%SystemRoot%\system32\pawplay.exe, Player, "Play songs and videos", 0
+%SystemRoot%\system32\pawread.exe, Reader, "Read PDF files", 0
+%SystemRoot%\system32\pawbackup.exe, Backup, "Go back to an earlier day, or get one file back", 0
 %16422%\Internet Explorer\iexplore.exe, %IEXPLORE_TITLE%, %IEXPLORE_DESC%, 0
 
 [AdminToolsShortcuts]
@@ -33,6 +40,7 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 
 [CommunicationsShortcuts]
 %SystemRoot%\system32\mstsc.exe, %MSTSC_TITLE%, %MSTSC_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
+%SystemRoot%\system32\wlanui.exe, %WLANUI_TITLE%, %WLANUI_DESC%, 0
 
 [AccessoriesShortcuts]
 %SystemRoot%\system32\calc.exe, %CALC_TITLE%, %CALC_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
@@ -40,11 +48,14 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\system32\notepad.exe, %NOTEPAD_TITLE%, %NOTEPAD_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\wordpad.exe, %WORDPAD_TITLE%, %WORDPAD_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\mspaint.exe, %MSPAINT_TITLE%, %MSPAINT_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
+%SystemRoot%\system32\pawscan.exe, Scan, "Scan paper to a PDF or a picture", 0, %HOMEDRIVE%%HOMEPATH%
 
 [SystemToolsShortcuts]
 %SystemRoot%\system32\charmap.exe, %CHARMAP_TITLE%, %CHARMAP_DESC%, 0
 %SystemRoot%\system32\clipbrd.exe, %CLIPBRD_TITLE%, %CLIPBRD_DESC%, 0
+%SystemRoot%\system32\dfrgui.exe, "Disk Defragmenter", "Puts files back in one piece, and keeps SSDs clean", 0
 %SystemRoot%\system32\kbswitch.exe, %KBSWITCH_TITLE%, %KBSWITCH_DESC%, 0
+%SystemRoot%\system32\schedtasks.exe, Scheduled Tasks, "Have the computer run programs by itself, at the times you pick", 0
 %SystemRoot%\regedit.exe, %REGEDIT_TITLE%, %REGEDIT_DESC%, 0
 %SystemRoot%\system32\taskmgr.exe, %TASKMGR_TITLE%, %TASKMGR_DESC%, 0
 %SystemRoot%\system32\dxdiag.exe, %DXDIAG_TITLE%, %DXDIAG_DESC%, 0
@@ -52,6 +63,7 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 [AccessibilityShortcuts]
 %SystemRoot%\system32\magnify.exe, %MAGNIFY_TITLE%, %MAGNIFY_DESC%, 0
 %SystemRoot%\system32\osk.exe, %OSK_TITLE%, %OSK_DESC%, 0
+%SystemRoot%\system32\readaloud.exe, Read Aloud, Reads the screen out loud, 0
 %SystemRoot%\system32\utilman.exe, %UTILMAN_TITLE%, %UTILMAN_DESC%, 0
 
 [EntertainmentShortcuts]
@@ -103,6 +115,8 @@ NOTEPAD_TITLE=Notepad
 NOTEPAD_DESC=Launch Text Editor
 MSTSC_TITLE=Remote Desktop Connection
 MSTSC_DESC=Launch Remote Desktop Connection
+WLANUI_TITLE=Wireless Networks
+WLANUI_DESC=View and connect to available wireless networks
 WORDPAD_TITLE=WordPad
 WORDPAD_DESC=Launch Document Editor
 MSPAINT_TITLE=Paint
@@ -137,8 +151,8 @@ SPIDER_TITLE=Spider Solitaire
 SPIDER_DESC=Spider Solitaire
 UTILMAN_TITLE=Accessibility Utility Manager
 UTILMAN_DESC=Launch Accessibility Utility Manager
-IEXPLORE_TITLE=Wine Internet Explorer
-IEXPLORE_DESC=Wine Web Browser
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Look at websites
 
 [Strings.0402]
 ACCESSORIES=Принадлежности
@@ -266,7 +280,7 @@ SPIDER_TITLE=連環新接龍
 SPIDER_DESC=啟動並遊玩連環新接龍
 UTILMAN_TITLE=協助工具管理員
 UTILMAN_DESC=啟動協助工具管理員
-IEXPLORE_TITLE=Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
 IEXPLORE_DESC=瀏覽網際網路上的網頁
 
 [Strings.0405]
@@ -652,8 +666,8 @@ SPIDER_TITLE=Spider Solitaire
 SPIDER_DESC=Spider Solitaire
 UTILMAN_TITLE=Gestionnaire d'utilitaires d'accessibilité
 UTILMAN_DESC=Lance le gestionnaire d'utilitaires d'accessibilité
-IEXPLORE_TITLE=Wine Internet Explorer
-IEXPLORE_DESC=Lance le navigateur Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Naviguer sur le Web
 
 [Strings.040D]
 ACCESSORIES=עזרים
@@ -1541,8 +1555,8 @@ SPIDER_TITLE=Örümcek Solitaire
 SPIDER_DESC=Örümcek Solitaire
 UTILMAN_TITLE=Erişilebilirlik Araçları Yöneticisi
 UTILMAN_DESC=Erişilebilirlik Araçları Yöneticisi'ni başlat
-IEXPLORE_TITLE=Wine İnternet Gezgini
-IEXPLORE_DESC=Wine Web Tarayıcısı
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Web Tarayıcısı
 
 [Strings.0422]
 ACCESSORIES=Стандартні
@@ -1807,5 +1821,5 @@ SPIDER_TITLE=連環新接龍
 SPIDER_DESC=啟動並遊玩連環新接龍
 UTILMAN_TITLE=協助工具管理員
 UTILMAN_DESC=啟動協助工具管理員
-IEXPLORE_TITLE=Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
 IEXPLORE_DESC=瀏覽互聯網上的網頁

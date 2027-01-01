@@ -104,6 +104,10 @@ SIZEDEFINITION LegalSizes[] = {
     { L"64K", 65536 },
     { L"128K", 65536 * 2 },
     { L"256K", 65536 * 4 },
+    /* NTFS only (Windows 10 1709 and later offer up to /A:2M) */
+    { L"512K", 65536 * 8 },
+    { L"1M", 65536 * 16 },
+    { L"2M", 65536 * 32 },
     { L"", 0 },
 };
 
@@ -630,8 +634,8 @@ int wmain(int argc, WCHAR *argv[])
         else
         if (_wcsicmp(FileSystem, L"EXFAT") == 0)
         {
-            len = 15; // Windows allows up to 15 characters for EXFAT
-            ConResPuts(StdOut, STRING_ENTER_LABEL_15);
+            len = 11; // what fits on the drive
+            ConResPuts(StdOut, STRING_ENTER_LABEL_11);
         }
         else
         {

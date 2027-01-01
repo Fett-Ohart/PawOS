@@ -52,8 +52,11 @@ void	PerfDataRefresh(void);
 BOOL	PerfDataGet(ULONG Index, PPERFDATA *lppData);
 ULONG	PerfDataGetProcessIndex(ULONG pid);
 ULONG	PerfDataGetProcessCount(void);
+BOOL	PerfDataGetProcessUse(ULONG pid, PULONG Cpu, PULONGLONG Bytes);
 ULONG	PerfDataGetProcessorUsage(void);
 ULONG	PerfDataGetProcessorSystemUsage(void);
+ULONG	PerfDataGetProcessorCount(void);
+void	PerfDataGetProcessorUsageOf(ULONG Index, PBYTE Total, PBYTE Kernel);
 
 BOOL	PerfDataGetImageName(ULONG Index, LPWSTR lpImageName, ULONG nMaxCount);
 ULONG	PerfDataGetProcessId(ULONG Index);

@@ -186,8 +186,8 @@ BEGIN
     IDS_APPTITLE "PawOS Applications Manager"
     IDS_APP_AUTHORS "Copyright 2009 Dmitry Chapyshev"
     IDS_WELCOME_TITLE "Welcome to PawOS Applications Manager!"
-    IDS_WELCOME_TEXT "Choose a category on the left, then choose an application to install or uninstall.\nReactOS Web Site: "
-    IDS_WELCOME_URL "https://reactos.org"
+    IDS_WELCOME_TEXT "Choose a category on the left, then choose an application to install or uninstall.\nPawOS web site: "
+    IDS_WELCOME_URL "https://github.com/Fett-Ohart/PawOS"
 
     IDS_APPWIZ_TITLE "Add/Remove Programs"
     IDS_APPWIZ_TEXT1 "Choose ""Applications"" or ""Updates"" to view the list of applications or updates installed on your system."
@@ -293,4 +293,6 @@ BEGIN
     IDS_LEFT_SETTINGS "Settings and saves"
     IDS_LEFT_REGISTRY "Registry entry"
     IDS_LEFT_FAILED "These couldn't be removed, maybe because something still uses them:\n"
+    IDS_PLACED "\nWhat it put on this PC:"
+    IDS_PLACED_MORE "\n    and %d more"
 END

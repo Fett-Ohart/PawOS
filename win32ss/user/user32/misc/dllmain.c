@@ -28,9 +28,15 @@ HINSTANCE User32Instance;
 
 PPROCESSINFO g_ppi = NULL;
 SHAREDINFO gSharedInfo = {0};
+#if !defined(BUILD_WOW6432)
 PSERVERINFO gpsi = NULL;
 PUSER_HANDLE_TABLE gHandleTable = NULL;
 PUSER_HANDLE_ENTRY gHandleEntries = NULL;
+#else
+UINT64 gpsi = 0;
+UINT64 gHandleTable = 0;
+UINT64 gHandleEntries = 0;
+#endif
 BOOLEAN gfLogonProcess  = FALSE;
 BOOLEAN gfServerProcess = FALSE;
 BOOLEAN gfFirstThread   = TRUE;
@@ -233,11 +239,20 @@ ClientThreadSetupHelper(BOOL IsCallback)
     if (IsFirstThread)
         GdiProcessSetup();
 
-    /* Check for already initialized thread, and bail out if so */
+    /*
+     * Bail out if the thread is already initialized.  ClientThreadSetupHelper
+     * has multiple potential callers per thread (Init() from DllMain,
+     * User32CallClientThreadSetupFromKernel, and the exported
+     * ClientThreadSetup), so a redundant invocation must not be reported as a
+     * failure -- the thread is already in the desired state and the heavy
+     * lifting was performed by the first caller.  Returning FALSE here would
+     * propagate as STATUS_DLL_INIT_FAILED through DllMain and abort the
+     * process load.
+     */
     if (ClientInfo->CI_flags & CI_INITTHREAD)
     {
-        ERR("ClientThreadSetup: Thread already initialized.\n");
-        return FALSE;
+        TRACE("ClientThreadSetup: Thread already initialized.\n");
+        return TRUE;
     }
 
     /*
@@ -264,11 +279,15 @@ ClientThreadSetupHelper(BOOL IsCallback)
         if (!NT_SUCCESS(Status)) return FALSE;
 
         /* Retrieve data */
-        g_ppi = ClientInfo->ppi; // Snapshot PI, used as pointer only!
+        g_ppi = WOW64_CAST_TO_PTR(ClientInfo->ppi); // Snapshot PI, used as pointer only!
         gSharedInfo = UserCon.siClient;
         gpsi = gSharedInfo.psi;
         gHandleTable = gSharedInfo.aheList;
+#if !defined(BUILD_WOW6432)
         /* ReactOS-Specific! */ gHandleEntries = SharedPtrToUser(gHandleTable->handles);
+#else
+        /* ReactOS-Specific! */ gHandleEntries = SharedPtrToUser(WOW64_READ_PTR_FIELD(gHandleTable, USER_HANDLE_TABLE, handles));
+#endif
 
         // ERR("1 SI 0x%x : HT 0x%x : D 0x%x\n",
         //     gSharedInfo.psi, gSharedInfo.aheList, gSharedInfo.ulSharedDelta);
@@ -418,11 +437,15 @@ Init(PUSERCONNECT UserCon /*PUSERSRV_API_CONNECTINFO*/)
         //
 
         /* Retrieve data */
-        g_ppi = GetWin32ClientInfo()->ppi; // Snapshot PI, used as pointer only!
+        g_ppi = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->ppi); // Snapshot PI, used as pointer only!
         gSharedInfo = UserCon->siClient;
         gpsi = gSharedInfo.psi;
         gHandleTable = gSharedInfo.aheList;
+#if !defined(BUILD_WOW6432)
         /* ReactOS-Specific! */ gHandleEntries = SharedPtrToUser(gHandleTable->handles);
+#else
+        /* ReactOS-Specific! */ gHandleEntries = SharedPtrToUser(WOW64_READ_PTR_FIELD(gHandleTable, USER_HANDLE_TABLE, handles));
+#endif
     }
 
     // FIXME: Yet another hack... This call should normally not be done here, but
@@ -533,7 +556,11 @@ DllMain(
             {
                 HINSTANCE hImm32 = NULL;
 
+#if !defined(BUILD_WOW6432)
                 if (gpsi && (gpsi->dwSRVIFlags & SRVINFO_IMM32))
+#else
+                if (gpsi && (WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwSRVIFlags) & SRVINFO_IMM32))
+#endif
                 {
                     WCHAR szImmFile[MAX_PATH];
                     InitializeImmEntryTable();
@@ -592,7 +619,11 @@ User32CallSetWndIconsFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
   PSETWNDICONS_CALLBACK_ARGUMENTS Common = Arguments;
 
+#if !defined(BUILD_WOW6432)
   if (!gpsi->hIconSmWindows)
+#else
+  if (!WOW64_READ_PTR_FIELD(gpsi, SERVERINFO, hIconSmWindows))
+#endif
   {
       Common->hIconSample    = LoadImageW(0, IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
       Common->hIconHand      = LoadImageW(0, IDI_HAND,        IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);

@@ -7,11 +7,11 @@ add_subdirectory(shellrecyclebin)
 
 spec2def(shell32.dll shell32.spec ADD_IMPORTLIB)
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
-
 add_definitions(
     -D_SHELL32_
+    -D_PROPSYS_ # call the delay-loaded functions directly: with only __imp_ in use the linker drops the 32-bit loading stubs
     -D_WINE)
 
 if(DBG)
@@ -74,6 +74,7 @@ list(APPEND SOURCE
     PawPeek.cpp
     PawTags.cpp
     PawColumns.cpp
+    PawSide.cpp
     CDefViewUtil.cpp
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp
@@ -100,6 +101,7 @@ list(APPEND WINE_SOURCE
     wine/classes.c
     wine/clipboard.c
     wine/control.c
+    wine/ebrowser.c
     wine/pidl.c
     wine/shell32_main.c
     wine/shellole.c
@@ -114,6 +116,7 @@ set_source_files_properties(${WINE_SOURCE} PROPERTIES COMPILE_DEFINITIONS CONST_
 
 list(APPEND PCH_SKIP_SOURCE
     ${WINE_SOURCE}
+    netaddress.c
     vista.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
@@ -140,11 +143,11 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # FIXME: This is some ATL related nonsense that triggers GCC 13+ warnings
     target_compile_options(shell32 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-overloaded-virtual>")
 endif()
-target_link_libraries(shell32 shellmenu shelldesktop wine uuid recyclebin cpprt atl_classes oldnames)
+target_link_libraries(shell32 pawui shellmenu shelldesktop wine uuid recyclebin cpprt atl_classes oldnames)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()
-add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv browseui version fmifs netapi32 secur32)
+add_delay_importlibs(shell32 powrprof propsys shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv browseui version fmifs netapi32 secur32)
 add_importlibs(shell32 advapi32 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb
 add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")

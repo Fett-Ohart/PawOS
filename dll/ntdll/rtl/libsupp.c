@@ -16,6 +16,10 @@
 #define NDEBUG
 #include <debug.h>
 
+#ifdef BUILD_WOW6432
+#include "../wow64/ntdll32.h"
+#endif
+
 SIZE_T RtlpAllocDeallocQueryBufferSize = PAGE_SIZE;
 PTEB LdrpTopLevelDllBeingLoadedTeb = NULL;
 PVOID MmHighestUserAddress = (PVOID)MI_HIGHEST_USER_ADDRESS;
@@ -28,6 +32,18 @@ RtlpCheckForActiveDebugger(VOID)
 {
     /* Return the flag in the PEB */
     return NtCurrentPeb()->BeingDebugged;
+}
+
+DECLSPEC_NORETURN
+VOID
+NTAPI
+RtlpUnattendedAssertionFailure(
+    _In_ PVOID FailedAssertion,
+    _In_ PVOID FileName,
+    _In_ ULONG LineNumber)
+{
+    /* Let the exception take the process down */
+    RtlRaiseStatus(STATUS_ASSERTION_FAILURE);
 }
 
 BOOLEAN
@@ -242,7 +258,7 @@ RtlWalkFrameChain(OUT PVOID *Callers,
                   IN ULONG Flags)
 {
     ULONG_PTR Stack, NewStack, StackBegin, StackEnd = 0;
-    ULONG Eip;
+    ULONG_PTR Eip;
     BOOLEAN Result, StopSearch = FALSE;
     ULONG i = 0;
 
@@ -264,6 +280,8 @@ RtlWalkFrameChain(OUT PVOID *Callers,
     // FIXME: Hack. Probably won't work if this ever actually manages to run someday.
     Stack = (ULONG_PTR)&Stack;
 #endif
+#elif defined(_M_ARM64)
+    __asm__("mov %0, x29" : "=r"(Stack) : );
 #else
 #error Unknown architecture
 #endif
@@ -572,6 +590,39 @@ IMAGE_RESOURCE_DIRECTORY *find_first_entry( IMAGE_RESOURCE_DIRECTORY *dir,
                                             void *root, int want_dir );
 int push_language( USHORT *list, ULONG pos, WORD lang );
 
+/*
+ * The language that the user wants to read menus and dialogs in (Regional Options). It is asked for
+ * once in a process: a change counts from the next logon on, and the answer comes from the registry.
+ */
+static LANGID get_ui_language(LCID UserLocale, LCID *FirstLocale)
+{
+    static LANGID UiLanguage;
+    static LCID UserLocaleAtStart;
+    LANGID Language;
+
+    if (!UiLanguage)
+    {
+        UserLocaleAtStart = UserLocale;
+        if (!NT_SUCCESS(NtQueryDefaultUILanguage(&Language)) || !Language)
+            Language = MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT);
+        UiLanguage = Language;
+    }
+    *FirstLocale = UserLocaleAtStart;
+    return UiLanguage;
+}
+
+/* The same language as it is spoken in another country. Never for Chinese: that's another script */
+static WORD find_related_language( const IMAGE_RESOURCE_DIRECTORY *dir, LANGID Language )
+{
+    const IMAGE_RESOURCE_DIRECTORY_ENTRY *entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
+    int i;
+
+    if (PRIMARYLANGID(Language) == LANG_CHINESE) return Language;
+    for (i = dir->NumberOfNamedEntries; i < dir->NumberOfNamedEntries + dir->NumberOfIdEntries; i++)
+        if (PRIMARYLANGID(entry[i].Id) == PRIMARYLANGID(Language)) return entry[i].Id;
+    return Language;
+}
+
 /**********************************************************************
  *  find_entry
  *
@@ -583,9 +634,10 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
     ULONG size;
     void *root;
     IMAGE_RESOURCE_DIRECTORY *resdirptr;
-    USHORT list[9];  /* list of languages to try */
+    USHORT list[12];  /* list of languages to try */
     int i, pos = 0;
-    LCID user_lcid, system_lcid;
+    LCID user_lcid, system_lcid, first_lcid;
+    LANGID ui_language;
 
     root = RtlImageDirectoryEntryToData( BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size );
     if (!root) return STATUS_RESOURCE_DATA_NOT_FOUND;
@@ -618,15 +670,32 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
         /* user defaults, unless SYS_DEFAULT sublanguage specified  */
         if (SUBLANGID(info->Language) != SUBLANG_SYS_DEFAULT)
         {
-            /* 4. current thread locale language */
-            pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+            if (!NT_SUCCESS(NtQueryDefaultLocale(TRUE, &user_lcid)))
+                user_lcid = 0;
 
-            if (NT_SUCCESS(NtQueryDefaultLocale(TRUE, &user_lcid)))
+            ui_language = get_ui_language(user_lcid, &first_lcid);
+
+            /* 4. current thread locale language, if the program chose one. A thread also has
+               another one than the user when that was changed after the thread began */
+            if (NtCurrentTeb()->CurrentLocale != user_lcid && NtCurrentTeb()->CurrentLocale != first_lcid)
+                pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+
+            /* 5. the language for menus and dialogs, also from other countries */
+            pos = push_language( list, pos, ui_language );
+            pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(ui_language), SUBLANG_NEUTRAL ) );
+            pos = push_language( list, pos, find_related_language( *ret, ui_language ) );
+
+            /* English is in every file. Someone who reads English, but writes dates
+               as they do in Germany, doesn't want German menus */
+            if (PRIMARYLANGID(ui_language) == LANG_ENGLISH)
+                pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
+
+            if (user_lcid)
             {
-                /* 5. user locale language */
+                /* 6. user locale language */
                 pos = push_language( list, pos, LANGIDFROMLCID(user_lcid) );
 
-                /* 6. user locale language with neutral sublanguage  */
+                /* 7. user locale language with neutral sublanguage  */
                 pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(user_lcid), SUBLANG_NEUTRAL ) );
             }
         }
@@ -635,14 +704,14 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
 
         if (NT_SUCCESS(NtQueryDefaultLocale(FALSE, &system_lcid)))
         {
-            /* 7. system locale language */
+            /* 8. system locale language */
             pos = push_language( list, pos, LANGIDFROMLCID( system_lcid ) );
 
-            /* 8. system locale language with neutral sublanguage */
+            /* 9. system locale language with neutral sublanguage */
             pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(system_lcid), SUBLANG_NEUTRAL ) );
         }
 
-        /* 9. English */
+        /* 10. English */
         pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
     }
 
@@ -721,6 +790,89 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
     return STATUS_SUCCESS;
 }
 
+HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID);
+
+extern UNICODE_STRING LdrpKnownDllPath;
+
+/*
+ * Builds the path of a DLL whose manifest entry says where to load it from:
+ * <file name="version.dll" loadFrom="%SystemRoot%\system32\" />
+ * A path that ends with a backslash is a directory, the DLL name is added to it.
+ */
+static NTSTATUS get_load_from_path( const ACTCTX_SECTION_KEYED_DATA *data, PUNICODE_STRING pnameW,
+                                    LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer )
+{
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *dll = data->lpData;
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *segment;
+    UNICODE_STRING source, path, system;
+    WCHAR *buffer, *p;
+    SIZE_T length = 0, needed;
+    NTSTATUS status;
+    ULONG i;
+
+    segment = (const VOID *)((const BYTE *)data->lpSectionBase + dll->PathSegmentOffset);
+    for (i = 0; i < dll->PathSegmentCount; i++) length += segment[i].Length;
+    if (length >= UNICODE_STRING_MAX_BYTES) return STATUS_NAME_TOO_LONG;
+
+    /* Room for the joined segments, then for the expanded path */
+    path.MaximumLength = (USHORT)min( length + 1024 * sizeof(WCHAR), UNICODE_STRING_MAX_BYTES );
+    if (!(buffer = RtlAllocateHeap( RtlGetProcessHeap(), 0, length + path.MaximumLength + sizeof(WCHAR) )))
+        return STATUS_NO_MEMORY;
+
+    source.Buffer = buffer;
+    source.Length = source.MaximumLength = (USHORT)length;
+    for (i = 0, p = buffer; i < dll->PathSegmentCount; i++)
+    {
+        memcpy( p, (const BYTE *)data->lpSectionBase + segment[i].Offset, segment[i].Length );
+        p += segment[i].Length / sizeof(WCHAR);
+    }
+
+    if (dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
+    {
+        path.Buffer = p;
+        path.Length = 0;
+        status = RtlExpandEnvironmentStrings_U( NULL, &source, &path, NULL );
+        if (!NT_SUCCESS(status)) goto done;
+    }
+    else path = source;
+
+    status = STATUS_SXS_KEY_NOT_FOUND;
+    if (!path.Length) goto done;
+
+    needed = path.Length + sizeof(WCHAR);
+    if (path.Buffer[path.Length / sizeof(WCHAR) - 1] == '\\')
+    {
+        /* Use the loader's own spelling of the system directory. A 32-bit process has its DLLs in SysWOW64. */
+        RtlInitUnicodeString( &system, SharedUserData->NtSystemRoot );
+        if (LdrpKnownDllPath.Length && RtlPrefixUnicodeString( &system, &path, TRUE ) &&
+            path.Length - system.Length == sizeof(L"\\system32\\") - sizeof(WCHAR) &&
+            !_wcsnicmp( path.Buffer + system.Length / sizeof(WCHAR), L"\\system32\\", 10 ))
+        {
+            path = LdrpKnownDllPath;
+            needed = path.Length + 2 * sizeof(WCHAR);
+        }
+        needed += pnameW->Length;
+    }
+
+    status = get_buffer( fullname, needed, CallerBuffer, bAllocateBuffer );
+    if (!NT_SUCCESS(status)) goto done;
+
+    p = *fullname;
+    memcpy( p, path.Buffer, path.Length );
+    p += path.Length / sizeof(WCHAR);
+    if (needed > path.Length + sizeof(WCHAR))
+    {
+        if (p[-1] != '\\') *p++ = '\\';
+        memcpy( p, pnameW->Buffer, pnameW->Length );
+        p += pnameW->Length / sizeof(WCHAR);
+    }
+    *p = 0;
+
+done:
+    RtlFreeHeap( RtlGetProcessHeap(), 0, buffer );
+    return status;
+}
+
 /* NOTE: Remove this one once our actctx support becomes better */
 NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer)
 {
@@ -742,6 +894,17 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
         //DPRINT1("RtlFindActivationContextSectionString returned 0x%x for %wZ\n", status, pnameW);
         return status;
     }
+
+    if (data.lpData && ((const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->PathSegmentCount)
+    {
+        status = get_load_from_path( &data, pnameW, fullname, CallerBuffer, bAllocateBuffer );
+        if (data.hActCtx) RtlReleaseActivationContext( data.hActCtx );
+        return status;
+    }
+
+    /* A NULL handle means the system default context, which a query with NULL would not reach */
+    if (!data.hActCtx)
+        data.hActCtx = RtlpGetSystemDefaultActivationContext();
 
     for (;;)
     {
@@ -854,6 +1017,14 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* An empty name can never match an SxS key. Windows checks this before
+       validating the output buffers - RtlDosSearchPath_Ustr calls us with
+       no buffers at all and relies on getting SXS_KEY_NOT_FOUND here. */
+    if (!OriginalName->Buffer || OriginalName->Length == 0)
+    {
+        return STATUS_SXS_KEY_NOT_FOUND;
+    }
+
     if (!DynamicString && !StaticString)
     {
         return STATUS_INVALID_PARAMETER;
@@ -862,11 +1033,6 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
     if ((DynamicString) && (StaticString) && !(NewName))
     {
         return STATUS_INVALID_PARAMETER;
-    }
-
-    if (!OriginalName->Buffer || OriginalName->Length == 0)
-    {
-        return STATUS_SXS_KEY_NOT_FOUND;
     }
 
     if (StaticString && (OriginalName == StaticString || OriginalName->Buffer == StaticString->Buffer))
@@ -1014,44 +1180,22 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
 static DWORD
 LdrpApisetVersion(VOID)
 {
-    static DWORD CachedApisetVersion = ~0u;
-
-    if (CachedApisetVersion == ~0u)
-    {
-        DWORD CompatVersion = RosGetProcessCompatVersion();
-
-        switch (CompatVersion)
-        {
-            case 0:
-                break;
-            case _WIN32_WINNT_VISTA:
-                /* No apisets in vista yet*/
-                CachedApisetVersion = 0;
-                break;
-            case _WIN32_WINNT_WIN7:
-                CachedApisetVersion = APISET_WIN7;
-                DPRINT1("Activating apisets for Win7\n");
-                break;
-            case _WIN32_WINNT_WIN8:
-                CachedApisetVersion = APISET_WIN8;
-                DPRINT1("Activating apisets for Win8\n");
-                break;
-            case _WIN32_WINNT_WINBLUE:
-                CachedApisetVersion = APISET_WIN81;
-                DPRINT1("Activating apisets for Win8.1\n");
-                break;
-            case _WIN32_WINNT_WIN10:
-                CachedApisetVersion = APISET_WIN10;
-                DPRINT1("Activating apisets for Win10\n");
-                break;
-            default:
-                DPRINT1("Unknown version 0x%x\n", CompatVersion);
-                CachedApisetVersion = 0;
-                break;
-        }
-    }
-
-    return CachedApisetVersion;
+    /* Windows resolves api-sets against the system schema unconditionally.
+     * The app's manifested compat version controls shims/behaviors, not
+     * loader name resolution: a Vista-manifested EXE on Win10 still has
+     * its api-ms-win-* imports resolved, otherwise nothing would run.
+     * Pick the bit matching this build's target NT version. */
+#if (_WIN32_WINNT >= 0x0A00)
+    return APISET_WIN10;
+#elif (_WIN32_WINNT >= 0x0603)
+    return APISET_WIN81;
+#elif (_WIN32_WINNT >= 0x0602)
+    return APISET_WIN8;
+#elif (_WIN32_WINNT >= 0x0601)
+    return APISET_WIN7;
+#else
+    return 0;
+#endif
 }
 
 NTSYSAPI
@@ -1137,7 +1281,7 @@ LdrpApplyFileNameRedirection(
         RtlAppendUnicodeStringToString(ResultPath, &NtSystemRoot);
         RtlAppendUnicodeStringToString(ResultPath, &System32);
         RtlAppendUnicodeStringToString(ResultPath, &ApisetName);
-        DPRINT1("ApiSetResolveToHost redirected %wZ to %wZ\n", OriginalName, ResultPath);
+        DPRINT("ApiSetResolveToHost redirected %wZ to %wZ\n", OriginalName, ResultPath);
         *NewName = ResultPath;
     }
     else
@@ -1176,8 +1320,15 @@ NTSTATUS
 NTAPI
 RtlWow64EnableFsRedirection(IN BOOLEAN Wow64FsEnableRedirection)
 {
-    /* This is what Windows returns on x86 */
+#ifdef BUILD_WOW6432
+    PVOID Prev;
+
+    /* Despite its name, RtlWow64EnableFsRedirectionEx takes the "disabled"
+     * value (Wow64DisableWow64FsRedirection passes TRUE) */
+    return RtlWow64EnableFsRedirectionEx((PVOID)(ULONG_PTR)!Wow64FsEnableRedirection, &Prev);
+#else
     return STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 /*
@@ -1189,9 +1340,82 @@ NTAPI
 RtlWow64EnableFsRedirectionEx(IN PVOID Wow64FsEnableRedirection,
                               OUT PVOID *OldFsRedirectionLevel)
 {
-    /* This is what Windows returns on x86 */
+#ifdef BUILD_WOW6432
+    LONG Offset = TEB64_TLS_OFFSET + sizeof(UINT64) * WOW64_TLS_FILESYSREDIR;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    /* TODO: Refactor */
+    _SEH2_TRY
+    {
+        *OldFsRedirectionLevel = (PVOID)__readgsdword(Offset);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* The pointer is not optional: like Windows, fail and change nothing */
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    DPRINT("Setting offset %X (prev: %X) to %X\n", Offset, __readgsdword(Offset), Wow64FsEnableRedirection);
+    
+    __writegsdword(Offset, (ULONG)Wow64FsEnableRedirection);
+    return STATUS_SUCCESS;
+#else
     return STATUS_NOT_IMPLEMENTED;
+#endif
 }
+
+#ifdef _M_AMD64
+/*
+ * @implemented
+ */
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWow64GetThreadContext(
+    _In_ HANDLE ThreadHandle,
+    _Inout_ PWOW64_CONTEXT ThreadContext)
+{
+    return NtQueryInformationThread(ThreadHandle,
+                                    ThreadWow64Context,
+                                    ThreadContext,
+                                    sizeof(*ThreadContext),
+                                    NULL);
+}
+
+/*
+ * @implemented
+ */
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWow64SetThreadContext(
+    _In_ HANDLE ThreadHandle,
+    _In_ PWOW64_CONTEXT ThreadContext)
+{
+    return NtSetInformationThread(ThreadHandle,
+                                  ThreadWow64Context,
+                                  ThreadContext,
+                                  sizeof(*ThreadContext));
+}
+
+/*
+ * @implemented
+ */
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWow64SuspendThread(
+    _In_ HANDLE ThreadHandle,
+    _Out_opt_ PULONG PreviousSuspendCount)
+{
+    /* The thread's 32-bit state is in its CPU area while it is in 64-bit
+       code, so it may stop anywhere */
+    return NtSuspendThread(ThreadHandle, PreviousSuspendCount);
+}
+#endif /* _M_AMD64 */
 
 /*
  * @unimplemented
@@ -1260,5 +1484,40 @@ RtlGetTickCount(VOID)
     /* Convert to milliseconds */
     return KiTickCountToMs(TickCount);
 }
+
+/*
+ * Windows' notification service, "WNF": programs ask it whether the user wants
+ * to be left alone, for example (Thunderbird). Nobody ever told it anything
+ * here, and that is what it answers: change stamp 0, and no data.
+ */
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ const VOID *StateName,
+    _In_opt_ const VOID *TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PULONG ChangeStamp,
+    _Out_writes_bytes_opt_(*BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize)
+{
+    if (!StateName || !ChangeStamp || !BufferSize)
+        return STATUS_INVALID_PARAMETER;
+
+    *ChangeStamp = 0;
+    *BufferSize = 0;
+    return STATUS_SUCCESS;
+}
+
+#ifdef _M_AMD64
+/* Is there ARM64 code that only looks like x64 at this address? Never on a PC. */
+BOOLEAN
+NTAPI
+RtlIsEcCode(
+    _In_ ULONG_PTR CodePointer)
+{
+    UNREFERENCED_PARAMETER(CodePointer);
+    return FALSE;
+}
+#endif
 
 /* EOF */

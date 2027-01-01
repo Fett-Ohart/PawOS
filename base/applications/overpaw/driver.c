@@ -1,0 +1,195 @@
+/*
+ * PROJECT:     Overpaw, the graphics card control center of PawOS
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Finds the graphics cards and the driver each one runs on
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ */
+#include "overpaw.h"
+#include "maker.h"
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <devguid.h>
+
+FOUND Found[MAX_FOUND];
+int FoundCount;
+
+const char *maker_name(int vendor)
+{
+    return vendor == VENDOR_AMD ? "AMD" : vendor == VENDOR_NVIDIA ? "NVIDIA" : "Its maker";
+}
+
+static void narrow(const WCHAR *from, char *to, int size)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, from, -1, to, size, NULL, NULL))
+        to[0] = 0;
+    to[size - 1] = 0;
+}
+
+static void property(HDEVINFO set, SP_DEVINFO_DATA *dev, DWORD what, WCHAR *out, int count)
+{
+    ZeroMemory(out, count * sizeof(WCHAR));
+    if (!SetupDiGetDeviceRegistryPropertyW(set, dev, what, NULL, (BYTE *)out, (count - 2) * sizeof(WCHAR), NULL))
+        out[0] = 0;
+}
+
+static void value(HKEY key, const WCHAR *name, WCHAR *out, int count)
+{
+    DWORD n = (count - 1) * sizeof(WCHAR), type;
+    ZeroMemory(out, count * sizeof(WCHAR));
+    if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)out, &n) != ERROR_SUCCESS || type != REG_SZ)
+        out[0] = 0;
+}
+
+/* NVIDIA hides the number people know in the last five digits: 32.0.16.2147 is 621.47. */
+static void known_version(int vendor, const WCHAR *raw, char *out, int size)
+{
+    WCHAR digits[32];
+    int i, n = 0;
+
+    narrow(raw, out, size);
+    if (vendor != VENDOR_NVIDIA)
+        return;
+    for (i = 0; raw[i] && n < 31; i++)
+        if (raw[i] >= '0' && raw[i] <= '9')
+            digits[n++] = raw[i];
+    if (n >= 9)
+        _snprintf(out, size - 1, "%c%c%c.%c%c", (char)digits[n - 5], (char)digits[n - 4], (char)digits[n - 3], (char)digits[n - 2], (char)digits[n - 1]);
+}
+
+static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
+{
+    WCHAR t[512], provider[96] = L"", version[32] = L"", date[32] = L"";
+    const WCHAR *p;
+    ULONG status = 0, problem = 0;
+    DWORD bus;
+    BOOL screen;
+    HKEY key;
+
+    ZeroMemory(d, sizeof(*d));
+    property(set, dev, SPDRP_HARDWAREID, t, ARRAYSIZE(t));
+    p = wcsstr(t, L"VEN_");
+    if (!p)
+        return FALSE;
+    d->vendor = (int)wcstol(p + 4, NULL, 16);
+    if (d->vendor != VENDOR_AMD && d->vendor != VENDOR_NVIDIA)
+        return FALSE;
+    /* Class 03 is graphics; the same maker also sells sound, USB and chipset parts. Lists end in an empty text. */
+    screen = IsEqualGUID(&dev->ClassGuid, &GUID_DEVCLASS_DISPLAY);
+    for (p = t; *p && !screen; p += lstrlenW(p) + 1)
+        screen = wcsstr(p, L"CC_03") != NULL;
+    property(set, dev, SPDRP_COMPATIBLEIDS, t, ARRAYSIZE(t));
+    for (p = t; *p && !screen; p += lstrlenW(p) + 1)
+        screen = wcsstr(p, L"CC_03") != NULL;
+    if (!screen)
+        return FALSE;
+
+    property(set, dev, SPDRP_DEVICEDESC, t, ARRAYSIZE(t));
+    narrow(t[0] ? t : L"Graphics card", d->name, sizeof(d->name));
+    property(set, dev, SPDRP_SERVICE, t, ARRAYSIZE(t));
+    lstrcpynW(d->service, t, ARRAYSIZE(d->service));
+    d->bus = SetupDiGetDeviceRegistryPropertyW(set, dev, SPDRP_BUSNUMBER, NULL, (BYTE *)&bus, sizeof(bus), NULL) ? (int)bus : -1;
+
+    key = SetupDiOpenDevRegKey(set, dev, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_READ);
+    if (key != INVALID_HANDLE_VALUE)
+    {
+        value(key, L"ProviderName", provider, ARRAYSIZE(provider));
+        value(key, L"DriverVersion", version, ARRAYSIZE(version));
+        value(key, L"DriverDate", date, ARRAYSIZE(date));
+        RegCloseKey(key);
+    }
+    known_version(d->vendor, version, d->version, sizeof(d->version));
+    narrow(date, d->date, sizeof(d->date));
+
+    /* The graft's drivers all begin with lx (drivers/graft). */
+    if (!_wcsnicmp(d->service, L"lx", 2))
+        d->driver = DRIVER_OURS;
+    else if (d->service[0] && (wcsstr(provider, L"NVIDIA") || wcsstr(provider, L"Advanced Micro Devices") || !wcsncmp(provider, L"AMD", 3)))
+    {
+        d->driver = DRIVER_ASLEEP;
+        if (CM_Get_DevNode_Status(&status, &problem, dev->DevInst, 0) == CR_SUCCESS)
+        {
+            if ((status & DN_STARTED) && !(status & DN_HAS_PROBLEM))
+                d->driver = DRIVER_MAKER;
+            else if (status & DN_HAS_PROBLEM)
+                d->problem = (int)problem;
+        }
+    }
+    return TRUE;
+}
+
+BOOL drivers_look(void)
+{
+    static FOUND now[MAX_FOUND];
+    SP_DEVINFO_DATA dev;
+    HDEVINFO set;
+    BOOL other;
+    int i, n = 0;
+
+    ZeroMemory(now, sizeof(now));
+    set = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE)
+        return FALSE;
+    dev.cbSize = sizeof(dev);
+    for (i = 0; n < MAX_FOUND && SetupDiEnumDeviceInfo(set, i, &dev); i++)
+        if (look_at(set, &dev, &now[n]))
+            n++;
+    SetupDiDestroyDeviceInfoList(set);
+    if (n < MAX_FOUND)
+        ZeroMemory(&now[n], sizeof(now[n]));
+    other = n != FoundCount || memcmp(now, Found, sizeof(now));
+    CopyMemory(Found, now, sizeof(now));
+    FoundCount = n;
+    return other;
+}
+
+/* System32 first; some drivers keep the file only in their own folder, beside the driver. Nowhere else. */
+HMODULE maker_library(const WCHAR *name, int vendor)
+{
+    WCHAR path[MAX_PATH], image[MAX_PATH], key[160], *p;
+    HMODULE dll;
+    HKEY k;
+    int i;
+    UINT n = GetSystemDirectoryW(path, MAX_PATH - 40);
+
+    wsprintfW(path + n, L"\\%s", name);
+    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    for (i = 0; i < FoundCount && !dll; i++)
+    {
+        DWORD size = sizeof(image) - sizeof(WCHAR), type;
+        if (Found[i].vendor != vendor || Found[i].driver != DRIVER_MAKER)
+            continue;
+        wsprintfW(key, L"SYSTEM\\CurrentControlSet\\Services\\%s", Found[i].service);
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k) != ERROR_SUCCESS)
+            continue;
+        ZeroMemory(image, sizeof(image));
+        if (RegQueryValueExW(k, L"ImagePath", NULL, &type, (BYTE *)image, &size) == ERROR_SUCCESS)
+        {
+            /* \SystemRoot\System32\DriverStore\FileRepository\...\nvlddmkm.sys, or System32\... */
+            const WCHAR *from = image;
+            if (!_wcsnicmp(from, L"\\SystemRoot\\", 12))
+                from += 12;
+            p = wcsrchr(image, '\\');
+            if (p && !_wcsnicmp(from, L"System32\\", 9) && !wcsstr(from, L".."))
+            {
+                p[0] = 0;
+                n = GetWindowsDirectoryW(path, MAX_PATH - 1);
+                if (n + lstrlenW(from) + lstrlenW(name) + 3 < MAX_PATH)
+                {
+                    wsprintfW(path + n, L"\\%s\\%s", from, name);
+                    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+        }
+        RegCloseKey(k);
+    }
+    return dll;
+}
+
+/* Under which name a card on the open driver is remembered: the same in the window and in the helper. */
+void card_section(WCHAR *section, const FILES *f, int number)
+{
+    char who[96];
+    card_text(f, "unique_id", who, 17);
+    who[strcspn(who, "\r\n]\\")] = 0;
+    wsprintfW(section, L"Card%d %S", number, who);
+}

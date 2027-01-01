@@ -1,0 +1,10 @@
+Name: FFmpeg
+By: The FFmpeg developers
+For: Understands songs and videos, for the Player.
+Web: https://ffmpeg.org
+License: GNU Lesser General Public License, version 2.1 or later
+Text: LGPL-2.1.txt
+
+Copyright (c) 2000-2026 the FFmpeg developers.
+
+The source code, with every change, is in the PawOS repository: base/applications/pawmedia.

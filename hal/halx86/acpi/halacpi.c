@@ -39,6 +39,42 @@ ULONG HalpInvalidAcpiTable;
 
 ULONG HalpIsaIrqToGsi[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
+BOOLEAN
+NTAPI
+HalpTranslateIsaInterrupt(
+    _In_ ULONG SourceIrq,
+    _Out_ PULONG Gsi)
+{
+    BOOLEAN PolarityValid;
+    BOOLEAN ActiveLow;
+    BOOLEAN TriggerValid;
+    BOOLEAN LevelTriggered;
+
+    if (!HalpGetIsaInterruptOverride(SourceIrq,
+                                     Gsi,
+                                     &PolarityValid,
+                                     &ActiveLow,
+                                     &TriggerValid,
+                                     &LevelTriggered))
+    {
+        return FALSE;
+    }
+
+#ifdef _M_AMD64
+    if ((PolarityValid || TriggerValid) &&
+        !HalpSetIoApicInterruptAttributes(*Gsi,
+                                          PolarityValid,
+                                          ActiveLow,
+                                          TriggerValid,
+                                          LevelTriggered))
+    {
+        return FALSE;
+    }
+#endif
+
+    return TRUE;
+}
+
 /* This determines the HAL type */
 BOOLEAN HalDisableFirmwareMapper = TRUE;
 PWCHAR HalHardwareIdString = L"acpipic_up";
@@ -343,8 +379,8 @@ HalpAcpiGetTableFromBios(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
     /* Past this point, we assume something was found */
     ASSERT(Header);
 
-    /* How many pages do we need? */
-    PageCount = BYTES_TO_PAGES(Header->Length);
+    /* How many pages do we need? The table can start anywhere in its first page */
+    PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(PhysicalAddress.LowPart, Header->Length);
     if (PageCount != 2)
     {
         /* We assumed two, but this is not the case, free the current mapping */
@@ -423,7 +459,7 @@ HalpAcpiGetTable(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
             BiosCopy = HalpAcpiCopyBiosTable(LoaderBlock, TableAddress);
 
             /* Get the pages, and unmap the BIOS copy */
-            PageCount = BYTES_TO_PAGES(TableAddress->Length);
+            PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(TableAddress, TableAddress->Length);
             if (LoaderBlock)
             {
                 /* Phase 0, use the HAL heap */
@@ -791,6 +827,68 @@ HaliAcpiTimerInit(
     /* FIXME: timekeeping does not use the PM timer yet */
     HalpPmTimerPort = TimerPort;
     HalpPmTimerValExt = TimerValExt;
+}
+
+/**
+ * @brief Resets the machine through the FADT RESET_REG, the way an ACPI 2.0+
+ * firmware asks to be reset. The keyboard-controller pulse the generic path
+ * uses is only a convention that PC firmware honours; on boards where the
+ * KBC is emulated by the EC (most laptops) it is acknowledged and ignored.
+ *
+ * @return TRUE if a reset register existed and was written (the write should
+ * not return), FALSE if the FADT does not advertise one.
+ */
+BOOLEAN
+NTAPI
+HalpAcpiWriteResetRegister(VOID)
+{
+    PGEN_ADDR ResetReg = &HalpFixedAcpiDescTable.reset_reg;
+    PHYSICAL_ADDRESS PhysicalAddress;
+    PUCHAR Mapping;
+    ULONG Address, Offset;
+
+    /* The reset register arrived with ACPI 2.0; older tables end before it */
+    if (HalpFixedAcpiDescTable.Header.Length <
+        FIELD_OFFSET(FADT, reset_val) + sizeof(UCHAR))
+    {
+        return FALSE;
+    }
+    if (!(HalpFixedAcpiDescTable.flags & ACPI_RESET_REG_SUP)) return FALSE;
+    if (ResetReg->Address.QuadPart == 0) return FALSE;
+
+    switch (ResetReg->AddressSpaceID)
+    {
+        case 1: /* System I/O */
+            WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)ResetReg->Address.LowPart,
+                             HalpFixedAcpiDescTable.reset_val);
+            break;
+
+        case 0: /* System memory */
+            Offset = ResetReg->Address.LowPart & (PAGE_SIZE - 1);
+            PhysicalAddress.QuadPart = ResetReg->Address.QuadPart - Offset;
+            Mapping = HalpMapPhysicalMemory64(PhysicalAddress, 1);
+            if (!Mapping) return FALSE;
+            WRITE_REGISTER_UCHAR(Mapping + Offset,
+                                 HalpFixedAcpiDescTable.reset_val);
+            break;
+
+        case 2: /* PCI configuration space, bus 0: dev[47:32] fn[31:16] reg[15:0] */
+            Address = 0x80000000 |
+                      ((ResetReg->Address.HighPart & 0x1F) << 11) |
+                      ((ResetReg->Address.LowPart >> 16 & 0x7) << 8) |
+                      (ResetReg->Address.LowPart & 0xFC);
+            WRITE_PORT_ULONG((PULONG)0xCF8, Address);
+            WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)(0xCFC + (ResetReg->Address.LowPart & 3)),
+                             HalpFixedAcpiDescTable.reset_val);
+            break;
+
+        default:
+            return FALSE;
+    }
+
+    /* Give the chipset time to act before the caller tries the next lever */
+    KeStallExecutionProcessor(100);
+    return TRUE;
 }
 
 CODE_SEG("INIT")
@@ -1183,8 +1281,17 @@ HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
         ResourceList->List[0].Descriptors[0].Type = CmResourceTypeInterrupt;
         ResourceList->List[0].Descriptors[0].ShareDisposition = CmResourceShareShared;
 
-        /* Get the interrupt number */
-        Interrupt = HalpIsaIrqToGsi[HalpFixedAcpiDescTable.sci_int_vector];
+        Interrupt = HalpFixedAcpiDescTable.sci_int_vector;
+#ifdef _M_AMD64
+        if ((Interrupt < RTL_NUMBER_OF(HalpIsaIrqToGsi)) &&
+            !HalpTranslateIsaInterrupt(Interrupt, &Interrupt))
+        {
+            DPRINT1("HAL: unsupported SCI source IRQ %u\n",
+                    HalpFixedAcpiDescTable.sci_int_vector);
+            return STATUS_CONFLICTING_ADDRESSES;
+        }
+#endif
+
         ResourceList->List[0].Descriptors[0].u.Interrupt.MinimumVector = Interrupt;
         ResourceList->List[0].Descriptors[0].u.Interrupt.MaximumVector = Interrupt;
 

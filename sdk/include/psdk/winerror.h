@@ -196,7 +196,21 @@
 
 #define __HRESULT_FROM_WIN32(x)   ((HRESULT)(x) > 0 ? ((HRESULT) (((x) & 0x0000FFFF) | (FACILITY_WIN32 << 16) | 0x80000000)) : (HRESULT)(x) )
 #ifdef __REACTOS__
+#if defined(__GNUC__) && !defined(RC_INVOKED) && !defined(__ASSEMBLER__)
+/* A function call as the argument must run once only, as with the inline function of the real SDK.
+   Constants stay constant, so that case labels and static initializers keep working. */
+static __inline__ long __HRESULT_FROM_WIN32_ONCE(unsigned long x)
+{
+    return (long)x > 0 ? (long)((x & 0x0000FFFF) | (FACILITY_WIN32 << 16) | 0x80000000) : (long)x;
+}
+#ifdef __cplusplus
+#define HRESULT_FROM_WIN32(x) (__builtin_constant_p(x) ? __HRESULT_FROM_WIN32(x) : (HRESULT)__HRESULT_FROM_WIN32_ONCE(x))
+#else
+#define HRESULT_FROM_WIN32(x) __builtin_choose_expr(__builtin_constant_p(x), __HRESULT_FROM_WIN32(x), (HRESULT)__HRESULT_FROM_WIN32_ONCE(x))
+#endif
+#else
 #define HRESULT_FROM_WIN32(x) __HRESULT_FROM_WIN32(x)
+#endif
 #endif
 #ifndef __REACTOS__
 #ifndef _HRESULT_DEFINED

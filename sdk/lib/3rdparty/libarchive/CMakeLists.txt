@@ -51,6 +51,9 @@ add_library(libarchive STATIC ${SOURCE})
 target_compile_definitions(libarchive
     PRIVATE HAVE_CONFIG_H
     PUBLIC LIBARCHIVE_STATIC)
+# The CreateFile2 paths (Windows 8 and later) need parts of the headers we don't have
+target_compile_options(libarchive PRIVATE
+    -U_WIN32_WINNT -D_WIN32_WINNT=0x0601 -UWINVER -DWINVER=0x0601 -UNTDDI_VERSION -DNTDDI_VERSION=0x06010000)
 target_include_directories(libarchive
     PRIVATE . ${REACTOS_SOURCE_DIR}/sdk/include/reactos/libs/mbedtls
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

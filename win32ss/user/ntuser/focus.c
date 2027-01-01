@@ -60,7 +60,7 @@ BOOL FASTCALL IntIsWindowFullscreen(PWND Window)
         return FALSE;
     }
 
-    pMonitor = UserGetPrimaryMonitor();
+    pMonitor = UserMonitorFromRect(&rclWindow, MONITOR_DEFAULTTOPRIMARY);
     if (!pMonitor)
     {
         RECTL_vSetRect(&rclMonitor, 0, 0,
@@ -100,7 +100,7 @@ UpdateShellHook(PWND Window)
    if (IntCheckFullscreen(Window))
        return;
 
-   if ( Window->spwndParent == UserGetDesktopWindow() &&
+   if ( Window->spwndParent == UserGetOwnDesktopWindow() &&
        (!(Window->ExStyle & WS_EX_TOOLWINDOW) ||
          (Window->ExStyle & WS_EX_APPWINDOW)))
    {
@@ -272,7 +272,7 @@ IntDeactivateWindow(PTHREADINFO pti, HANDLE tid)
       PWND cWindow;
       HWND *List, *phWnd;
 
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if ( List )
       {
          if ( OldTID )
@@ -495,7 +495,7 @@ co_IntSendActivateMessages(PWND WindowPrev, PWND Window, BOOL MouseActivate, BOO
          HWND *phwndTopLevel, *phwndCurrent;
          PWND pwndCurrent, pwndDesktop;
 
-         pwndDesktop = co_GetDesktopWindow(Window);//UserGetDesktopWindow();
+         pwndDesktop = co_GetDesktopWindow(Window);//UserGetOwnDesktopWindow();
          if (Window->spwndParent == pwndDesktop )
          {
             phwndTopLevel = IntWinListChildren(pwndDesktop);
@@ -529,7 +529,7 @@ co_IntSendActivateMessages(PWND WindowPrev, PWND Window, BOOL MouseActivate, BOO
       PWND cWindow;
       HWND *List, *phWnd;
 
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if ( List )
       {
          if ( OldTID )
@@ -772,9 +772,17 @@ co_IntSetForegroundMessageQueue(
    PTHREADINFO ptiChg, ptiPrev;
    PUSER_MESSAGE_QUEUE pumq, pumqChg, pumqPrev;
    BOOL Removed, Ret = TRUE;
+   DWORD BeingActivated;
 
    if (Wnd && !VerifyWnd(Wnd))
    {
+      return FALSE;
+   }
+
+   /* A desktop that nobody sees (the PC is locked, or somebody else is using it) never gets the keyboard */
+   if (Wnd && gpdeskInputDesktop && Wnd->head.rpdesk != gpdeskInputDesktop)
+   {
+      TRACE("Window 0x%p is not on the input desktop\n", Wnd);
       return FALSE;
    }
 
@@ -874,7 +882,13 @@ co_IntSetForegroundMessageQueue(
 
                  UpdateShellHook(Wnd);
 
+                 /* This window is being activated right here. If the foreground went elsewhere meanwhile,
+                    or could not be taken, moving the window to the top must not start all over again:
+                    that would go on until the kernel stack is used up. */
+                 BeingActivated = Wnd->state & WNDS_BEINGACTIVATED;
+                 Wnd->state |= WNDS_BEINGACTIVATED;
                  co_WinPosSetWindowPos(Wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+                 if (!BeingActivated) Wnd->state &= ~WNDS_BEINGACTIVATED;
               }
               else
               {
@@ -1043,7 +1057,7 @@ co_IntSetActiveWindow(
    pWndChg = ThreadQueue->spwndActive; // Keep to notify of a preemptive switch.
    hWndPrev = (pWndChg ? UserHMGetHandle(pWndChg) : NULL);
 
-   if ( !Wnd || Wnd == UserGetDesktopWindow() )
+   if ( !Wnd || Wnd == UserGetOwnDesktopWindow() )
    {
       //ERR("ISAW : NULL %p\n",Wnd);
       return FALSE;
@@ -1647,7 +1661,7 @@ NtUserGetForegroundWindow(VOID)
    TRACE("Enter NtUserGetForegroundWindow\n");
    UserEnterShared();
 
-   Ret = UserGetForegroundWindow();
+   Ret = IntIsScreenOfSomebodyElse(NULL) ? NULL : UserGetForegroundWindow();
 
    TRACE("Leave NtUserGetForegroundWindow, ret=%p\n", Ret);
    UserLeave();

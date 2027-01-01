@@ -36,20 +36,15 @@ INT CTrayShowDesktopButton::WidthOrHeight() const
     {
         if (m_drawWithDedicatedBackground)
         {
-            if (GetSystemMetrics(SM_TABLETPC))
-            {
-                //TODO: DPI scaling - return logical-to-physical conversion of 24, not fixed value
-                return 24;
-            }
-            else
-                return 15;
+            return MulDiv(GetSystemMetrics(SM_TABLETPC) ? 24 : 15, GetSystemMetrics(SM_CXICON), 32);
         }
         else
         {
             INT CurMargin = m_bHorizontal
                 ? (m_ContentMargins.cxLeftWidth + m_ContentMargins.cxRightWidth)
                 : (m_ContentMargins.cyTopHeight + m_ContentMargins.cyBottomHeight);
-            return max(16 + CurMargin, 18) + 6;
+            INT Icon = GetSystemMetrics(SM_CXSMICON);
+            return max(Icon + CurMargin, Icon + 2) + Icon * 3 / 8;
         }
     }
     else

@@ -41,7 +41,7 @@ DllMain(HINSTANCE hinstDLL, DWORD dwReason, LPVOID lpvReserved)
     {
         case DLL_PROCESS_ATTACH:
             iccx.dwSize = sizeof(INITCOMMONCONTROLSEX);
-            iccx.dwICC = ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES;
+            iccx.dwICC = ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES;
             InitCommonControlsEx(&iccx);
             DisableThreadLibraryCalls(hInstance);
             break;

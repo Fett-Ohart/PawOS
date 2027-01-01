@@ -48,6 +48,8 @@ extern void acpi_pic_sci_set_trigger(unsigned int irq, UINT16 trigger);
 
 typedef int (*acpi_bus_walk_callback)(struct acpi_device*, int, void*);
 
+int acpi_bus_scan(struct acpi_device *start);
+
 struct acpi_device		*acpi_root;
 KSPIN_LOCK	acpi_bus_event_lock;
 LIST_HEAD(acpi_bus_event_list);
@@ -670,19 +672,63 @@ acpi_bus_check_device (ACPI_HANDLE handle)
 	if (ACPI_FAILURE(status))
 		return;
 
-	if (STRUCT_TO_INT(old_status) == STRUCT_TO_INT(device->status))
+	if (STRUCT_TO_INT(old_status) == STRUCT_TO_INT(device->status)) {
+		/*
+		 * QEMU PCI hot-plug fires Notify(slot, 1) without changing the
+		 * slot device's _STA: the slot is reported "present, enabled"
+		 * before and after, but the function attached underneath is
+		 * new. Walk our PDO list and invalidate BusRelations on every
+		 * PCI host bridge PDO (PNP0A03/PNP0A08); PnP re-issues
+		 * IRP_MN_QUERY_DEVICE_RELATIONS to pci.sys, which rescans
+		 * config space and surfaces the newly-arrived function.
+		 */
+		if (device->status.present && AcpiFdo) {
+			PLIST_ENTRY entry;
+			for (entry = AcpiFdo->ListOfPDOs.Flink;
+			     entry != &AcpiFdo->ListOfPDOs;
+			     entry = entry->Flink)
+			{
+				PPDO_DEVICE_DATA pdoData =
+					CONTAINING_RECORD(entry, PDO_DEVICE_DATA, Link);
+				struct acpi_device *cur;
+
+				if (!pdoData->AcpiHandle) continue;
+				if (acpi_bus_get_device(pdoData->AcpiHandle, &cur)) continue;
+				if (!cur || !cur->flags.hardware_id) continue;
+
+				if (!strcmp(cur->pnp.hardware_id, "PNP0A03") ||
+				    !strcmp(cur->pnp.hardware_id, "PNP0A08"))
+				{
+					DPRINT1("ACPI hot-plug: rescan PCI PDO %p (%s)\n",
+					        pdoData->Common.Self, cur->pnp.hardware_id);
+					IoInvalidateDeviceRelations(pdoData->Common.Self,
+					                            BusRelations);
+				}
+			}
+		}
 		return;
+	}
 
 
 	/*
 	 * Device Insertion/Removal
 	 */
 	if ((device->status.present) && !(old_status.present)) {
-		DPRINT("Device insertion detected\n");
-		/* TBD: Handle device insertion */
+		DPRINT1("Device insertion detected for [%s]\n", device->pnp.bus_id);
+		/*
+		 * Walk the namespace below this handle so any newly-arrived
+		 * children become acpi_device structs; ACPIEnumerateDevices
+		 * then promotes them to PDOs (it dedupes by ACPI handle).
+		 */
+		acpi_bus_scan(device);
+		if (AcpiFdo) {
+			ACPIEnumerateDevices(AcpiFdo);
+			IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO,
+			                            BusRelations);
+		}
 	}
 	else if (!(device->status.present) && (old_status.present)) {
-		DPRINT("Device removal detected\n");
+		DPRINT1("Device removal detected for [%s]\n", device->pnp.bus_id);
 		/* TBD: Handle device removal */
 	}
 
@@ -692,13 +738,26 @@ acpi_bus_check_device (ACPI_HANDLE handle)
 static void
 acpi_bus_check_scope (ACPI_HANDLE handle)
 {
+	struct acpi_device *device = NULL;
+
 	/* Status Change? */
 	acpi_bus_check_device(handle);
 
 	/*
-	 * TBD: Enumerate child devices within this device's scope and
-	 *       run acpi_bus_check_device()'s on them.
+	 * BUS_CHECK is the QEMU/firmware notification for PCI/ACPI hot-plug:
+	 * the children of this handle have changed but the handle itself may
+	 * still report the same status. Re-scan its subtree, refresh the FDO
+	 * PDO list, and ask PnP to re-query BusRelations so the PCI bus driver
+	 * picks up new functions.
 	 */
+	if (acpi_bus_get_device(handle, &device) == 0 && device) {
+		acpi_bus_scan(device);
+		if (AcpiFdo) {
+			ACPIEnumerateDevices(AcpiFdo);
+			IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO,
+			                            BusRelations);
+		}
+	}
 }
 
 
@@ -1642,11 +1701,13 @@ acpi_bus_init (void)
 	int			result = 0;
 	ACPI_STATUS		status = AE_OK;
 
-	DPRINT("acpi_bus_init\n");
+	DPRINT("ACPITRACE: acpi_bus_init entered\n");
 
         KeInitializeDpc(&event_dpc, acpi_bus_generate_event_dpc, NULL);
 
+	DPRINT("ACPITRACE: AcpiEnableSubsystem begin\n");
 	status = AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION);
+	DPRINT("ACPITRACE: AcpiEnableSubsystem complete 0x%08X\n", status);
 	if (ACPI_FAILURE(status)) {
 		DPRINT1("Unable to start the ACPI Interpreter\n");
 		goto error1;
@@ -1658,14 +1719,71 @@ acpi_bus_init (void)
 	 * by looking for the ECDT table, and getting the EC parameters out
 	 * of that.
 	 */
-	//result = acpi_ec_ecdt_probe();
+	DPRINT("ACPITRACE: acpi_ec_ecdt_probe begin\n");
+	acpi_ec_ecdt_probe();
+	DPRINT("ACPITRACE: acpi_ec_ecdt_probe complete\n");
 	/* Ignore result. Not having an ECDT is not fatal. */
 
+	DPRINT("ACPITRACE: AcpiInitializeObjects begin\n");
 	status = AcpiInitializeObjects(ACPI_FULL_INITIALIZATION);
+	DPRINT("ACPITRACE: AcpiInitializeObjects complete 0x%08X\n", status);
 	if (ACPI_FAILURE(status)) {
 		DPRINT1("Unable to initialize ACPI objects\n");
 		goto error1;
 	}
+
+#ifdef _M_AMD64
+	/*
+	 * Tell the firmware that the OS uses the APIC interrupt model before
+	 * any PCI routing table can be evaluated and cached. Some firmware
+	 * returns legacy link-device IRQs from _PRT until _PIC(1) is called,
+	 * even though the chipset already routes PCI INTx to IOAPIC inputs.
+	 */
+	{
+		ACPI_OBJECT_LIST ArgList;
+		ACPI_OBJECT Arg;
+
+		Arg.Type = ACPI_TYPE_INTEGER;
+		Arg.Integer.Value = 1;
+		ArgList.Count = 1;
+		ArgList.Pointer = &Arg;
+
+		status = AcpiEvaluateObject(NULL, "\\_PIC", &ArgList, NULL);
+		if (status == AE_NOT_FOUND)
+		{
+			DPRINT1("ACPI: _PIC method not present; firmware assumed APIC-ready\n");
+			status = AE_OK;
+		}
+		else if (ACPI_FAILURE(status))
+		{
+			DPRINT1("ACPI: _PIC(1) evaluation failed: %s\n",
+			        AcpiFormatException(status));
+			goto error1;
+		}
+		else
+		{
+			DPRINT1("ACPI: _PIC(1) selected APIC interrupt routing\n");
+		}
+	}
+#endif
+
+	/*
+	 * Walk the namespace once now that objects exist so every _Lxx/_Exx
+	 * GPE handler is registered, then unmask all runtime GPEs. Without
+	 * this the SCI fires but the dispatcher has nothing to invoke, so
+	 * hot-plug Notify(...) requests from QEMU/firmware are dropped.
+	 */
+	DPRINT("ACPITRACE: AcpiUpdateAllGpes begin\n");
+	status = AcpiUpdateAllGpes();
+	DPRINT("ACPITRACE: AcpiUpdateAllGpes complete 0x%08X\n", status);
+	if (ACPI_FAILURE(status))
+		DPRINT1("AcpiUpdateAllGpes failed: %s\n", AcpiFormatException(status));
+
+	DPRINT("ACPITRACE: AcpiEnableAllRuntimeGpes begin\n");
+	status = AcpiEnableAllRuntimeGpes();
+	DPRINT("ACPITRACE: AcpiEnableAllRuntimeGpes complete 0x%08X\n", status);
+	if (ACPI_FAILURE(status))
+		DPRINT1("AcpiEnableAllRuntimeGpes failed: %s\n", AcpiFormatException(status));
 
 	/*
 	 * Maybe EC region is required at bus_scan/acpi_get_devices. So it
@@ -1679,7 +1797,9 @@ acpi_bus_init (void)
 	/*
 	 * Register the for all standard device notifications.
 	 */
+	DPRINT("ACPITRACE: AcpiInstallNotifyHandler begin\n");
 	status = AcpiInstallNotifyHandler(ACPI_ROOT_OBJECT, ACPI_SYSTEM_NOTIFY, acpi_bus_notify, NULL);
+	DPRINT("ACPITRACE: AcpiInstallNotifyHandler complete 0x%08X\n", status);
 	if (ACPI_FAILURE(status)) {
 		DPRINT1("Unable to register for device notifications\n");
 		result = AE_NOT_FOUND;
@@ -1689,8 +1809,10 @@ acpi_bus_init (void)
 	/*
 	 * Create the root device in the bus's device tree
 	 */
+	DPRINT("ACPITRACE: add ACPI root begin\n");
 	result = acpi_bus_add(&acpi_root, NULL, ACPI_ROOT_OBJECT,
 		ACPI_BUS_TYPE_SYSTEM);
+	DPRINT("ACPITRACE: add ACPI root complete %d\n", result);
 	if (result)
 		goto error2;
 
@@ -1698,10 +1820,14 @@ acpi_bus_init (void)
 	/*
 	 * Enumerate devices in the ACPI namespace.
 	 */
+	DPRINT("ACPITRACE: acpi_bus_scan_fixed begin\n");
 	result = acpi_bus_scan_fixed(acpi_root);
+	DPRINT("ACPITRACE: acpi_bus_scan_fixed complete %d\n", result);
 	if (result)
 		DPRINT1("acpi_bus_scan_fixed failed\n");
+	DPRINT("ACPITRACE: acpi_bus_scan begin\n");
 	result = acpi_bus_scan(acpi_root);
+	DPRINT("ACPITRACE: acpi_bus_scan complete %d\n", result);
 	if (result)
 		DPRINT1("acpi_bus_scan failed\n");
 
@@ -1732,9 +1858,8 @@ acpi_bus_exit (void)
 	acpi_pci_root_exit();
 	acpi_pci_link_exit();
 #endif
-#ifdef CONFIG_ACPI_EC
+	acpi_thermal_exit();
 	acpi_ec_exit();
-#endif
 	//acpi_power_exit();
 	acpi_system_exit();
 
@@ -1755,7 +1880,7 @@ acpi_init (void)
 {
 	int			result = 0;
 
-	DPRINT("acpi_init\n");
+	DPRINT("ACPITRACE: acpi_init entered\n");
 
 	DPRINT("Subsystem revision %08x\n",ACPI_CA_VERSION);
 
@@ -1763,7 +1888,9 @@ acpi_init (void)
 	KeInitializeEvent(&AcpiEventQueue, NotificationEvent, FALSE);
 	ExInitializeFastMutex(&acpi_bus_drivers_lock);
 
+	DPRINT("ACPITRACE: acpi_bus_init begin\n");
 	result = acpi_bus_init();
+	DPRINT("ACPITRACE: acpi_bus_init complete %d\n", result);
 
 	//if (!result) {
 		//pci_mmcfg_late_init();
@@ -1787,14 +1914,29 @@ acpi_init (void)
 	 * Install drivers required for proper enumeration of the
 	 * ACPI namespace.
 	 */
+	DPRINT("ACPITRACE: acpi_system_init begin\n");
 	acpi_system_init();	/* ACPI System */
+	DPRINT("ACPITRACE: acpi_system_init complete\n");
+	DPRINT("ACPITRACE: acpi_power_init begin\n");
 	acpi_power_init();	/* ACPI Bus Power Management */
+	DPRINT("ACPITRACE: acpi_power_init complete\n");
+	DPRINT("ACPITRACE: acpi_button_init begin\n");
 	acpi_button_init();
-	//acpi_ec_init();		/* ACPI Embedded Controller */
+	DPRINT("ACPITRACE: acpi_button_init complete\n");
+	DPRINT("ACPITRACE: acpi_ec_init begin\n");
+	acpi_ec_init();		/* ACPI Embedded Controller */
+	DPRINT("ACPITRACE: acpi_ec_init complete\n");
+	DPRINT("ACPITRACE: acpi_thermal_init begin\n");
+	acpi_thermal_init();	/* ACPI Thermal Zones (active cooling) */
+	DPRINT("ACPITRACE: acpi_thermal_init complete\n");
 #ifdef CONFIG_ACPI_PCI
 	if (!acpi_pci_disabled) {
+		DPRINT("ACPITRACE: acpi_pci_link_init begin\n");
 		acpi_pci_link_init();	/* ACPI PCI Interrupt Link */
+		DPRINT("ACPITRACE: acpi_pci_link_init complete\n");
+		DPRINT("ACPITRACE: acpi_pci_root_init begin\n");
 		acpi_pci_root_init();	/* ACPI PCI Root Bridge */
+		DPRINT("ACPITRACE: acpi_pci_root_init complete\n");
 	}
 #endif
 
@@ -1823,4 +1965,3 @@ acpi_exit (void)
 
 	return_VOID;
 }
-

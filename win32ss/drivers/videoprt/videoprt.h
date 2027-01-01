@@ -106,6 +106,9 @@ typedef struct _VIDEO_PORT_DEVICE_EXTENSTION
    AGP_BUS_INTERFACE_STANDARD AgpInterface;
    KMUTEX DeviceLock;
    LIST_ENTRY DmaAdapterList, ChildDeviceList;
+   /* Held while ChildDeviceList is filled or read: the PnP manager may be adding
+    * monitors while win32k asks for them on another processor */
+   KMUTEX ChildListLock;
    LIST_ENTRY HwResetListEntry;
    ULONG SessionId;
    USHORT AdapterNumber;
@@ -128,6 +131,7 @@ typedef struct _VIDEO_PORT_CHILD_EXTENSION
     UCHAR ChildDescriptor[256];
 
     BOOLEAN EdidValid;
+    BOOLEAN Present; /* The miniport said so when it was asked last */
 
     PDRIVER_OBJECT DriverObject;
     PDEVICE_OBJECT PhysicalDeviceObject;
@@ -302,6 +306,10 @@ IntVideoPortGetProcAddress(
     _In_ PVOID HwDeviceExtension,
     _In_ PUCHAR FunctionName);
 
+VOID
+IntVideoPortWin32kCallout(
+    _In_ PVIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams);
+
 NTSTATUS NTAPI
 IntVideoPortEnumerateChildren(
     IN PDEVICE_OBJECT DeviceObject,
@@ -380,6 +388,12 @@ NTSTATUS
 NTAPI
 IntCreateNewRegistryPath(
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension);
+
+NTSTATUS
+NTAPI
+IntCreateSecondaryRegistryPath(
+    _In_ ULONG DisplayNumber,
+    _Inout_ PUNICODE_STRING DeviceRegistryPath);
 
 NTSTATUS
 NTAPI

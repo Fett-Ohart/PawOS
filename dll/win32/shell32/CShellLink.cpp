@@ -1759,8 +1759,12 @@ static HRESULT SHELL_PidlGetIconLocationW(PCIDLIST_ABSOLUTE pidl,
 HRESULT STDMETHODCALLTYPE CShellLink::GetIconLocation(UINT uFlags, PWSTR pszIconFile, UINT cchMax, int *piIndex, UINT *pwFlags)
 {
     HRESULT hr;
+    WCHAR szPath[MAX_PATH];
+    SHFILEINFOW shfi;
 
     pszIconFile[0] = UNICODE_NULL;
+    *piIndex = 0;
+    *pwFlags = 0;
 
     /*
      * It is possible for a shell link to point to another shell link,
@@ -1783,18 +1787,47 @@ HRESULT STDMETHODCALLTYPE CShellLink::GetIconLocation(UINT uFlags, PWSTR pszIcon
     if (uFlags & GIL_DEFAULTICON)
         return S_FALSE;
 
-    hr = GetIconLocation(pszIconFile, cchMax, piIndex);
-    if (FAILED(hr) || pszIconFile[0] == UNICODE_NULL)
+    /* An icon that was chosen for the link itself comes before the icon of its target */
+    INT iIcon;
+    if (SUCCEEDED(GetIconLocation(szPath, _countof(szPath), &iIcon)) && szPath[0])
     {
-        hr = SHELL_PidlGetIconLocationW(m_pPidl, uFlags, pszIconFile, cchMax, piIndex, pwFlags);
-    }
-    else
-    {
-        // TODO: If GetIconLocation succeeded, why are we setting GIL_NOTFILENAME? And are we not PERINSTANCE?
-        *pwFlags = GIL_NOTFILENAME | GIL_PERCLASS;
+        SHExpandEnvironmentStringsW(szPath, pszIconFile, cchMax);
+        if (PathFileExistsW(pszIconFile))
+        {
+            *piIndex = iIcon;
+            *pwFlags = GIL_PERINSTANCE;
+            return S_OK;
+        }
+        pszIconFile[0] = UNICODE_NULL;
     }
 
-    return hr;
+    hr = GetPath(szPath, _countof(szPath), NULL, 0);
+    if (FAILED(hr) || !szPath[0])
+    {
+        if (!m_pPidl)
+            return S_FALSE;
+
+        return SHELL_PidlGetIconLocationW(m_pPidl, uFlags, pszIconFile, cchMax, piIndex, pwFlags);
+    }
+
+    if (PathMatchSpecW(szPath, L"*.exe"))
+    {
+        lstrcpynW(pszIconFile, szPath, cchMax);
+        *pwFlags = GIL_NOTFILENAME | GIL_PERINSTANCE;
+        return S_OK;
+    }
+
+    ZeroMemory(&shfi, sizeof(shfi));
+    SHGetFileInfoW(szPath,
+                   PathFileExistsW(szPath) ? 0 : FILE_ATTRIBUTE_NORMAL,
+                   &shfi,
+                   sizeof(shfi),
+                   SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX);
+
+    StringCchCopyW(pszIconFile, cchMax, L"*");
+    *piIndex = shfi.iIcon;
+    *pwFlags = GIL_NOTFILENAME | GIL_PERCLASS;
+    return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE
@@ -2259,8 +2292,24 @@ HRESULT CShellLink::SetTargetFromPIDLOrPath(LPCITEMIDLIST pidl, LPCWSTR pszFile)
 
             if (PathIsFileSpecW(szPath))
             {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+                WCHAR szDesktop[MAX_PATH];
+                if (SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, SHGFP_TYPE_CURRENT, szDesktop) != S_OK ||
+                    !PathAppendW(szDesktop, szPath))
+                {
+                    hr = E_INVALIDARG;
+                    szPath[0] = 0;
+                }
+                else
+                {
+                    hr = S_OK;
+                    pidlNew = SHSimpleIDListFromPathW(szDesktop);
+                    StringCchCopyW(szPath, _countof(szPath), szDesktop);
+                }
+#else
                 hr = E_INVALIDARG;
                 szPath[0] = 0;
+#endif
             }
             else
             {
@@ -2408,6 +2457,16 @@ HRESULT STDMETHODCALLTYPE CShellLink::SetPath(LPCWSTR pszFile)
                 m_Header.dwFlags |= SLDF_HAS_EXP_SZ;
 
             /* Now, make pszFile point to the expanded path */
+            if (wcschr(szPath, L'%'))
+            {
+                PCWSTR pchColon = wcschr(szPath, L':');
+                if (pchColon && pchColon != &szPath[1])
+                {
+                    hr = E_INVALIDARG;
+                    goto end;
+                }
+            }
+
             pszFile = szPath;
         }
         else
@@ -3321,4 +3380,44 @@ cleanup:
         ImageList_Destroy(himl);
 
     return hNewIcon;
+}
+
+/*
+ * IPropertyStore: installers put the AppUserModelID of a program or "don't show as new" here.
+ * PawOS remembers it as long as the object lives, nothing in PawOS reads it from the file.
+ */
+HRESULT CShellLink::GetPropertyStore()
+{
+    if (m_pProperties)
+        return S_OK;
+    return PSCreateMemoryPropertyStore(IID_PPV_ARG(IPropertyStore, &m_pProperties));
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetCount(DWORD *cProps)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetCount(cProps) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetAt(DWORD iProp, PROPERTYKEY *pkey)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetAt(iProp, pkey) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetValue(key, pv) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->SetValue(key, propvar) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::Commit()
+{
+    return S_OK;
 }

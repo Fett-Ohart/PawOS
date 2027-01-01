@@ -12,6 +12,44 @@
 
 #include <msafd.h>
 
+/* Waits for a receive to end, but no longer than SO_RCVTIMEO allows */
+static
+NTSTATUS
+MsafdWaitForReceive(
+    _In_ PSOCKET_INFORMATION Socket,
+    _In_ SOCKET Handle,
+    _In_ HANDLE Event,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    DWORD Timeout = Socket->SharedData->RecvTimeout;
+    ULONGLONG End, Now;
+    IO_STATUS_BLOCK CancelIosb;
+    DWORD Result;
+
+    if (Timeout == 0 || Timeout == INFINITE)
+    {
+        MsafdWaitForAlert(Event);
+        return IoStatusBlock->Status;
+    }
+
+    End = GetTickCount64() + Timeout;
+    do
+    {
+        Now = GetTickCount64();
+        Result = WaitForSingleObjectEx(Event, Now < End ? (DWORD)(End - Now) : 0, TRUE);
+    } while (Result == WAIT_IO_COMPLETION);
+
+    if (Result == WAIT_TIMEOUT)
+    {
+        /* Take only this receive back. Data can still win the race, so look at how it ended. */
+        NtCancelIoFileEx((HANDLE)Handle, IoStatusBlock, &CancelIosb);
+        MsafdWaitForAlert(Event);
+        if (IoStatusBlock->Status == STATUS_CANCELLED)
+            return STATUS_TIMEOUT;
+    }
+    return IoStatusBlock->Status;
+}
+
 INT
 WSPAPI
 WSPAsyncSelect(IN  SOCKET Handle,
@@ -104,6 +142,8 @@ WSPGetOverlappedResult(
     PSOCKET_INFORMATION     Socket;
     PIO_STATUS_BLOCK        IoStatusBlock;
     BOOL                    Ret;
+    HANDLE                  WaitHandle;
+    ULONG                   RetryCount;
 
     TRACE("Called (%x)\n", Handle);
 
@@ -123,10 +163,17 @@ WSPGetOverlappedResult(
     }
 
     IoStatusBlock = (PIO_STATUS_BLOCK)lpOverlapped;
+
     Ret = GetOverlappedResult((HANDLE)Handle, lpOverlapped, lpdwBytes, fWait);
 
-    /* HACK: Allow APC to be processed */
-    SleepEx(0, TRUE);
+    for (RetryCount = 0;
+         !Ret && !fWait && IoStatusBlock->Status == STATUS_PENDING && RetryCount < 20;
+         RetryCount++)
+    {
+        WaitHandle = lpOverlapped->hEvent ? lpOverlapped->hEvent : (HANDLE)Handle;
+        WaitForSingleObjectEx(WaitHandle, 1, TRUE);
+        Ret = GetOverlappedResult((HANDLE)Handle, lpOverlapped, lpdwBytes, FALSE);
+    }
 
     if (!fWait && IoStatusBlock->Status == STATUS_PENDING)
     {
@@ -344,7 +391,8 @@ WSPRecv(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -375,10 +423,7 @@ WSPRecv(SOCKET Handle,
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
     {
-        /* It's up to the protocol to time out recv. We must wait
-         * until the protocol decides it's had enough. */
-        MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = MsafdWaitForReceive(Socket, Handle, SockEvent, IOSB);
     }
 
     NtClose(SockEvent);
@@ -581,7 +626,8 @@ WSPRecvFrom(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -612,9 +658,7 @@ WSPRecvFrom(SOCKET Handle,
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
     {
-        /* FIXME: Shouldn't wait infinitely for receive... */
-        MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = MsafdWaitForReceive(Socket, Handle, SockEvent, IOSB);
     }
 
     /* Return the Flags */
@@ -776,7 +820,8 @@ WSPSend(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -784,15 +829,6 @@ WSPSend(SOCKET Handle,
             {
                 APCContext = (PMSAFD_SEND_APC_CONTEXT)lpOverlapped;
             }
-        }
-        
-        Event = lpOverlapped->hEvent;
-        // APCContext is unsupported when using event
-        if (Event)
-        {
-            if (lpCompletionRoutine)
-                HeapFree(GetProcessHeap(), 0, APCContext);
-            APCContext = NULL;
         }
 
         SendInfo.AfdFlags |= AFD_OVERLAPPED;
@@ -994,7 +1030,8 @@ WSPSendTo(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -1070,3 +1107,301 @@ WSPSendDisconnect(IN  SOCKET s,
 }
 
 /* EOF */
+
+/*
+ * Not in the provider's table: programs ask for it with
+ * SIO_GET_EXTENSION_FUNCTION_POINTER and call it directly, so the error goes to
+ * SetLastError.
+ */
+INT
+WSPAPI
+WSPRecvMsg(IN SOCKET s,
+           IN OUT LPWSAMSG lpMsg,
+           OUT LPDWORD lpdwNumberOfBytesRecvd,
+           IN OUT LPWSAOVERLAPPED lpOverlapped,
+           IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    DWORD Received = 0;
+    INT Ret, Errno = NO_ERROR;
+
+    if (!lpMsg)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    /* afd doesn't tell which of our addresses the packet came to */
+    lpMsg->Control.len = 0;
+
+    Ret = WSPRecvFrom(s,
+                      lpMsg->lpBuffers,
+                      lpMsg->dwBufferCount,
+                      lpdwNumberOfBytesRecvd ? lpdwNumberOfBytesRecvd : &Received,
+                      &lpMsg->dwFlags,
+                      lpMsg->name,
+                      lpMsg->name ? &lpMsg->namelen : NULL,
+                      lpOverlapped,
+                      lpCompletionRoutine,
+                      NULL,
+                      &Errno);
+    if (Ret == SOCKET_ERROR)
+        SetLastError(Errno);
+    return Ret;
+}
+
+/* The most that TransmitFile() keeps in memory at a time */
+#define TRANSMIT_CHUNK          (64 * 1024)
+#define TRANSMIT_OVERLAPPED_MAX (64 * 1024 * 1024)
+
+/* Read from a file at Offset, or where its file pointer is when Offset is NULL.
+   *Length is less than asked for only at the end of the file. */
+static
+NTSTATUS
+MsafdReadFile(
+    _In_ HANDLE File,
+    _In_ HANDLE Event,
+    _Inout_opt_ PLARGE_INTEGER Offset,
+    _Out_writes_bytes_(*Length) PUCHAR Buffer,
+    _Inout_ PULONG Length)
+{
+    IO_STATUS_BLOCK IoStatus;
+    ULONG Done = 0;
+    NTSTATUS Status;
+
+    while (Done < *Length)
+    {
+        Status = NtReadFile(File, Event, NULL, NULL, &IoStatus,
+                            Buffer + Done, *Length - Done, Offset, NULL);
+        if (Status == STATUS_PENDING)
+        {
+            NtWaitForSingleObject(Event, FALSE, NULL);
+            Status = IoStatus.Status;
+        }
+
+        if (Status == STATUS_END_OF_FILE || (NT_SUCCESS(Status) && IoStatus.Information == 0))
+            break;
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Done += (ULONG)IoStatus.Information;
+        if (Offset)
+            Offset->QuadPart += IoStatus.Information;
+    }
+
+    *Length = Done;
+    return STATUS_SUCCESS;
+}
+
+/* Send everything and wait for it, also on a non-blocking socket */
+static
+INT
+MsafdSendAndWait(
+    _In_ SOCKET Handle,
+    _In_ HANDLE Event,
+    _In_reads_bytes_(Length) PVOID Data,
+    _In_ ULONG Length)
+{
+    WSAOVERLAPPED Overlapped;
+    WSABUF Buffer;
+    INT Errno = NO_ERROR;
+
+    if (Length == 0)
+        return NO_ERROR;
+
+    Buffer.buf = Data;
+    Buffer.len = Length;
+    RtlZeroMemory(&Overlapped, sizeof(Overlapped));
+    /* The set bit keeps this one off the completion port */
+    Overlapped.hEvent = (HANDLE)((ULONG_PTR)Event | 1);
+
+    if (WSPSend(Handle, &Buffer, 1, NULL, 0, &Overlapped, NULL, NULL, &Errno) == 0)
+        return NO_ERROR;
+    if (Errno != WSA_IO_PENDING)
+        return Errno;
+
+    NtWaitForSingleObject(Event, FALSE, NULL);
+    if (!NT_SUCCESS((NTSTATUS)Overlapped.Internal))
+        return TranslateNtStatusError((NTSTATUS)Overlapped.Internal);
+    return NO_ERROR;
+}
+
+/*
+ * Without an OVERLAPPED this returns when everything is handed to the network.
+ * With one, the file is read here and goes out as one overlapped send. Of a
+ * very large file only the last part does, the number of bytes in the
+ * OVERLAPPED counts that part.
+ */
+BOOL
+WSPAPI
+WSPTransmitFile(
+    IN SOCKET hSocket,
+    IN HANDLE hFile,
+    IN DWORD nNumberOfBytesToWrite,
+    IN DWORD nNumberOfBytesPerSend,
+    IN OUT LPOVERLAPPED lpOverlapped,
+    IN LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers,
+    IN DWORD dwFlags)
+{
+    FILE_STANDARD_INFORMATION Standard;
+    FILE_POSITION_INFORMATION Position;
+    IO_STATUS_BLOCK IoStatus;
+    LARGE_INTEGER Offset, Left;
+    HANDLE Event = NULL;
+    PUCHAR Data = NULL;
+    SIZE_T DataSize = 0;
+    WSABUF Buffers[3];
+    DWORD Count = 0;
+    ULONG Length;
+    NTSTATUS Status;
+    INT Errno = NO_ERROR;
+    BOOL Pending = FALSE;
+
+    TRACE("(%Ix, %p, %lu, %lu, %p, %p, %lx)\n", hSocket, hFile, nNumberOfBytesToWrite,
+          nNumberOfBytesPerSend, lpOverlapped, lpTransmitBuffers, dwFlags);
+
+    if (!GetSocketStructure(hSocket))
+    {
+        SetLastError(WSAENOTSOCK);
+        return FALSE;
+    }
+    if (nNumberOfBytesToWrite > MAXLONG - 1)
+    {
+        SetLastError(WSAEINVAL);
+        return FALSE;
+    }
+
+    Status = NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(WSAENOBUFS);
+        return FALSE;
+    }
+
+    /* Find out where to start and how much there is */
+    Left.QuadPart = Offset.QuadPart = 0;
+    if (hFile)
+    {
+        if (lpOverlapped)
+        {
+            Offset.LowPart = lpOverlapped->Offset;
+            Offset.HighPart = lpOverlapped->OffsetHigh;
+        }
+        else
+        {
+            Status = NtQueryInformationFile(hFile, &IoStatus, &Position, sizeof(Position),
+                                            FilePositionInformation);
+            if (NT_SUCCESS(Status))
+                Offset = Position.CurrentByteOffset;
+        }
+
+        Left.QuadPart = nNumberOfBytesToWrite;
+        if (NT_SUCCESS(Status) && Left.QuadPart == 0)
+        {
+            Status = NtQueryInformationFile(hFile, &IoStatus, &Standard, sizeof(Standard),
+                                            FileStandardInformation);
+            if (NT_SUCCESS(Status) && Standard.EndOfFile.QuadPart > Offset.QuadPart)
+                Left.QuadPart = Standard.EndOfFile.QuadPart - Offset.QuadPart;
+        }
+        if (!NT_SUCCESS(Status))
+            goto Done;
+    }
+
+    if (Left.QuadPart != 0)
+    {
+        DataSize = TRANSMIT_CHUNK;
+        if (lpOverlapped)
+            DataSize = (SIZE_T)min(Left.QuadPart, TRANSMIT_OVERLAPPED_MAX);
+
+        /* Not from the heap: these pages can be let go while they are still
+           being sent, afd has them locked until then. */
+        Status = NtAllocateVirtualMemory(NtCurrentProcess(), (PVOID *)&Data, 0, &DataSize,
+                                         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!NT_SUCCESS(Status))
+        {
+            Data = NULL;
+            goto Done;
+        }
+    }
+
+    if (lpTransmitBuffers && lpTransmitBuffers->Head && lpTransmitBuffers->HeadLength)
+    {
+        if (lpOverlapped && Left.QuadPart <= (LONGLONG)DataSize)
+        {
+            Buffers[Count].buf = lpTransmitBuffers->Head;
+            Buffers[Count++].len = lpTransmitBuffers->HeadLength;
+        }
+        else
+        {
+            Errno = MsafdSendAndWait(hSocket, Event, lpTransmitBuffers->Head,
+                                     lpTransmitBuffers->HeadLength);
+        }
+    }
+
+    /* Send the file. The last piece of an overlapped transfer is left for later. */
+    while (Errno == NO_ERROR && Left.QuadPart != 0)
+    {
+        Length = (ULONG)min(Left.QuadPart, (LONGLONG)DataSize);
+        Status = MsafdReadFile(hFile, Event, &Offset, Data, &Length);
+        if (!NT_SUCCESS(Status))
+            goto Done;
+        if (Length == 0)
+            break;
+
+        Left.QuadPart -= Length;
+        if (lpOverlapped && Left.QuadPart == 0)
+        {
+            Buffers[Count].buf = (PCHAR)Data;
+            Buffers[Count++].len = Length;
+            break;
+        }
+        Errno = MsafdSendAndWait(hSocket, Event, Data, Length);
+    }
+
+    if (Errno == NO_ERROR && lpTransmitBuffers && lpTransmitBuffers->Tail && lpTransmitBuffers->TailLength)
+    {
+        if (lpOverlapped)
+        {
+            Buffers[Count].buf = lpTransmitBuffers->Tail;
+            Buffers[Count++].len = lpTransmitBuffers->TailLength;
+        }
+        else
+        {
+            Errno = MsafdSendAndWait(hSocket, Event, lpTransmitBuffers->Tail,
+                                     lpTransmitBuffers->TailLength);
+        }
+    }
+
+    if (Errno == NO_ERROR && lpOverlapped)
+    {
+        if (Count == 0)
+        {
+            Buffers[0].buf = NULL;
+            Buffers[0].len = 0;
+            Count = 1;
+        }
+        if (WSPSend(hSocket, Buffers, Count, NULL, 0, lpOverlapped, NULL, NULL, &Errno) == 0)
+            Errno = NO_ERROR;
+        else if (Errno == WSA_IO_PENDING)
+            Pending = TRUE;
+    }
+
+    /* A closing connection still sends what is waiting */
+    if ((Errno == NO_ERROR || Pending) && (dwFlags & TF_DISCONNECT))
+    {
+        INT Ignored;
+        WSPShutdown(hSocket, SD_SEND, &Ignored);
+    }
+
+Done:
+    if (!NT_SUCCESS(Status))
+        Errno = RtlNtStatusToDosError(Status);
+    if (Data)
+    {
+        DataSize = 0;
+        NtFreeVirtualMemory(NtCurrentProcess(), (PVOID *)&Data, &DataSize, MEM_RELEASE);
+    }
+    NtClose(Event);
+
+    SetLastError(Errno);
+    return Errno == NO_ERROR;
+}

@@ -9,6 +9,8 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(GdiBlt);
 
+#define NTGDI_ROP4_PRESERVE_ORIENTATION 0x00008000
+
 BOOL APIENTRY
 NtGdiAlphaBlend(
     HDC hDCDest,
@@ -89,6 +91,15 @@ NtGdiAlphaBlend(
     SourceRect.bottom = YOriginSrc + HeightSrc;
     IntLPtoDP(DCSrc, (LPPOINT)&SourceRect, 2);
 
+    if (SourceRect.left > SourceRect.right ||
+        SourceRect.top > SourceRect.bottom)
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     SourceRect.left   += DCSrc->ptlDCOrig.x;
     SourceRect.top    += DCSrc->ptlDCOrig.y;
     SourceRect.right  += DCSrc->ptlDCOrig.x;
@@ -98,6 +109,14 @@ NtGdiAlphaBlend(
         !DestRect.bottom ||
         !SourceRect.right ||
         !SourceRect.bottom)
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
+    }
+
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (IntIsScreenOfSomebodyElse(DCSrc))
     {
         GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
         GDIOBJ_vUnlockObject(&DCDest->BaseObject);
@@ -177,7 +196,18 @@ NtGdiBitBlt(
                               crBackColor);
     }
 
+    if (dwRop & NOMIRRORBITMAP)
+    {
+        fl |= NTGDI_ROP4_PRESERVE_ORIENTATION;
+    }
     dwRop = dwRop & ~(NOMIRRORBITMAP|CAPTUREBLT);
+
+    /* PawOS: a see-through popup blends what is copied into it */
+    if (gcGlassWindows && dwRop == SRCCOPY && !fl &&
+        IntGlassBitBlt(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc))
+    {
+        return TRUE;
+    }
 
     /* Forward to NtGdiMaskBlt */
     // TODO: What's fl for? LOL not to send this to MaskBit!
@@ -192,7 +222,7 @@ NtGdiBitBlt(
                         NULL,
                         0,
                         0,
-                        MAKEROP4(dwRop, dwRop),
+                        MAKEROP4(dwRop, dwRop) | (fl & NTGDI_ROP4_PRESERVE_ORIENTATION),
                         crBackColor);
 }
 
@@ -272,6 +302,14 @@ NtGdiTransparentBlt(
        IntUpdateBoundsRect(DCDest, &rcDest);
     }
 
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
+    }
+
     /* Prepare for blit */
     DC_vPrepareDCsForBlit(DCDest, &rcDest, DCSrc, &rcSrc);
 
@@ -337,7 +375,13 @@ NtGdiMaskBlt(
     XLATEOBJ *XlateObj = NULL;
     BOOL UsesSource, UsesPattern;
     ROP4 rop4;
+    BOOL PreserveOrientation;
+    BOOL KeepDestOrientation = FALSE;
+    LONG SourcePointXAdjust = 0;
+    LONG DestWidth, DestHeight;
 
+    PreserveOrientation = !!(dwRop4 & NTGDI_ROP4_PRESERVE_ORIENTATION);
+    dwRop4 &= ~NTGDI_ROP4_PRESERVE_ORIENTATION;
     rop4 = WIN32_ROP4_TO_ENG_ROP4(dwRop4);
 
     if (!hdcDest)
@@ -432,6 +476,17 @@ NtGdiMaskBlt(
     DestRect.bottom = nYDest + nHeight;
     IntLPtoDP(DCDest, (LPPOINT)&DestRect, 2);
 
+    if ((nWidth > 0) &&
+        (DestRect.left > DestRect.right) &&
+        !PreserveOrientation &&
+        !(pdcattr->dwLayout & LAYOUT_BITMAPORIENTATIONPRESERVED))
+    {
+        DestRect.left++;
+        DestRect.right++;
+        SourcePointXAdjust = DestRect.left - DestRect.right;
+        KeepDestOrientation = TRUE;
+    }
+
     DestRect.left   += DCDest->ptlDCOrig.x;
     DestRect.top    += DCDest->ptlDCOrig.y;
     DestRect.right  += DCDest->ptlDCOrig.x;
@@ -447,15 +502,27 @@ NtGdiMaskBlt(
 
     if (UsesSource)
     {
+        POINTL SourcePointForPrepare;
+
         IntLPtoDP(DCSrc, (LPPOINT)&SourcePoint, 1);
 
         SourcePoint.x += DCSrc->ptlDCOrig.x;
         SourcePoint.y += DCSrc->ptlDCOrig.y;
+        SourcePointForPrepare = SourcePoint;
+        SourcePoint.x += SourcePointXAdjust;
+
+        DestWidth = DestRect.right - DestRect.left;
+        if (DestWidth < 0)
+            DestWidth = -DestWidth;
+        DestHeight = DestRect.bottom - DestRect.top;
+        if (DestHeight < 0)
+            DestHeight = -DestHeight;
+
         /* Calculate Source Rect */
-        SourceRect.left = SourcePoint.x;
-        SourceRect.top = SourcePoint.y;
-        SourceRect.right = SourcePoint.x + DestRect.right - DestRect.left;
-        SourceRect.bottom = SourcePoint.y + DestRect.bottom - DestRect.top ;
+        SourceRect.left = SourcePointForPrepare.x;
+        SourceRect.top = SourcePointForPrepare.y;
+        SourceRect.right = SourceRect.left + DestWidth;
+        SourceRect.bottom = SourceRect.top + DestHeight;
     }
     else
     {
@@ -463,6 +530,14 @@ NtGdiMaskBlt(
         SourceRect.top = 0;
         SourceRect.right = 0;
         SourceRect.bottom = 0;
+    }
+
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (UsesSource && IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        if (DCDest != DCSrc) GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
     }
 
     /* Prepare blit */
@@ -508,7 +583,10 @@ NtGdiMaskBlt(
     }
 
     /* Make Well Ordered so that we don't flip either way */
-    RECTL_vMakeWellOrdered(&DestRect);
+    if (!KeepDestOrientation)
+    {
+        RECTL_vMakeWellOrdered(&DestRect);
+    }
 
     /* Perform the bitblt operation */
     Status = IntEngBitBlt(&BitmapDest->SurfObj,
@@ -713,6 +791,14 @@ GreStretchBltMask(
         SourceRect.bottom += DCSrc->ptlDCOrig.y;
     }
 
+    /* What's on the screen now belongs to somebody else: leave the picture as it is */
+    if (UsesSource && IntIsScreenOfSomebodyElse(DCSrc))
+    {
+        GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
+        if (DCDest != DCSrc) GDIOBJ_vUnlockObject(&DCDest->BaseObject);
+        return TRUE;
+    }
+
     BrushOrigin.x = 0;
     BrushOrigin.y = 0;
 
@@ -779,6 +865,7 @@ GreStretchBltMask(
                               BitmapMask ? &MaskPoint : NULL,
                               &DCDest->eboFill.BrushObject,
                               &BrushOrigin,
+                              pdcattr->jStretchBltMode,
                               rop4);
     if (UsesSource)
     {
@@ -816,6 +903,25 @@ NtGdiStretchBlt(
     DWORD dwRop3,
     IN DWORD dwBackColor)
 {
+    if ((WidthDest > 0) &&
+        (HeightDest > 0) &&
+        (WidthDest == WidthSrc) &&
+        (HeightDest == HeightSrc) &&
+        !(dwRop3 & CAPTUREBLT))
+    {
+        return NtGdiBitBlt(hDCDest,
+                           XOriginDest,
+                           YOriginDest,
+                           WidthDest,
+                           HeightDest,
+                           hDCSrc,
+                           XOriginSrc,
+                           YOriginSrc,
+                           dwRop3,
+                           dwBackColor,
+                           0);
+    }
+
     dwRop3 = dwRop3 & ~(NOMIRRORBITMAP|CAPTUREBLT);
 
     return GreStretchBltMask(
@@ -893,7 +999,9 @@ IntPatBlt(
 
     if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
-       IntUpdateBoundsRect(pdc, &DestRect);
+       RECTL BoundsRect = DestRect;
+       RECTL_vMakeWellOrdered(&BoundsRect);
+       IntUpdateBoundsRect(pdc, &BoundsRect);
     }
 
 #ifdef _USE_DIBLIB_
@@ -1552,6 +1660,9 @@ NtGdiGetPixel(
     rcDest.right = ptlSrc.x + 1;
     rcDest.bottom = ptlSrc.y + 1;
 
+    if (IntIsScreenOfSomebodyElse(pdc))
+        goto leave;
+
     /* Prepare DC for blit */
     DC_vPrepareDCsForBlit(pdc, &rcDest, NULL, NULL);
 
@@ -1615,4 +1726,3 @@ leave:
     /* Return the new RGB color or -1 on failure */
     return ulRGBColor;
 }
-

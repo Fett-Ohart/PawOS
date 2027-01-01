@@ -657,8 +657,15 @@ CmSetValueKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     BOOLEAN FirstTry = TRUE, FlusherLocked = FALSE;
     HCELL_INDEX ParentCell = HCELL_NIL, ChildCell = HCELL_NIL;
 
-    /* Acquire hive and KCB lock */
-    CmpLockRegistry();
+    /*
+     * Acquire hive and KCB lock. Setting a value allocates value/data cells
+     * (CmpSetValueDataNew -> HvAllocateCell -> HvpAddBin), which can grow the
+     * hive and reallocate+free Storage[].BlockList. That must not run while
+     * another CPU walks the same hive under a shared registry lock, so take the
+     * registry exclusively (the per-KCB lock only serializes the same key, not
+     * the shared hive storage).
+     */
+    CmpLockRegistryExclusive();
     CmpAcquireKcbLockShared(Kcb);
 
     /* Sanity check */
@@ -924,8 +931,12 @@ CmDeleteValueKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     ULONG ChildIndex;
     BOOLEAN Result;
 
-    /* Acquire hive lock */
-    CmpLockRegistry();
+    /*
+     * Acquire hive lock exclusively: freeing the value's cells (HvFreeCell)
+     * structurally mutates the hive's shared storage, which must exclude other
+     * CPUs walking the same hive under a shared registry lock.
+     */
+    CmpLockRegistryExclusive();
 
     /* Lock KCB exclusively */
     CmpAcquireKcbLockExclusive(Kcb);
@@ -1492,6 +1503,7 @@ CmpQueryKeyDataFromCache(
     return STATUS_SUCCESS;
 }
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
 static
 NTSTATUS
 CmpQueryFlagsInformation(
@@ -1512,6 +1524,33 @@ CmpQueryFlagsInformation(
 
     return STATUS_SUCCESS;
 }
+#else
+static
+NTSTATUS
+CmpQueryFlagsInformation(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Out_writes_bytes_(Length) PVOID KeyFlagsInfo,
+    _In_ ULONG Length,
+    _In_ PULONG ResultLength)
+{
+    /* Since Vista: WOW64 flags, key flags (REG_FLAG_VOLATILE, REG_FLAG_LINK), control flags */
+    PULONG Flags = KeyFlagsInfo;
+
+    *ResultLength = 3 * sizeof(ULONG);
+    if (Length < *ResultLength)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Flags[0] = 0;
+    Flags[1] = 0;
+    if (HvGetCellType(Kcb->KeyCell) == Volatile)
+        Flags[1] |= 0x0001; /* REG_FLAG_VOLATILE */
+    if (Kcb->Flags & KEY_SYM_LINK)
+        Flags[1] |= 0x0002; /* REG_FLAG_LINK */
+    Flags[2] = 0;
+
+    return STATUS_SUCCESS;
+}
+#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 static
 NTSTATUS
@@ -1820,6 +1859,156 @@ Quickie:
 
 NTSTATUS
 NTAPI
+CmRenameKey(IN PCM_KEY_BODY KeyBody,
+            IN PUNICODE_STRING NewName)
+{
+    PCM_KEY_CONTROL_BLOCK Kcb, ParentKcb;
+    PCM_NAME_CONTROL_BLOCK NewNameBlock, OldNameBlock;
+    PCM_KEY_NODE Node, NewNode, ParentNode, ChildNode;
+    PHHIVE Hive;
+    HCELL_INDEX Cell, NewCell, ParentCell, ChildCell;
+    HSTORAGE_TYPE StorageType;
+    ULONG CellSize, SubKeyCount, Index, ConvKey, OldConvKey;
+    LARGE_INTEGER WriteTime;
+    PWCHAR Character;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    Kcb = KeyBody->KeyControlBlock;
+    ParentKcb = Kcb->ParentKcb;
+    if (!ParentKcb)
+        return STATUS_CANNOT_DELETE;
+
+    NewNameBlock = CmpGetNameControlBlock(NewName);
+    if (!NewNameBlock)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    CmpLockRegistryExclusive();
+    OldConvKey = Kcb->ConvKey;
+    CmpAcquireTwoKcbLocksExclusiveByKey(OldConvKey, ParentKcb->ConvKey);
+
+    if (Kcb->Delete)
+    {
+        Status = STATUS_KEY_DELETED;
+        goto Cleanup;
+    }
+
+    Hive = Kcb->KeyHive;
+    Cell = Kcb->KeyCell;
+    ParentCell = ParentKcb->KeyCell;
+    Node = (PCM_KEY_NODE)HvGetCell(Hive, Cell);
+    ParentNode = (PCM_KEY_NODE)HvGetCell(Hive, ParentCell);
+    if (!Node || !ParentNode)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        if (ParentNode) HvReleaseCell(Hive, ParentCell);
+        if (Node) HvReleaseCell(Hive, Cell);
+        goto Cleanup;
+    }
+
+    if (CmpFindSubKeyByName(Hive, ParentNode, NewName) != HCELL_NIL)
+    {
+        Status = STATUS_CANNOT_DELETE;
+        HvReleaseCell(Hive, ParentCell);
+        HvReleaseCell(Hive, Cell);
+        goto Cleanup;
+    }
+
+    StorageType = HvGetCellType(Cell);
+    CellSize = FIELD_OFFSET(CM_KEY_NODE, Name) + CmpNameSize(Hive, NewName);
+    NewCell = HvAllocateCell(Hive, CellSize, StorageType, Cell);
+    if (NewCell == HCELL_NIL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        HvReleaseCell(Hive, ParentCell);
+        HvReleaseCell(Hive, Cell);
+        goto Cleanup;
+    }
+
+    NewNode = (PCM_KEY_NODE)HvGetCell(Hive, NewCell);
+    if (!NewNode)
+    {
+        HvFreeCell(Hive, NewCell);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        HvReleaseCell(Hive, ParentCell);
+        HvReleaseCell(Hive, Cell);
+        goto Cleanup;
+    }
+
+    RtlCopyMemory(NewNode, Node, FIELD_OFFSET(CM_KEY_NODE, Name));
+    NewNode->Flags &= ~KEY_COMP_NAME;
+    NewNode->NameLength = CmpCopyName(Hive, NewNode->Name, NewName);
+    if (NewNode->NameLength < NewName->Length)
+        NewNode->Flags |= KEY_COMP_NAME;
+    KeQuerySystemTime(&WriteTime);
+    NewNode->LastWriteTime = WriteTime;
+
+    HvReleaseCell(Hive, NewCell);
+    HvReleaseCell(Hive, ParentCell);
+    HvReleaseCell(Hive, Cell);
+
+    if (!CmpAddSubKey(Hive, ParentCell, NewCell))
+    {
+        HvFreeCell(Hive, NewCell);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    if (!CmpRemoveSubKey(Hive, ParentCell, Cell))
+    {
+        CmpRemoveSubKey(Hive, ParentCell, NewCell);
+        HvFreeCell(Hive, NewCell);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    NewNode = (PCM_KEY_NODE)HvGetCell(Hive, NewCell);
+    ASSERT(NewNode);
+    SubKeyCount = NewNode->SubKeyCounts[Stable] + NewNode->SubKeyCounts[Volatile];
+    for (Index = 0; Index < SubKeyCount; Index++)
+    {
+        ChildCell = CmpFindSubKeyByNumber(Hive, NewNode, Index);
+        if (ChildCell == HCELL_NIL)
+            continue;
+
+        HvMarkCellDirty(Hive, ChildCell, FALSE);
+        ChildNode = (PCM_KEY_NODE)HvGetCell(Hive, ChildCell);
+        if (ChildNode)
+        {
+            ChildNode->Parent = NewCell;
+            HvReleaseCell(Hive, ChildCell);
+        }
+    }
+    HvReleaseCell(Hive, NewCell);
+
+    CmpRemoveKeyControlBlock(Kcb);
+    OldNameBlock = Kcb->NameBlock;
+    ConvKey = ParentKcb->ConvKey;
+    Character = NewName->Buffer;
+    for (Index = 0; Index < NewName->Length; Index += sizeof(WCHAR), Character++)
+        ConvKey = COMPUTE_HASH_CHAR(ConvKey, *Character);
+
+    Kcb->ConvKey = ConvKey;
+    Kcb->KeyCell = NewCell;
+    Kcb->NameBlock = NewNameBlock;
+    NewNameBlock = NULL;
+    ASSERT(CmpInsertKeyHash(&Kcb->KeyHash, FALSE) == NULL);
+    CmpDereferenceNameControlBlockWithLock(OldNameBlock);
+
+    HvFreeCell(Hive, Cell);
+    CmpCleanUpSubKeyInfo(ParentKcb);
+    ParentKcb->KcbLastWriteTime = Kcb->KcbLastWriteTime = WriteTime;
+    CmpReportNotify(ParentKcb, Hive, ParentCell, REG_NOTIFY_CHANGE_NAME);
+
+Cleanup:
+    CmpReleaseTwoKcbLockByKey(OldConvKey, ParentKcb->ConvKey);
+    CmpUnlockRegistry();
+    if (NewNameBlock)
+        CmpDereferenceNameControlBlockWithLock(NewNameBlock);
+    return Status;
+}
+
+NTSTATUS
+NTAPI
 CmDeleteKey(IN PCM_KEY_BODY KeyBody)
 {
     NTSTATUS Status;
@@ -1828,8 +2017,12 @@ CmDeleteKey(IN PCM_KEY_BODY KeyBody)
     HCELL_INDEX Cell, ParentCell;
     PCM_KEY_CONTROL_BLOCK Kcb;
 
-    /* Acquire hive lock */
-    CmpLockRegistry();
+    /*
+     * Acquire hive lock exclusively: deleting a key frees its cells (HvFreeCell)
+     * and structurally mutates the hive's shared storage, which must exclude
+     * other CPUs walking the same hive under a shared registry lock.
+     */
+    CmpLockRegistryExclusive();
 
     /* Get the kcb */
     Kcb = KeyBody->KeyControlBlock;
@@ -2012,7 +2205,8 @@ NTAPI
 CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
           IN POBJECT_ATTRIBUTES SourceFile,
           IN ULONG Flags,
-          IN PCM_KEY_BODY KeyBody)
+          IN PCM_KEY_BODY KeyBody,
+          OUT PCM_KEY_BODY *LoadedKeyBody OPTIONAL)
 {
     SECURITY_QUALITY_OF_SERVICE ServiceQos;
     SECURITY_CLIENT_CONTEXT ClientSecurityContext;
@@ -2021,6 +2215,8 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     PCMHIVE CmHive, LoadedHive;
     NTSTATUS Status;
     CM_PARSE_CONTEXT ParseContext;
+
+    if (LoadedKeyBody) *LoadedKeyBody = NULL;
 
     /* Check if we have a trust key */
     if (KeyBody)
@@ -2063,6 +2259,8 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
                             &Allocate,
                             &CmHive,
                             CM_CHECK_REGISTRY_PURGE_VOLATILES);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("CmpCmdHiveOpen failed, Status %lx\n", Status);
 
     /* Get rid of the security context */
     SeDeleteClientSecurity(&ClientSecurityContext);
@@ -2093,8 +2291,20 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
         return Status;
     }
 
-    /* Lock the registry shared */
-    CmpLockRegistry();
+    /*
+     * Lock the registry exclusively.
+     *
+     * We are about to modify global registry state: link the new hive into the
+     * master hive, register it in the hive file list, and synchronize it. In
+     * particular CmpAddToHiveFileList() writes the hive-list value through
+     * NtSetValueKey() -> CmSetValueKey(), which itself acquires CmpRegistryLock
+     * exclusively. Holding the lock merely shared here would turn that nested
+     * acquisition into a shared-to-exclusive self-upgrade and deadlock the
+     * calling thread against itself (it would wait forever for its own shared
+     * ownership to drain). The early "already loaded" path above already locks
+     * exclusively for the same reason.
+     */
+    CmpLockRegistryExclusive();
 
     /* Lock loading */
     ExAcquirePushLockExclusive(&CmpLoadHiveLock);
@@ -2111,7 +2321,8 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
                                  TargetKey->RootDirectory,
                                  CmHive,
                                  Allocate,
-                                 TargetKey->SecurityDescriptor);
+                                 TargetKey->SecurityDescriptor,
+                                 LoadedKeyBody);
     if (NT_SUCCESS(Status))
     {
         /* Add to HiveList key */
@@ -2346,7 +2557,8 @@ CmpEnumerateOpenSubKeys(
     PCM_KEY_CONTROL_BLOCK ParentKcb;
     ULONG ParentKeyCount;
     ULONG i, j;
-    ULONG SubKeys = 0;
+    ULONG SubKeys;
+    BOOLEAN Removed;
 
     DPRINT("CmpEnumerateOpenSubKeys() called\n");
 
@@ -2359,6 +2571,10 @@ CmpEnumerateOpenSubKeys(
         DPRINT("Open sub keys: 0\n");
         return 0;
     }
+
+Again:
+    SubKeys = 0;
+    Removed = FALSE;
 
     /* Enumerate all hash lists */
     for (i = 0; i < CmpHashTableSize; i++)
@@ -2432,6 +2648,7 @@ CmpEnumerateOpenSubKeys(
 
                         /* Remove the current cache entry */
                         CmpCleanUpKcbCacheWithLock(CachedKcb, TRUE);
+                        Removed = TRUE;
 
                         /* Restart, because the hash list has changed */
                         Entry = CmpCacheTable[i].Entry;
@@ -2444,6 +2661,11 @@ CmpEnumerateOpenSubKeys(
             Entry = Entry->NextHash;
         }
     }
+
+    /* A cached key holds a reference to its parent. If the parent came first, it was counted
+     * as in use although nobody but that key had it, so look again. */
+    if (Removed && SubKeys > 0)
+        goto Again;
 
     if (SubKeys > 0)
         DPRINT1("Open sub keys: %u\n", SubKeys);
@@ -2463,6 +2685,7 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
     NTSTATUS Status;
     PCM_KEY_NODE SrcNode;
     PCM_KEY_NODE DestNode = NULL;
+    PCM_KEY_SECURITY NewSecurity;
     HCELL_INDEX NewKeyCell = HCELL_NIL;
     HCELL_INDEX NewClassCell = HCELL_NIL, NewSecCell = HCELL_NIL;
     HCELL_INDEX SubKey, NewSubKey;
@@ -2545,6 +2768,15 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
             /* Not enough storage space */
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto Cleanup;
+        }
+
+        /* It's alone there, so it can't keep the links of the other hive */
+        NewSecurity = (PCM_KEY_SECURITY)HvGetCell(DestinationHive, NewSecCell);
+        if (NewSecurity != NULL)
+        {
+            NewSecurity->Flink = NewSecurity->Blink = NewSecCell;
+            NewSecurity->ReferenceCount = 1;
+            HvReleaseCell(DestinationHive, NewSecCell);
         }
     }
     DestNode->Security = NewSecCell;
@@ -2758,8 +2990,7 @@ CmSaveMergedKeys(IN PCM_KEY_CONTROL_BLOCK HighKcb,
 
     /* Lock the registry and the KCBs */
     CmpLockRegistry();
-    CmpAcquireKcbLockShared(HighKcb);
-    CmpAcquireKcbLockShared(LowKcb);
+    CmpAcquireTwoKcbLocksExclusiveByKey(HighKcb->ConvKey, LowKcb->ConvKey);
 
 #if DBG
     /* Get the high and low hives for validation */
@@ -2838,8 +3069,7 @@ done:
 #endif
 
     /* Release the locks */
-    CmpReleaseKcbLock(LowKcb);
-    CmpReleaseKcbLock(HighKcb);
+    CmpReleaseTwoKcbLockByKey(HighKcb->ConvKey, LowKcb->ConvKey);
     CmpUnlockRegistry();
 
     return Status;

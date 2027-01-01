@@ -161,6 +161,7 @@ extern "C" {
 #define SND_ALIAS_ID	      0x110000
 #define SND_FILENAME          0x20000
 #define SND_RESOURCE          0x40004
+#define SND_SENTRY            0x80000
 #define SND_PURGE             0x40
 #define SND_APPLICATION       0x80
 #define SND_ALIAS_START	      0

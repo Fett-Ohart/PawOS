@@ -21,3 +21,8 @@ ConDrvInitInputBuffer(IN PCONSOLE Console,
                       IN ULONG InputBufferSize);
 VOID NTAPI
 ConDrvDeinitInputBuffer(IN PCONSOLE Console);
+
+NTSTATUS
+ConioAddInputText(PCONSRV_CONSOLE Console,
+                  PCWSTR Text,
+                  ULONG Length);

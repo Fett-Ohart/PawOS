@@ -10,6 +10,7 @@
 #include <net/cfg80211.h>
 #include <graft/host_wifi.h>
 #include <graft/nl80211.h>
+#include <graft/sae.h>
 #include "net/wireless/core.h"
 #include "net/wireless/rdev-ops.h"
 
@@ -159,6 +160,31 @@ BORDER void kpi_wifi_forget(void *kpi)
 
 /* ---- Joining ---- */
 
+/* Three kinds of drivers: the common kind leaves WPA3's letters to join.c. A card with a whole Wi-Fi of its own (brcmfmac) either
+ * does WPA3 alone, letters and handshake, or can't do it at all. */
+int graft_wifi_wpa3(void *kpi)
+{
+	struct net_device *d;
+	struct cfg80211_registered_device *r = hold(kpi, &d);
+	int how;
+	if (!r) return GRAFT_WPA3_NO;
+	how = r->ops->auth ? GRAFT_WPA3_OURS : wiphy_ext_feature_isset(&r->wiphy, NL80211_EXT_FEATURE_SAE_OFFLOAD) ? GRAFT_WPA3_THEIRS : GRAFT_WPA3_NO;
+	let_go(r);
+	return how;
+}
+int graft_wifi_wpa3_theirs(void *kpi, const struct kpi_wifi_join *j, const char *password)
+{
+	struct sk_buff *s = nl_new(NL80211_CMD_CONNECT, DEV(kpi));
+	if (!s) return -ENODEV;
+	PUT(nla_put(s, NL80211_ATTR_SSID, j->name_length, j->name) || nla_put(s, NL80211_ATTR_MAC, ETH_ALEN, j->bssid) || nla_put_u32(s, NL80211_ATTR_WIPHY_FREQ, j->mhz) ||
+	    nla_put_u32(s, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_SAE) || nla_put(s, NL80211_ATTR_SAE_PASSWORD, strlen(password), password) ||
+	    nla_put(s, NL80211_ATTR_IE, j->elements_length, j->elements) || nla_put_flag(s, NL80211_ATTR_PRIVACY) ||
+	    nla_put_u32(s, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, j->pairwise) || nla_put_u32(s, NL80211_ATTR_CIPHER_SUITE_GROUP, j->group) ||
+	    nla_put_u32(s, NL80211_ATTR_AKM_SUITES, KPI_AKM_SAE) || nla_put_u32(s, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_3) ||
+	    nla_put_u32(s, NL80211_ATTR_USE_MFP, NL80211_MFP_REQUIRED));
+	return nl_do(s);
+}
+
 BORDER int kpi_wifi_connect(void *kpi, const struct kpi_wifi_join *j)
 {
 	struct sk_buff *s;
@@ -179,6 +205,54 @@ BORDER int kpi_wifi_connect(void *kpi, const struct kpi_wifi_join *j)
 	/* "If both can" is for whoever wrote the RSN element: it is on when the element says so */
 	PUT(j->protect_management && nla_put_u32(s, NL80211_ATTR_USE_MFP, NL80211_MFP_REQUIRED));
 	return nl_do(s);
+}
+/* WPA3 takes signing on apart: join.c exchanges the letters of SAE, then asks to be let in */
+static int name_it(struct sk_buff *s, const struct kpi_wifi_join *j)
+{
+	static const u8 knows[] = { BSS_MEMBERSHIP_SELECTOR_SAE_H2E }; /* some networks let nobody in who doesn't say this */
+	PUT(nla_put(s, NL80211_ATTR_SSID, j->name_length, j->name) || nla_put(s, NL80211_ATTR_MAC, ETH_ALEN, j->bssid) || nla_put_u32(s, NL80211_ATTR_WIPHY_FREQ, j->mhz) ||
+	    nla_put(s, NL80211_ATTR_SUPPORTED_SELECTORS, sizeof(knows), knows));
+	return 0;
+}
+int graft_wifi_letter(void *kpi, const struct kpi_wifi_join *j, u16 number, u16 status, const u8 *text, int n)
+{
+	struct sk_buff *s = nl_new(NL80211_CMD_AUTHENTICATE, DEV(kpi));
+	struct nlattr *a;
+	int err;
+	if (!s) return -ENODEV;
+	err = name_it(s, j);
+	if (err) return err;
+	PUT(nla_put_u32(s, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_SAE));
+	a = nla_reserve(s, NL80211_ATTR_AUTH_DATA, 4 + n);
+	PUT(!a);
+	put_unaligned_le16(number, nla_data(a));
+	put_unaligned_le16(status, nla_data(a) + 2);
+	memcpy(nla_data(a) + 4, text, n);
+	return nl_do(s);
+}
+int graft_wifi_let_me_in(void *kpi, const struct kpi_wifi_join *j)
+{
+	struct sk_buff *s = nl_new(NL80211_CMD_ASSOCIATE, DEV(kpi));
+	int err;
+	if (!s) return -ENODEV;
+	err = name_it(s, j);
+	if (err) return err;
+	PUT(nla_put(s, NL80211_ATTR_IE, j->elements_length, j->elements) || nla_put_flag(s, NL80211_ATTR_PRIVACY) || nla_put_flag(s, NL80211_ATTR_CONTROL_PORT) ||
+	    nla_put_u32(s, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, j->pairwise) || nla_put_u32(s, NL80211_ATTR_CIPHER_SUITE_GROUP, j->group) ||
+	    nla_put_u32(s, NL80211_ATTR_AKM_SUITES, j->akm) || nla_put_u32(s, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_2) ||
+	    (j->protect_management && nla_put_u32(s, NL80211_ATTR_USE_MFP, NL80211_MFP_REQUIRED)));
+	return nl_do(s);
+}
+bool graft_wifi_can(void *kpi, u32 cipher)
+{
+	struct net_device *d;
+	struct cfg80211_registered_device *r = hold(kpi, &d);
+	bool can = false;
+	int i;
+	if (!r) return false;
+	for (i = 0; i < r->wiphy.n_cipher_suites; i++) can |= r->wiphy.cipher_suites[i] == cipher;
+	let_go(r);
+	return can;
 }
 BORDER int kpi_wifi_disconnect(void *kpi, h_u16 reason)
 {
@@ -293,6 +367,7 @@ BORDER int kpi_wifi_country(void *kpi, const char *cc)
 /* ---- What Linux tells its programs, for NT ---- */
 
 void __weak graft_wifi_event(void *kpi, const struct host_wifi_event *e) { } /* join.c listens too */
+void __weak graft_wifi_heard_letter(void *kpi, const u8 *from, int number, int status, const u8 *text, int n) { }
 
 static void heard_event(u8 cmd, struct nlattr **a)
 {
@@ -305,6 +380,14 @@ static void heard_event(u8 cmd, struct nlattr **a)
 	if (!host) { dev_put(d); return; }
 	if (a[NL80211_ATTR_MAC]) memcpy(e.bssid, nla_data(a[NL80211_ATTR_MAC]), ETH_ALEN);
 	switch (cmd) {
+	case NL80211_CMD_AUTHENTICATE:
+		if (a[NL80211_ATTR_TIMED_OUT]) graft_wifi_heard_letter(graft_net_card(d), e.bssid, 0, 0, NULL, 0);
+		else if (a[NL80211_ATTR_FRAME] && nla_len(a[NL80211_ATTR_FRAME]) >= 30) {
+			const struct ieee80211_mgmt *m = nla_data(a[NL80211_ATTR_FRAME]);
+			if (le16_to_cpu(m->u.auth.auth_alg) == WLAN_AUTH_SAE)
+				graft_wifi_heard_letter(graft_net_card(d), m->bssid, le16_to_cpu(m->u.auth.auth_transaction), le16_to_cpu(m->u.auth.status_code), m->u.auth.variable, nla_len(a[NL80211_ATTR_FRAME]) - 30);
+		}
+		break;
 	case NL80211_CMD_NEW_SCAN_RESULTS: e.kind = HOST_WIFI_SCANNED; break;
 	case NL80211_CMD_SCAN_ABORTED: e.kind = HOST_WIFI_SCANNED; e.status = 1; break;
 	case NL80211_CMD_CONNECT:

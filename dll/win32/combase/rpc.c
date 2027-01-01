@@ -289,6 +289,7 @@ static RPC_BINDING_HANDLE get_irot_handle(void)
 
 #define RPCSS_CALL_START \
     HRESULT hr; \
+    unsigned int tries = 0; \
     for (;;) { \
         __TRY {
 
@@ -298,8 +299,11 @@ static RPC_BINDING_HANDLE get_irot_handle(void)
         } \
         __ENDTRY \
         if (hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)) { \
-            if (start_rpcss()) \
+            /* A service that runs but does not answer must not hang the caller */ \
+            if (tries++ < 20 && start_rpcss()) { \
+                if (tries > 1) Sleep(50); \
                 continue; \
+            } \
         } \
         break; \
     } \
@@ -428,7 +432,7 @@ static DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
 static HRESULT create_local_service(REFCLSID rclsid)
 {
     HRESULT hr;
-    WCHAR buf[CHARS_IN_GUID];
+    WCHAR buf[257]; /* service names have up to 256 characters */
     HKEY hkey;
     LONG r;
     DWORD type, sz;
@@ -451,16 +455,16 @@ static HRESULT create_local_service(REFCLSID rclsid)
          * FIXME: I'm not really sure how to deal with the service parameters.
          *        I suspect that the string returned from RegQueryValueExW
          *        should be split into a number of arguments by spaces.
-         *        It would make more sense if ServiceParams contained a
+         *        It would make more sense if ServiceParameters contained a
          *        REG_MULTI_SZ here, but it's a REG_SZ for the services
          *        that I'm interested in for the moment.
          */
-        r = RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, NULL, &sz);
+        r = RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, NULL, &sz);
         if (r == ERROR_SUCCESS && type == REG_SZ && sz)
         {
             args[0] = calloc(1, sz);
             num_args++;
-            RegQueryValueExW(hkey, L"ServiceParams", NULL, &type, (LPBYTE)args[0], &sz);
+            RegQueryValueExW(hkey, L"ServiceParameters", NULL, &type, (LPBYTE)args[0], &sz);
         }
         r = start_local_service(buf, num_args, (LPCWSTR *)args);
         if (r != ERROR_SUCCESS)
@@ -642,8 +646,8 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
 
     while (tries++ < MAXTRIES)
     {
-        DWORD index, start_ticks;
-        HANDLE process = 0;
+        DWORD index, start_ticks, elapsed;
+        HANDLE process = 0, handle;
 
         if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
             break;
@@ -655,19 +659,25 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
                 return hr;
         }
 
+        /* A service has no process handle to wait for. CoWaitForMultipleHandles() refuses an empty
+         * list at once, and a busy loop keeps the server itself from starting: wait for an event
+         * that never comes, so that messages still get handled. */
+        if (!(handle = process) && !(handle = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            return E_OUTOFMEMORY;
+
         /* Wait for one second, even if messages arrive. */
         start_ticks = GetTickCount();
-        do
+        while ((elapsed = GetTickCount() - start_ticks) < 1000)
         {
-            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
+            if (CoWaitForMultipleHandles(0, 1000 - elapsed, 1, &handle, &index) == S_OK && process && !index)
             {
                 WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
-                CloseHandle(process);
+                CloseHandle(handle);
                 return E_NOINTERFACE;
             }
-        } while (GetTickCount() - start_ticks < 1000);
+        }
 
-        if (process) CloseHandle(process);
+        CloseHandle(handle);
     }
 
     if (!objref || tries >= MAXTRIES)

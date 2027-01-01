@@ -74,6 +74,8 @@ typedef struct _E1000_ADAPTER
     PE1000_TRANSMIT_DESCRIPTOR TransmitDescriptors;
     NDIS_PHYSICAL_ADDRESS TransmitDescriptorsPa;
 
+    /* Guards the transmit ring: sends and the interrupt DPC run on different processors at once */
+    KSPIN_LOCK TransmitLock;
     PNDIS_PACKET TransmitPackets[NUM_TRANSMIT_DESCRIPTORS];
 
     ULONG CurrentTxDesc;

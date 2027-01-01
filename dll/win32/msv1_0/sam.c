@@ -73,9 +73,29 @@ MsvpCheckPassword(
     BOOLEAN UserNtPasswordPresent = FALSE;
     OEM_STRING LmPwdString;
     CHAR LmPwdBuffer[15];
+    PUNICODE_STRING PlainPwd = UserPwdData->PlainPwd;
+    UNICODE_STRING ClearText;
     NTSTATUS Status;
 
     TRACE("(%p %p)\n", UserPwdData, UserInfo);
+
+    if (UserPwdData->IsNetwork)
+    {
+        PMSV1_0_LM20_LOGON LogonInfo = UserPwdData->LogonInfo;
+
+        /* LogonUser hands over the password itself. FIXME: check real responses */
+        if (!(LogonInfo->ParameterControl & MSV1_0_CLEARTEXT_PASSWORD_ALLOWED) ||
+            LogonInfo->CaseInsensitiveChallengeResponse.Length != 0)
+        {
+            return STATUS_WRONG_PASSWORD;
+        }
+        ClearText.Length = LogonInfo->CaseSensitiveChallengeResponse.Length & ~1;
+        ClearText.MaximumLength = ClearText.Length;
+        ClearText.Buffer = (PWSTR)LogonInfo->CaseSensitiveChallengeResponse.Buffer;
+        PlainPwd = &ClearText;
+    }
+    if (PlainPwd == NULL)
+        return STATUS_WRONG_PASSWORD;
 
     /* Calculate the LM password and hash for the users password */
     LmPwdString.Length = 15;
@@ -84,7 +104,7 @@ MsvpCheckPassword(
     ZeroMemory(LmPwdString.Buffer, LmPwdString.MaximumLength);
 
     Status = RtlUpcaseUnicodeStringToOemString(&LmPwdString,
-                                               UserPwdData->PlainPwd,
+                                               PlainPwd,
                                                FALSE);
     if (NT_SUCCESS(Status))
     {
@@ -98,7 +118,7 @@ MsvpCheckPassword(
     }
 
     /* Calculate the NT hash of the users password */
-    Status = SystemFunction007(UserPwdData->PlainPwd,
+    Status = SystemFunction007(PlainPwd,
                                (LPBYTE)&UserNtPassword);
     if (NT_SUCCESS(Status))
     {
@@ -330,8 +350,13 @@ SamValidateNormalUser(
 
     TRACE("UserName: %wZ\n", &UserInfo->All.UserName);
 
-    /* Check the password */
-    if ((UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0)
+    /* Check the password.
+     * An S4U (service-for-user) logon validates the user by presence only:
+     * the caller (holding SeTcbPrivilege) requests a token for the account
+     * without supplying its credentials, so no password check is done.
+     * USER_PASSWORD_NOT_REQUIRED only means that the account may go without a
+     * password. If it has one, it counts: see MsvpCheckPassword. */
+    if (!PwdData->IsS4U)
     {
         Status = MsvpCheckPassword(PwdData, UserInfo);
         if (!NT_SUCCESS(Status))

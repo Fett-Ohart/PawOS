@@ -477,7 +477,13 @@ TaskManagerWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         TaskManager_OnMenuSelect(hDlg, LOWORD(wParam), HIWORD(wParam), (HMENU)lParam);
         break;
 
+    case WM_THEMECHANGED:
+        PawGraph_LoadLook();
+        RedrawWindow(hDlg, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        break;
+
     case WM_SYSCOLORCHANGE:
+        PawGraph_LoadLook();
         /* Forward WM_SYSCOLORCHANGE to common controls */
         SendMessage(hApplicationPageListCtrl, WM_SYSCOLORCHANGE, 0, 0);
         SendMessage(hProcessPageListCtrl, WM_SYSCOLORCHANGE, 0, 0);
@@ -531,6 +537,7 @@ BOOL OnCreate(HWND hWnd)
 
     /* Initialize the Windows Common Controls DLL */
     InitCommonControls();
+    PawGraph_LoadLook();
 
     /* Get the minimum window sizes */
     GetWindowRect(hWnd, &rc);
@@ -550,6 +557,7 @@ BOOL OnCreate(HWND hWnd)
 
     /* Create tab pages */
     hTabWnd = GetDlgItem(hWnd, IDC_TAB);
+    TabCtrl_SetPadding(hTabWnd, PawUi_Scale(&PawUi, 10), 4);
 #if 1
     hApplicationPage = CreateDialogW(hInst, MAKEINTRESOURCEW(IDD_APPLICATION_PAGE), hWnd, ApplicationPageWndProc); EnableDialogTheme(hApplicationPage);
     hProcessPage = CreateDialogW(hInst, MAKEINTRESOURCEW(IDD_PROCESS_PAGE), hWnd, ProcessPageWndProc); EnableDialogTheme(hProcessPage);
@@ -600,6 +608,17 @@ BOOL OnCreate(HWND hWnd)
         MoveWindow(hProcessPage, TaskManagerSettings.Left + PAGE_OFFSET_LEFT, TaskManagerSettings.Top + PAGE_OFFSET_TOP, TaskManagerSettings.Right - TaskManagerSettings.Left - PAGE_OFFSET_WIDTH, TaskManagerSettings.Bottom - TaskManagerSettings.Top - PAGE_OFFSET_HEIGHT, FALSE);
         MoveWindow(hPerformancePage, TaskManagerSettings.Left + PAGE_OFFSET_LEFT, TaskManagerSettings.Top + PAGE_OFFSET_TOP, TaskManagerSettings.Right - TaskManagerSettings.Left - PAGE_OFFSET_WIDTH, TaskManagerSettings.Bottom - TaskManagerSettings.Top - PAGE_OFFSET_HEIGHT, FALSE);
 #endif
+    }
+    else
+    {
+        /* The first time: room for the graphs above the programs */
+        int cx = max(nMinimumWidth, PawUi_Scale(&PawUi, 640)), cy = max(nMinimumHeight, PawUi_Scale(&PawUi, 600));
+        RECT rcWork;
+
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcWork, 0);
+        cx = min(cx, rcWork.right - rcWork.left);
+        cy = min(cy, rcWork.bottom - rcWork.top);
+        MoveWindow(hWnd, (rcWork.left + rcWork.right - cx) / 2, (rcWork.top + rcWork.bottom - cy) / 2, cx, cy, TRUE);
     }
     if (TaskManagerSettings.Maximized)
         ShowWindow(hWnd, SW_MAXIMIZE);

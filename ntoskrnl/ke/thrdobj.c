@@ -63,8 +63,15 @@ KeQueryBasePriorityThread(IN PKTHREAD Thread)
     /* Lock the thread */
     KiAcquireThreadLock(Thread);
 
-    /* Get the Process */
-    Process = Thread->ApcStatePointer[0]->Process;
+    /* Get the Process via the OriginalApcEnvironment pointer. */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    /* Win10 KTHREAD: when attached, SavedApcState carries the parent process;
+     * otherwise ApcState is the only environment. */
+    Process = (Thread->ApcStateIndex == AttachedApcEnvironment) ?
+              Thread->SavedApcState.Process : Thread->ApcState.Process;
+#else
+    Process = Thread->ApcStatePointer[OriginalApcEnvironment]->Process;
+#endif
 
     /* Calculate the base increment */
     BaseIncrement = Thread->BasePriority - Process->BasePriority;
@@ -158,9 +165,21 @@ KeAlertResumeThread(IN PKTHREAD Thread)
         Thread->SuspendCount--;
         if (!(Thread->SuspendCount) && !(Thread->FreezeCount))
         {
-            /* Signal and satisfy */
+            /* Signal and satisfy. Win8 reworked the suspend mechanism:
+             * the counted KSEMAPHORE was replaced with a binary
+             * NotificationEvent (a single satisfied wait test releases
+             * all waiters regardless of suspend depth), and KAPC
+             * SuspendApc was folded into the multi-purpose SchedulerApc
+             * slot. We poke the dispatcher header directly because the
+             * dispatcher lock is already held - KeSetEvent would
+             * re-acquire and deadlock. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
             Thread->SuspendSemaphore.Header.SignalState++;
             KiWaitTest(&Thread->SuspendSemaphore.Header, IO_NO_INCREMENT);
+#else
+            Thread->SuspendEvent.Header.SignalState = 1;
+            KiWaitTest(&Thread->SuspendEvent.Header, IO_NO_INCREMENT);
+#endif
         }
     }
 
@@ -287,9 +306,14 @@ KeForceResumeThread(IN PKTHREAD Thread)
         /* Lock the dispatcher */
         KiAcquireDispatcherLockAtSynchLevel();
 
-        /* Signal and satisfy */
+        /* Signal and satisfy. Same Win8 mechanism note as KeAlertResumeThread. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
         Thread->SuspendSemaphore.Header.SignalState++;
         KiWaitTest(&Thread->SuspendSemaphore.Header, IO_NO_INCREMENT);
+#else
+        Thread->SuspendEvent.Header.SignalState = 1;
+        KiWaitTest(&Thread->SuspendEvent.Header, IO_NO_INCREMENT);
+#endif
 
         /* Release the dispatcher */
         KiReleaseDispatcherLockFromSynchLevel();
@@ -350,7 +374,10 @@ KeFreezeAllThreads(VOID)
             /* Make sure it wasn't already suspended */
             if (!(OldCount) && !(Current->SuspendCount))
             {
-                /* Did we already insert it? */
+                /* Did we already insert it? Win8 multiplexed
+                 * SuspendApc into SchedulerApc - same KAPC slot, same
+                 * Inserted flag semantics. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
                 if (!Current->SuspendApc.Inserted)
                 {
                     /* Insert the APC */
@@ -368,6 +395,32 @@ KeFreezeAllThreads(VOID)
                     /* Release the dispatcher */
                     KiReleaseDispatcherLockFromSynchLevel();
                 }
+#else
+                if (!Current->SchedulerApc.Inserted)
+                {
+                    /* Same stale-signal hazard as KeSuspendThread: the
+                     * NotificationEvent survives the previous cycle
+                     * signaled, so clear it before queueing the park
+                     * APC. */
+                    KiAcquireDispatcherLockAtSynchLevel();
+                    Current->SuspendEvent.Header.SignalState = 0;
+                    KiReleaseDispatcherLockFromSynchLevel();
+
+                    Current->SchedulerApc.Inserted = TRUE;
+                    KiInsertQueueApc(&Current->SchedulerApc, IO_NO_INCREMENT);
+                }
+                else
+                {
+                    /* The APC already pending: clear the suspend event
+                     * so the resume below has to re-signal it. With a
+                     * NotificationEvent there's no per-call counter to
+                     * decrement; the binary state plus SuspendCount
+                     * carries the depth. */
+                    KiAcquireDispatcherLockAtSynchLevel();
+                    Current->SuspendEvent.Header.SignalState = 0;
+                    KiReleaseDispatcherLockFromSynchLevel();
+                }
+#endif
             }
         }
 
@@ -410,9 +463,14 @@ KeResumeThread(IN PKTHREAD Thread)
             /* Acquire the dispatcher lock */
             KiAcquireDispatcherLockAtSynchLevel();
 
-            /* Signal the Suspend Semaphore */
+            /* Signal and satisfy. Win8 mechanism note as above. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
             Thread->SuspendSemaphore.Header.SignalState++;
             KiWaitTest(&Thread->SuspendSemaphore.Header, IO_NO_INCREMENT);
+#else
+            Thread->SuspendEvent.Header.SignalState = 1;
+            KiWaitTest(&Thread->SuspendEvent.Header, IO_NO_INCREMENT);
+#endif
 
             /* Release the dispatcher lock */
             KiReleaseDispatcherLockFromSynchLevel();
@@ -499,7 +557,7 @@ KeStartThread(IN OUT PKTHREAD Thread)
 
     /* Setup static fields from parent */
     Thread->DisableBoost = Process->DisableBoost;
-#if defined(_M_IX86)
+#if defined(_M_IX86) && (NTDDI_VERSION < NTDDI_LONGHORN)
     Thread->Iopl = Process->Iopl;
 #endif
     Thread->SystemAffinityActive = FALSE;
@@ -512,8 +570,14 @@ KeStartThread(IN OUT PKTHREAD Thread)
     Thread->QuantumReset = Process->QuantumReset;
     Thread->Priority = Process->BasePriority;
     Thread->BasePriority = Process->BasePriority;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    /* At Win7+, Affinity/UserAffinity are GROUP_AFFINITY structs */
+    Thread->Affinity.Mask = Process->Affinity;
+    Thread->UserAffinity.Mask = Process->Affinity;
+#else
     Thread->Affinity = Process->Affinity;
     Thread->UserAffinity = Process->Affinity;
+#endif
 
 #ifdef CONFIG_SMP
     /* Get the KNODE and its PRCB */
@@ -536,7 +600,11 @@ KeStartThread(IN OUT PKTHREAD Thread)
     Process->ThreadSeed = IdealProcessor;
 
     /* Sanity check */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    ASSERT((Thread->UserAffinity.Mask & AFFINITY_MASK(IdealProcessor)));
+#else
     ASSERT((Thread->UserAffinity & AFFINITY_MASK(IdealProcessor)));
+#endif
 #endif
 
     /* Set the Ideal Processor */
@@ -588,12 +656,23 @@ KiSuspendThread(IN PVOID NormalContext,
                 IN PVOID SystemArgument1,
                 IN PVOID SystemArgument2)
 {
-    /* Non-alertable kernel-mode suspended wait */
+    /* Non-alertable kernel-mode suspended wait. Win8 swapped the
+     * counted KSEMAPHORE for a KEVENT NotificationEvent - semantically
+     * the wait still blocks until the resume path satisfies the object,
+     * but the satisfy uses the binary event interface. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
     KeWaitForSingleObject(&KeGetCurrentThread()->SuspendSemaphore,
                           Suspended,
                           KernelMode,
                           FALSE,
                           NULL);
+#else
+    KeWaitForSingleObject(&KeGetCurrentThread()->SuspendEvent,
+                          Suspended,
+                          KernelMode,
+                          FALSE,
+                          NULL);
+#endif
 }
 
 ULONG
@@ -628,7 +707,10 @@ KeSuspendThread(PKTHREAD Thread)
         /* Check if we should suspend it */
         if (!(PreviousCount) && !(Thread->FreezeCount))
         {
-            /* Is the APC already inserted? */
+            /* Is the APC already inserted? Win8: the suspend hook lives
+             * in the multi-purpose SchedulerApc; the resume path is a
+             * single-shot KEVENT::SetEvent. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
             if (!Thread->SuspendApc.Inserted)
             {
                 /* Not inserted, insert it */
@@ -646,6 +728,33 @@ KeSuspendThread(PKTHREAD Thread)
                 /* Release the dispatcher */
                 KiReleaseDispatcherLockFromSynchLevel();
             }
+#else
+            if (!Thread->SchedulerApc.Inserted)
+            {
+                /* A previous suspend/resume cycle leaves the
+                 * NotificationEvent signaled - a satisfied wait does not
+                 * consume the signal the way the old semaphore count
+                 * decrement did. Clear it before queueing the park APC,
+                 * or the fresh suspend wait is satisfied instantly by
+                 * the stale signal and the thread keeps running while
+                 * its caller believes it is suspended. */
+                KiAcquireDispatcherLockAtSynchLevel();
+                Thread->SuspendEvent.Header.SignalState = 0;
+                KiReleaseDispatcherLockFromSynchLevel();
+
+                Thread->SchedulerApc.Inserted = TRUE;
+                KiInsertQueueApc(&Thread->SchedulerApc, IO_NO_INCREMENT);
+            }
+            else
+            {
+                /* Already pending: clear the event so the future
+                 * resume has to set it again. Binary state, not a
+                 * counter - SuspendCount carries the actual depth. */
+                KiAcquireDispatcherLockAtSynchLevel();
+                Thread->SuspendEvent.Header.SignalState = 0;
+                KiReleaseDispatcherLockFromSynchLevel();
+            }
+#endif
         }
     }
 
@@ -693,9 +802,14 @@ KeThawAllThreads(VOID)
                 /* Lock the dispatcher */
                 KiAcquireDispatcherLockAtSynchLevel();
 
-                /* Signal the suspend semaphore and wake it */
+                /* Signal and satisfy. Win8 mechanism note as above. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
                 Current->SuspendSemaphore.Header.SignalState++;
                 KiWaitTest(&Current->SuspendSemaphore, 0);
+#else
+                Current->SuspendEvent.Header.SignalState = 1;
+                KiWaitTest(&Current->SuspendEvent, 0);
+#endif
 
                 /* Unlock the dispatcher */
                 KiReleaseDispatcherLockFromSynchLevel();
@@ -788,27 +902,53 @@ KeInitThread(IN OUT PKTHREAD Thread,
     /* Set swap settings */
     Thread->EnableStackSwap = TRUE;
     Thread->IdealProcessor = 1;
+#if (NTDDI_VERSION < NTDDI_WIN7)
     Thread->SwapBusy = FALSE;
+#else
+    /* Win7+ reuses Running as the swap-busy handshake flag (see
+     * KiSetThreadSwapBusy); start it cleared so the first switch-to spin
+     * doesn't block on a stale value. */
+    Thread->Running = FALSE;
+#endif
     Thread->KernelStackResident = TRUE;
     Thread->AdjustReason = AdjustNone;
 
     /* Initialize the lock */
     KeInitializeSpinLock(&Thread->ThreadLock);
 
-    /* Setup the Service Descriptor Table for Native Calls */
+    /* Setup the Service Descriptor Table for Native Calls.
+     * The per-thread KTHREAD ServiceTable exists on all i386 targets and on
+     * pre-Vista amd64 (NT 5.2); Vista+ amd64 dropped it in favour of the
+     * GuiThread flag, so only assign it where the field is present. */
+#if !defined(_WIN64) || (NTDDI_VERSION < NTDDI_LONGHORN)
     Thread->ServiceTable = KeServiceDescriptorTable;
+#endif
 
     /* Setup APC Fields */
     InitializeListHead(&Thread->ApcState.ApcListHead[KernelMode]);
     InitializeListHead(&Thread->ApcState.ApcListHead[UserMode]);
     Thread->ApcState.Process = Process;
+#if (NTDDI_VERSION < NTDDI_WIN10)
     Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->ApcState;
     Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->SavedApcState;
+#endif
     Thread->ApcStateIndex = OriginalApcEnvironment;
     Thread->ApcQueueable = TRUE;
+#if (NTDDI_VERSION < NTDDI_WIN8)
+    /* Pre-Win8: separate per-thread APC queue lock; Win8+ folded onto
+     * KTHREAD::ThreadLock which the dispatcher already initialises. */
     KeInitializeSpinLock(&Thread->ApcQueueLock);
+#endif
 
-    /* Initialize the Suspend APC */
+    /* Initialize the Suspend APC. Win8 reorganised the KTHREAD: the
+     * dedicated SuspendApc/SuspendSemaphore pair was replaced with a
+     * multi-purpose SchedulerApc + a binary SuspendEvent
+     * (NotificationEvent). The semantics shift accordingly - the
+     * counted KSEMAPHORE became a single notification - but the
+     * caller-visible KeSuspendThread/KeResumeThread contract is
+     * preserved by tracking depth in SuspendCount and using
+     * SetEvent-on-final-resume to release all waiters. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
     KeInitializeApc(&Thread->SuspendApc,
                     Thread,
                     OriginalApcEnvironment,
@@ -820,6 +960,20 @@ KeInitThread(IN OUT PKTHREAD Thread,
 
     /* Initialize the Suspend Semaphore */
     KeInitializeSemaphore(&Thread->SuspendSemaphore, 0, 2);
+#else
+    KeInitializeApc(&Thread->SchedulerApc,
+                    Thread,
+                    OriginalApcEnvironment,
+                    KiSuspendNop,
+                    KiSuspendRundown,
+                    KiSuspendThread,
+                    KernelMode,
+                    NULL);
+
+    /* Initialize the Suspend Event as a NotificationEvent - a single
+     * SetEvent on full resume releases all waiters atomically. */
+    KeInitializeEvent(&Thread->SuspendEvent, NotificationEvent, FALSE);
+#endif
 
     /* Setup the timer */
     Timer = &Thread->Timer;
@@ -828,7 +982,7 @@ KeInitThread(IN OUT PKTHREAD Thread,
     TimerWaitBlock->Object = Timer;
     TimerWaitBlock->WaitKey = STATUS_TIMEOUT;
     TimerWaitBlock->WaitType = WaitAny;
-    TimerWaitBlock->NextWaitBlock = NULL;
+    KiSetNextWaitBlock(TimerWaitBlock, NULL);
 
     /* Link the two wait lists together */
     TimerWaitBlock->WaitListEntry.Flink = &Timer->Header.WaitListHead;
@@ -852,7 +1006,11 @@ KeInitThread(IN OUT PKTHREAD Thread,
     /* Set the Thread Stacks */
     Thread->InitialStack = KernelStack;
     Thread->StackBase = KernelStack;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    Thread->StackLimit = (volatile PVOID)((ULONG_PTR)KernelStack - KERNEL_STACK_SIZE);
+#else
     Thread->StackLimit = (ULONG_PTR)KernelStack - KERNEL_STACK_SIZE;
+#endif
     Thread->KernelStackResident = TRUE;
 
     /* Enter SEH to avoid crashes due to user mode */
@@ -1029,14 +1187,30 @@ KeRevertToUserAffinityThread(VOID)
     /* Lock the Dispatcher Database */
     OldIrql = KiAcquireDispatcherLock();
 
-    /* Set the user affinity and processor and disable system affinity */
+    /* Set the user affinity and processor and disable system affinity.
+     * On Win7+, Affinity/UserAffinity are GROUP_AFFINITY (16 bytes) whose
+     * trailing Reserved[] bytes overlap separate KTHREAD fields per union
+     * (Affinity hides ApcStateIndex/WaitBlockCount/IdealProcessor;
+     * UserAffinity hides PreviousMode/BasePriority/...). A whole-struct
+     * assignment would clobber ApcStateIndex with PreviousMode and later
+     * crash KiInsertQueueApc when an APC with a matching state index gets
+     * queued. Copy only the affinity bits. */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    CurrentThread->Affinity.Mask = CurrentThread->UserAffinity.Mask;
+    CurrentThread->Affinity.Group = CurrentThread->UserAffinity.Group;
+#else
     CurrentThread->Affinity = CurrentThread->UserAffinity;
+#endif
     CurrentThread->IdealProcessor = CurrentThread->UserIdealProcessor;
     CurrentThread->SystemAffinityActive = FALSE;
 
     /* Get the current PRCB and check if it doesn't match this affinity */
     Prcb = KeGetCurrentPrcb();
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if (!(Prcb->SetMember & CurrentThread->Affinity.Mask))
+#else
     if (!(Prcb->SetMember & CurrentThread->Affinity))
+#endif
     {
         /* Lock the PRCB */
         KiAcquirePrcbLock(Prcb);
@@ -1061,6 +1235,62 @@ KeRevertToUserAffinityThread(VOID)
 /*
  * @implemented
  */
+VOID
+NTAPI
+KeSetSystemGroupAffinityThread(
+    _In_ PGROUP_AFFINITY Affinity,
+    _Out_opt_ PGROUP_AFFINITY PreviousAffinity)
+{
+    PKTHREAD CurrentThread = KeGetCurrentThread();
+
+    /* ReactOS only supports processor group 0 */
+    ASSERT(Affinity->Group == 0);
+
+    if (PreviousAffinity)
+    {
+        RtlZeroMemory(PreviousAffinity, sizeof(*PreviousAffinity));
+
+        /* A zero mask tells KeRevertToUserGroupAffinityThread to restore
+         * the user affinity; otherwise it restores this system affinity */
+        if (CurrentThread->SystemAffinityActive)
+        {
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+            PreviousAffinity->Mask = CurrentThread->Affinity.Mask;
+#else
+            PreviousAffinity->Mask = CurrentThread->Affinity;
+#endif
+        }
+    }
+
+    KeSetSystemAffinityThread(Affinity->Mask);
+}
+
+/*
+ * @implemented
+ */
+VOID
+NTAPI
+KeRevertToUserGroupAffinityThread(
+    _In_ PGROUP_AFFINITY PreviousAffinity)
+{
+    ASSERT(PreviousAffinity->Group == 0);
+
+    if (PreviousAffinity->Mask == 0)
+    {
+        /* KeRevertToUserAffinityThread asserts this, but reverting a thread
+         * that never had a system affinity is a valid no-op here */
+        if (KeGetCurrentThread()->SystemAffinityActive)
+            KeRevertToUserAffinityThread();
+    }
+    else
+    {
+        KeSetSystemAffinityThread(PreviousAffinity->Mask);
+    }
+}
+
+/*
+ * @implemented
+ */
 UCHAR
 NTAPI
 KeSetIdealProcessorThread(IN PKTHREAD Thread,
@@ -1080,7 +1310,11 @@ KeSetIdealProcessorThread(IN PKTHREAD Thread,
     if (Processor < KeNumberProcessors)
     {
         /* Check if the user ideal CPU is in the affinity */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        if (Thread->Affinity.Mask & AFFINITY_MASK(Processor))
+#else
         if (Thread->Affinity & AFFINITY_MASK(Processor))
+#endif
         {
             /* Set the ideal processor */
             Thread->IdealProcessor = Processor;
@@ -1116,7 +1350,11 @@ KeSetSystemAffinityThread(IN KAFFINITY Affinity)
     OldIrql = KiAcquireDispatcherLock();
 
     /* Restore the affinity and enable system affinity */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    CurrentThread->Affinity.Mask = Affinity;
+#else
     CurrentThread->Affinity = Affinity;
+#endif
     CurrentThread->SystemAffinityActive = TRUE;
 
 #ifdef CONFIG_SMP
@@ -1127,7 +1365,11 @@ KeSetSystemAffinityThread(IN KAFFINITY Affinity)
 
     /* Get the current PRCB and check if it doesn't match this affinity */
     Prcb = KeGetCurrentPrcb();
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if (!(Prcb->SetMember & CurrentThread->Affinity.Mask))
+#else
     if (!(Prcb->SetMember & CurrentThread->Affinity))
+#endif
     {
         /* Lock the PRCB */
         KiAcquirePrcbLock(Prcb);
@@ -1438,6 +1680,7 @@ KeTerminateThread(IN KPRIORITY Increment)
 
     /* Swap to a new thread */
     KiReleaseDispatcherLockFromSynchLevel();
+    KiCheckDeferredReadyList(KeGetCurrentPrcb());
     KiSwapThread(Thread, KeGetCurrentPrcb());
 }
 

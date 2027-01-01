@@ -51,6 +51,7 @@ list(APPEND SOURCE
     GetGlyphOutline.c
     GetObject.c
     GetRandomRgn.c
+    GetObjectType.c
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c

@@ -34,7 +34,18 @@ static DRVFN DrvFunctionTable[] =
    {INDEX_DrvMovePointer, (PFN)DrvMovePointer},
    {INDEX_DrvEnableDirectDraw, (PFN)DrvEnableDirectDraw},
    {INDEX_DrvDisableDirectDraw, (PFN)DrvDisableDirectDraw},
-
+   {INDEX_DrvBitBlt, (PFN)DrvBitBlt},
+   {INDEX_DrvCopyBits, (PFN)DrvCopyBits},
+   {INDEX_DrvSynchronizeSurface, (PFN)DrvSynchronizeSurface},
+   {INDEX_DrvTextOut, (PFN)DrvTextOut},
+   {INDEX_DrvLineTo, (PFN)DrvLineTo},
+   {INDEX_DrvStrokePath, (PFN)DrvStrokePath},
+   {INDEX_DrvFillPath, (PFN)DrvFillPath},
+   {INDEX_DrvStrokeAndFillPath, (PFN)DrvStrokeAndFillPath},
+   {INDEX_DrvStretchBlt, (PFN)DrvStretchBlt},
+   {INDEX_DrvAlphaBlend, (PFN)DrvAlphaBlend},
+   {INDEX_DrvTransparentBlt, (PFN)DrvTransparentBlt},
+   {INDEX_DrvGradientFill, (PFN)DrvGradientFill},
 };
 
 /*

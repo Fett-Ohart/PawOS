@@ -378,6 +378,21 @@ ObpDeleteObjectType(
     IN PVOID Object
 );
 
+//
+// Private namespace functions
+//
+VOID
+NTAPI
+ObpInitPrivateNamespaces(
+    VOID
+);
+
+VOID
+NTAPI
+ObpDeleteDirectory(
+    _In_ PVOID ObjectBody
+);
+
 NTSTATUS
 NTAPI
 ObReferenceFileObjectForWrite(
@@ -616,6 +631,23 @@ NTAPI
 ObGetProcessHandleCount(
     IN PEPROCESS Process
 );
+
+NTSTATUS
+NTAPI
+ObQueryProcessHandleInformation(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PPROCESS_HANDLE_SNAPSHOT_INFORMATION ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength
+);
+
+NTSTATUS
+NTAPI
+ObQueryProcessHandleTable(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PULONG ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength);
 
 //
 // Global data inside the Object Manager

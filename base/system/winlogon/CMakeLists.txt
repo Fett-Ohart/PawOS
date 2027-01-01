@@ -6,11 +6,14 @@ include_directories(
 add_rpc_files(server ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/winreg.idl)
 
 list(APPEND SOURCE
+    access.c
+    monitors.c
     environment.c
     notify.c
     rpcserver.c
     sas.c
     screensaver.c
+    seats.c
     security.c
     setup.c
     shutdown.c

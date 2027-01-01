@@ -148,6 +148,45 @@ UserGetLanguageID(VOID)
   return (USHORT) Ret;
 }
 
+static
+INT
+ColorBrightness(COLORREF Color)
+{
+    return (GetRValue(Color) * 299 + GetGValue(Color) * 587 + GetBValue(Color) * 114) / 1000;
+}
+
+/*
+ * Many programs choose only one of the two colors and trust Windows to be black on white:
+ * installers paint a white page and leave the text alone, others change the text only.
+ * With a dark look that gives white on white. If one of the two colors is ours and nobody
+ * could read the text, we choose black or white. Two colors of the program stay as they are.
+ */
+static
+VOID
+KeepControlTextReadable(HDC hdc, HBRUSH hBrush)
+{
+    LOGBRUSH LogBrush;
+    COLORREF Text, Back;
+
+    if (GreGetObject(hBrush, sizeof(LogBrush), &LogBrush) != sizeof(LogBrush) ||
+        LogBrush.lbStyle != BS_SOLID)
+    {
+        return;
+    }
+
+    Text = GreGetTextColor(hdc);
+    Back = LogBrush.lbColor;
+
+    if (Text != IntGetSysColor(COLOR_WINDOWTEXT) && Text != IntGetSysColor(COLOR_BTNTEXT) &&
+        Back != IntGetSysColor(COLOR_WINDOW) && Back != IntGetSysColor(COLOR_3DFACE))
+    {
+        return;
+    }
+
+    if (abs(ColorBrightness(Text) - ColorBrightness(Back)) < 60)
+        IntGdiSetTextColor(hdc, ColorBrightness(Back) >= 128 ? RGB(0, 0, 0) : RGB(255, 255, 255));
+}
+
 HBRUSH
 FASTCALL
 GetControlColor(
@@ -170,6 +209,10 @@ GetControlColor(
     if (!hBrush || !GreIsHandleValid(hBrush))
     {
        hBrush = (HBRUSH)IntDefWindowProc( pwndParent, CtlMsg, (WPARAM)hdc, (LPARAM)UserHMGetHandle(pwnd), FALSE);
+    }
+    else
+    {
+       KeepControlTextReadable(hdc, hBrush);
     }
     return hBrush;
 }
@@ -461,7 +504,7 @@ NtUserGetGUIThreadInfo(
    else
    {  /* Get the foreground thread */
       /* FIXME: Handle NULL queue properly? */
-      MsgQueue = IntGetFocusMessageQueue();
+      MsgQueue = IntIsScreenOfSomebodyElse(NULL) ? NULL : IntGetFocusMessageQueue();
       if(!MsgQueue)
       {
         EngSetLastError(ERROR_ACCESS_DENIED);

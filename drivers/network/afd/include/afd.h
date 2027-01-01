@@ -23,6 +23,14 @@
 #include <afd/shared.h>
 #include <pseh/pseh2.h>
 
+#ifdef _WIN64
+#define EXPLICIT_32BIT
+#include <afd/shared.h>
+#undef EXPLICIT_32BIT
+#else
+#define IoIs32bitProcess(irp) FALSE
+#endif
+
 #include "tdi_proto.h"
 #include "tdiconn.h"
 #include "debug.h"
@@ -98,15 +106,25 @@ typedef struct IPADDR_ENTRY {
 					   * for ancillary data on packet
 					   * requests. */
 
-/* XXX This is a hack we should clean up later
- * We do this in order to get some storage for the locked handle table
- * Maybe I'll use some tail item in the irp instead */
-#define AFD_HANDLES(x) ((PAFD_HANDLE)(x)->Exclusive)
-#define SET_AFD_HANDLES(x,y) (((x)->Exclusive) = (ULONG_PTR)(y))
-
 typedef struct _AFD_MAPBUF {
     PVOID BufferAddress;
     PMDL  Mdl;
+    /* dev-nt6-1: original user-mode pointer. LockBuffers stashes the user
+     * pointer here so UnlockBuffers can SEH-copy the kernel-pool staging
+     * buffer back to user space at the end of a RECV operation. We can't
+     * reuse BufferAddress for this because SatisfyPacketRecvRequest,
+     * TryToSatisfyRecvRequestFromBuffer, and the send path in write.c all
+     * overwrite BufferAddress with a transient MmMapLockedPages result. */
+    PVOID OriginalUserBuffer;
+    /* The originating process, captured at LockBuffers time. UnlockBuffers
+     * may run from a TDI completion in arbitrary kernel context (e.g. the
+     * TCP/IP receive worker thread), so the user-mode VA in
+     * OriginalUserBuffer is meaningless until we KeStackAttachProcess back
+     * to the requestor's address space. Without this attach the writeback
+     * lands in whichever process happened to be on the CPU, which is why
+     * blocking recv() returned positive byte counts but the user buffer
+     * contained zeros. */
+    PEPROCESS OriginalProcess;
 } AFD_MAPBUF, *PAFD_MAPBUF;
 
 typedef struct _AFD_DEVICE_EXTENSION {
@@ -123,6 +141,7 @@ typedef struct _AFD_ACTIVE_POLL {
     KTIMER Timer;
     PKEVENT EventObject;
     BOOLEAN Exclusive;
+    PAFD_HANDLE AfdHandles;
 } AFD_ACTIVE_POLL, *PAFD_ACTIVE_POLL;
 
 typedef struct _IRP_LIST {
@@ -151,7 +170,15 @@ typedef struct _AFD_IN_FLIGHT_REQUEST {
 typedef struct _AFD_DATA_WINDOW {
     PCHAR Window;
     UINT BytesUsed, Size, Content;
+    /* Datagram sockets only: how much may wait to be read (Size is that of the buffer that
+     * the next datagram arrives in), and how many do. Each counts AFD_DATAGRAM_COST more than
+     * its length, or a flood of empty ones would never fill the room */
+    UINT Room, Waiting;
 } AFD_DATA_WINDOW, *PAFD_DATA_WINDOW;
+
+#define AFD_DEFAULT_DATAGRAM_ROOM 0x10000
+#define AFD_MAX_DATAGRAM_ROOM     0x100000
+#define AFD_DATAGRAM_COST         0x80
 
 typedef struct _AFD_STORED_DATAGRAM {
     LIST_ENTRY ListEntry;
@@ -159,6 +186,11 @@ typedef struct _AFD_STORED_DATAGRAM {
     PTRANSPORT_ADDRESS Address;
     CHAR Buffer[1];
 } AFD_STORED_DATAGRAM, *PAFD_STORED_DATAGRAM;
+
+/* Give up re-arming the TDI listen request after this many consecutive
+ * failed completions (reset by any successful completion) to avoid a hot
+ * synchronous-failure loop */
+#define AFD_LISTEN_REARM_MAX_FAILURES 8
 
 typedef struct _AFD_FCB {
     SOCK_SHARED_INFO SharedData;
@@ -170,6 +202,7 @@ typedef struct _AFD_FCB {
     PAFD_DEVICE_EXTENSION DeviceExt;
     BOOLEAN DelayedAccept;
     UINT ConnSeq;
+    UINT ListenRearmFailures;
     USHORT DisconnectFlags;
     BOOLEAN DisconnectPending;
     LARGE_INTEGER DisconnectTimeout;
@@ -179,6 +212,14 @@ typedef struct _AFD_FCB {
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
     PIRP AcceptIrp;
     AFD_DATA_WINDOW Send, Recv;
+    /* Bytes sitting at the tail of Send.Window whose send IRP was
+     * cancelled after the payload had already been buffered.  Nobody is
+     * waiting for them any more, but the transport still transmits them
+     * and still counts them, so SendComplete() has to be able to balance
+     * them against what it is told was sent. */
+    UINT SendOrphanedBytes;
+    /* See TransmitSendWindow() */
+    BOOLEAN SendTransmitting, SendTransmitAgain;
     KMUTEX Mutex;
     PKEVENT EventSelect;
     DWORD EventSelectTriggers;
@@ -289,10 +330,11 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
 /* lock.c */
 
-PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
-			 PVOID AddressBuf, PINT AddressLen,
-			 BOOLEAN Write, BOOLEAN LockAddress,
-             KPROCESSOR_MODE LockMode );
+PAFD_WSABUF LockBuffers(PAFD_WSABUF Buf, UINT Count,
+                        PVOID AddressBuf, PINT AddressLen,
+                        BOOLEAN Write, BOOLEAN LockAddress,
+                        KPROCESSOR_MODE LockMode,
+                        BOOLEAN Wow64Is32Bit);
 VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address );
 BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB );
 NTSTATUS NTAPI UnlockAndMaybeComplete
@@ -300,7 +342,7 @@ NTSTATUS NTAPI UnlockAndMaybeComplete
   UINT Information );
 VOID SocketStateUnlock( PAFD_FCB FCB );
 NTSTATUS LostSocket( PIRP Irp );
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
+PAFD_HANDLE LockHandles(PAFD_HANDLE HandleArray, UINT HandleCount, BOOLEAN Wow64Is32Bit);
 VOID UnlockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
 PVOID LockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Output, KPROCESSOR_MODE *LockMode );
 VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp );
@@ -344,10 +386,10 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 VOID PollReeval( PAFD_DEVICE_EXTENSION DeviceObject, PFILE_OBJECT FileObject );
 VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
                         PFILE_OBJECT FileObject, BOOLEAN ExclusiveOnly );
-VOID ZeroEvents( PAFD_HANDLE HandleArray,
-		 UINT HandleCount );
+VOID ZeroEvents(PAFD_POLL_INFO PollReq,
+                BOOLEAN Wow64Is32Bit);
 VOID SignalSocket(
-   PAFD_ACTIVE_POLL Poll OPTIONAL, PIRP _Irp OPTIONAL,
+   PAFD_ACTIVE_POLL Poll OPTIONAL, PIRP _Irp OPTIONAL, PAFD_HANDLE AfdHandles,
    PAFD_POLL_INFO PollReq, NTSTATUS Status);
 
 /* write.c */
@@ -358,5 +400,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 NTSTATUS NTAPI
 AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			 PIO_STACK_LOCATION IrpSp);
+VOID
+AfdReleaseSendWindowOwnership(PAFD_FCB FCB, PIRP Irp);
 
 #endif /* _AFD_H */

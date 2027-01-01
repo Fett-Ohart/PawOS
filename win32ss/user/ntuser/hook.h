@@ -16,6 +16,7 @@ typedef struct tagEVENTHOOK
 {
   THROBJHEAD     head;
   LIST_ENTRY     Chain;      /* Event chain entry */
+  ULONGLONG    Number;    /* Counts up; the list is in this order */
   UINT           eventMin;
   UINT           eventMax; 
   DWORD          idProcess;

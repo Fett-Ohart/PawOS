@@ -31,8 +31,11 @@ KIPCR KiInitialPcr;
 /* Boot and double-fault/NMI/DPC stack */
 UCHAR DECLSPEC_ALIGN(16) KiP0BootStackData[KERNEL_STACK_SIZE] = {0};
 UCHAR DECLSPEC_ALIGN(16) KiP0DoubleFaultStackData[KERNEL_STACK_SIZE] = {0};
+UCHAR DECLSPEC_ALIGN(16) KiP0NmiStackData[KERNEL_STACK_SIZE] = {0};
 PVOID KiP0BootStack = &KiP0BootStackData[KERNEL_STACK_SIZE];
 PVOID KiP0DoubleFaultStack = &KiP0DoubleFaultStackData[KERNEL_STACK_SIZE];
+/* An NMI can come while a double fault or a machine check is handled */
+PVOID KiP0NmiStack = &KiP0NmiStackData[KERNEL_STACK_SIZE];
 
 ULONGLONG BootCycles, BootCyclesEnd;
 
@@ -138,8 +141,15 @@ KiInitializePcr(
     /* Set DPC Stack */
     Pcr->Prcb.DpcStack = DpcStack;
 
-    /* Setup the processor set */
+    /* Setup the processor set. Each logical processor forms its own
+     * single-member multithread set and is therefore its own set master.
+     * This has to happen for every processor, not just the boot one:
+     * SystemLogicalProcessorInformation only reports a processor whose PRCB
+     * is its own MultiThreadSetMaster, so leaving the field NULL on the APs
+     * hides them from GetLogicalProcessorInformation(Ex) and from everything
+     * that derives the processor count from it. */
     Pcr->Prcb.MultiThreadProcessorSet = Pcr->Prcb.SetMember;
+    Pcr->Prcb.MultiThreadSetMaster = &Pcr->Prcb;
 
     /* Clear DR6/7 to cleanup bootloader debugging */
     Pcr->Prcb.ProcessorState.SpecialRegisters.KernelDr6 = 0;
@@ -201,14 +211,8 @@ KiInitializeCpu(PKIPCR Pcr)
     /* Enable XMMI exceptions */
     __writecr4(__readcr4() | CR4_XMMEXCPT);
 
-    /* Enable Write-Protection */
-    __writecr0(__readcr0() | CR0_WP);
-
-    /* Disable fpu monitoring */
-    __writecr0(__readcr0() & ~CR0_MP);
-
-    /* Disable x87 fpu exceptions */
-    __writecr0(__readcr0() & ~CR0_NE);
+    /* Enable write protection and native FPU exception reporting. */
+    __writecr0((__readcr0() & ~(CR0_EM | CR0_MP)) | CR0_WP | CR0_NE);
 
     /* Check if XSAVE is supported */
     if (FeatureBits & KF_XSTATE)
@@ -259,7 +263,7 @@ KiInitializeTss(
     TssEntry = KiGetGdtEntry(Pcr->GdtBase, KGDT64_SYS_TSS);
 
     /* Initialize the GDT entry */
-    KiInitGdtEntry(TssEntry, (ULONG64)Tss, sizeof(KTSS64), AMD64_TSS, 0);
+    KiInitGdtEntry(TssEntry, (ULONG64)Tss, sizeof(KTSS64) - 1, AMD64_TSS, 0);
 
     /* Zero out the TSS */
     RtlZeroMemory(Tss, sizeof(KTSS64));
@@ -346,7 +350,7 @@ KiInitializeP0BootStructures(
                                         KiP0BootStack,
                                         KiP0DoubleFaultStack,
                                         KiP0DoubleFaultStack,
-                                        KiP0DoubleFaultStack);
+                                        KiP0NmiStack);
 }
 
 CODE_SEG("INIT")
@@ -499,8 +503,25 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     FrLdrDbgPrint = LoaderBlock->u.I386.CommonDataArea;
     //FrLdrDbgPrint("Hello from KiSystemStartup!!!\n");
 
-    /* Get the current CPU number */
-    Cpu = KeNumberProcessors++; // FIXME
+    /* Get the current CPU number.  This is deliberately NOT the old
+       "Cpu = KeNumberProcessors++": bumping the count here published this
+       processor before KiProcessorBlock[Cpu] had been filled in, and every
+       consumer in the kernel walks the array as
+
+           for (i = 0; i < KeNumberProcessors; i++) ... KiProcessorBlock[i] ...
+
+       (ke/ipi.c:83 and :120, ke/dpc.c:1036, ex/sysinfo.c, io/iomgr/iomgr.c:147,
+       config/i386/cmhardwr.c:346, ...).  A processor already inside the count
+       but not yet in the array is a NULL dereference on whichever CPU happens
+       to run one of those loops while an AP is coming up.  The count is the
+       thing that makes the slot reachable, so the slot has to be written
+       first.
+
+       i386 has always had this the right way round -- ke/i386/kiinit.c takes
+       Cpu = KeNumberProcessors at :768, publishes the slot from inside
+       KiInitializePcr at :327, and only bumps the count at :873.  amd64 is
+       the copy that diverged; this restores the same order. */
+    Cpu = KeNumberProcessors;
 
     /* LoaderBlock initialization for Cpu 0 */
     if (Cpu == 0)
@@ -518,6 +539,19 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Set the PRCB for this Processor */
     KiProcessorBlock[Cpu] = &Pcr->Prcb;
 
+    /* Publish the PRCB before the count that makes it reachable.  Only after
+       this store is visible may another processor see KeNumberProcessors
+       include us and index the array.
+
+       This does NOT make KeActiveProcessors redundant, and ke/amd64/freeze.c
+       must keep using it: a processor whose PRCB is published still has no
+       initialized local APIC until HalInitializeProcessor runs further down,
+       so it can be *named* safely but cannot answer an IPI.  The two masks
+       answer different questions -- "is the pointer valid" and "can it be
+       talked to" -- and both are needed. */
+    KeMemoryBarrier();
+    KeNumberProcessors++;
+
     /* Save the initial thread */
     InitialThread = (PKTHREAD)LoaderBlock->Thread;
 
@@ -526,6 +560,17 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* Initialize the CPU features */
     KiInitializeCpu(Pcr);
+
+    /* KiInitializeCpu has just pointed GS at this processor's own PCR, so
+       KeGetCurrentPrcb() (which reads gs:[CurrentPrcb]) now resolves through
+       it.  It must name the very PRCB we just published.  If these two ever
+       disagree, every KiProcessorBlock[] consumer -- the scheduler in
+       thrdschd.c, the DPC and IPI paths, KxFreezeExecution -- silently
+       operates on a PRCB that no processor is running on, and the first
+       visible symptom is a freeze that never completes, hours later and with
+       nothing left pointing at the cause.  Fail here instead, where the
+       processor number is still in hand. */
+    ASSERT(KiProcessorBlock[Cpu] == KeGetCurrentPrcb());
 
     /* Initial setup for the boot CPU */
     if (Cpu == 0)
@@ -584,4 +629,3 @@ KiSystemStartup(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Switch to new kernel stack and start kernel bootstrapping */
     KiSwitchToBootStack(InitialStack);
 }
-
