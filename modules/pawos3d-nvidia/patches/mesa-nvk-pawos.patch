@@ -71,6 +71,19 @@ index 029ecbd..7e5d33a 100644
    link_args: [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
    gnu_symbol_visibility : 'hidden',
    install : true,
+diff --git a/src/nouveau/vulkan/nvk_cmd_indirect.c b/src/nouveau/vulkan/nvk_cmd_indirect.c
+index 5f9ca03..42149ba 100644
+--- a/src/nouveau/vulkan/nvk_cmd_indirect.c
++++ b/src/nouveau/vulkan/nvk_cmd_indirect.c
+@@ -1382,7 +1382,7 @@ nvk_CmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer,
+    }
+ }
+ 
+-void nvk_CmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer,
++void VKAPI_CALL nvk_CmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer,
+       const VkCopyMemoryToImageIndirectInfoKHR* info)
+ {
+    /* Feature unimplemented */
 diff --git a/src/nouveau/vulkan/nvk_format.c b/src/nouveau/vulkan/nvk_format.c
 index 7307884..952dfbc 100644
 --- a/src/nouveau/vulkan/nvk_format.c

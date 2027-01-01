@@ -16,7 +16,7 @@ because the logs are written here. Start only one graphics kit per restart: this
 2. It takes up to a minute. "THE CARD COPIED IT. It works!" is what we hope for.
 3. Press Y when it asks whether you can read it.
    Frozen or black for more than four minutes? Hold the power button for ten seconds.
-4. Did the card copy it? Then double-click 4-cubes, without a restart. Two cubes, 15 seconds each. Look at the colors.
+4. Did the card copy it? Then double-click 4-cubes, without a restart. Three cubes, 15 seconds each. Look at the colors.
 5. Whatever happened: nvidia-log.txt, nvidia-test.txt and nvidia-cubes.txt in this folder say how far it got. Send them.
 
 No luck, but nothing froze? Restart PawOS and try 3-start-nvidia-without-firmware.
@@ -28,6 +28,6 @@ To remove everything: delete this folder.
 
 The files in firmware\nvidia come from NVIDIA, unchanged (linux-firmware, version 570.144). Their terms are in
 firmware\LICENCE.nvidia. Source of the driver: github.com/Fett-Ohart/PawOS, folder drivers/graft.
-The folder 3d: Mesa (MIT, changed by us), libdrm (MIT, changed by us), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib,
+The folders 3d and 3d32: Mesa (MIT, changed by us), libdrm (MIT, changed by us), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib,
 changed by us), GCC's libraries (GPL with runtime exception). Sources: the same place, folders modules/pawos3d and
 modules/pawos3d-nvidia, mesa3d.org, dri.freedesktop.org/libdrm, github.com/KhronosGroup/Vulkan-Loader, github.com/doitsujin/dxvk
