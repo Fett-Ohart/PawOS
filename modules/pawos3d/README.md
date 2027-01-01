@@ -82,3 +82,6 @@ the first real laptop, where the cubes closed on a slow stick before anyone saw 
 drive, waits up to 15 minutes for a first picture, counts 15 seconds from there and asks what was seen. A cube that stops keeps a box open with the reason.
 The log beside the two files ends with the driver's own log. The package holds `PawCubes/3d`, `PawCubes/3d32` (the libraries of the Intel and NVIDIA kits) and
 `PawCubes/driver` (newer `lxi915.sys` and `lxnouveau.sys` for the two `Newer ... driver.cmd`). Started by hand, the cubes work as before, without boxes.
+As part of PawOS they lie in `%SystemRoot%\PawCubes`, with a Start menu entry (`lnk.py` makes it), and the log goes to `%SystemRoot%\PawGrafts`. While a cube spins, the
+card's temperature, clock, load and power go into the log every two seconds, if its driver knows them. Only the wanted chip's Vulkan driver is loaded, and no layers that
+other drivers put in everywhere (`VK_LOADER_DRIVERS_SELECT`, `VK_LOADER_LAYERS_DISABLE`): a maker's driver may be installed without running.

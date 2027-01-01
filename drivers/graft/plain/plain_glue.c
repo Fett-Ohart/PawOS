@@ -114,6 +114,57 @@ static void Start(struct kpi_pci_info *Info)
     host_irq_stop(Card->Interrupt);
 }
 
+/* Two words from whoever starts us by itself (base/services/pawgrafts), in our registry key:
+ * Only = "1F99 1F95": no other chips than these, even if Linux knows them.
+ * Spare = "1": not the card that shows the picture. Linux would set up its screens anew, and NT, which draws into the
+ * firmware's picture, would go dark. If nobody can say which card that is, none is spare. */
+static char Only[256], Spare[8];
+#define MAX_NOTE 130
+
+typedef struct { PHYSICAL_ADDRESS Base; ULONG Size, Width, Height, PixelsPerLine, Format; } FIRMWARE_PICTURE; /* inbv.h */
+static BOOLEAN ShowsThePicture(const struct kpi_pci_info *Info)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"InbvGetGopFrameBufferInfo");
+    BOOLEAN (NTAPI *Ask)(FIRMWARE_PICTURE *) = (PVOID)(ULONG_PTR)MmGetSystemRoutineAddress(&Name);
+    ULONG64 Room[16] = { 0 };
+    FIRMWARE_PICTURE *Picture = (PVOID)Room;
+    ULONG i;
+
+    if (!Ask || !Ask(Picture) || !Picture->Base.QuadPart) return TRUE;
+    for (i = 0; i < 6; i++)
+        if (!Info->bar[i].is_io && (ULONG64)Picture->Base.QuadPart - Info->bar[i].start < Info->bar[i].length) return TRUE;
+    return FALSE;
+}
+static BOOLEAN Wanted(const struct kpi_pci_info *Info)
+{
+    char Id[8];
+    sprintf(Id, "%04X", Info->device);
+    if (Only[0] && !strstr(Only, Id)) { Say("graft: %04x:%04x isn't one of the chips this may start on\n", Info->vendor, Info->device); return FALSE; }
+    return TRUE;
+}
+
+/* The note that says "this driver is on trial" (base/services/pawgrafts) goes away when PawOS is shut down the normal way.
+ * Services aren't told about that, drivers are, and early enough for a file to be deleted. */
+static char Note[MAX_NOTE];
+static NTSTATUS NTAPI Shutdown(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    WCHAR Wide[MAX_NOTE];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES Oa;
+    ULONG i;
+
+    (void)Dev;
+    for (i = 0; Note[i]; i++) Wide[i] = (UCHAR)Note[i];
+    Wide[i] = 0;
+    RtlInitUnicodeString(&Name, Wide);
+    InitializeObjectAttributes(&Oa, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (i) ZwDeleteFile(&Oa);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
 static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
 {
     door_end();
@@ -123,6 +174,7 @@ static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
         host_irq_stop(Cards[Count].Interrupt);
     }
     kpi_end();
+    if (Note[0]) IoUnregisterShutdownNotification(Device);
     IoDeleteDevice(Device);
     Say("graft: " GRAFT_DESCRIPTION " has left\n");
     host_log_close();
@@ -138,6 +190,9 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 
     host_log_open(Path);
     if (host_registry_text(Path, L"Options", Options, sizeof(Options))) kpi_options(Options);
+    if (!host_registry_text(Path, L"Only", Only, sizeof(Only))) Only[0] = 0;
+    if (!host_registry_text(Path, L"Note", Note, sizeof(Note))) Note[0] = 0;
+    if (!host_registry_text(Path, L"Spare", Spare, sizeof(Spare))) Spare[0] = 0;
     Say("graft: " GRAFT_DESCRIPTION " starts\n");
     if (kpi_start())
     {
@@ -154,11 +209,19 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
         Info.vendor = (h_u16)Id;
         Info.device = Id >> 16;
         Info.class_rev = Pci(Bus, Devfn, 8);
-        if (Count < MAX_CARDS && kpi_pci_knows(&Info)) { WakeCard(Bus, Devfn); ReadCard(Bus, Devfn, &Info); Start(&Info); }
+        if (Count < MAX_CARDS && kpi_pci_knows(&Info) && Wanted(&Info))
+        {
+            WakeCard(Bus, Devfn);
+            ReadCard(Bus, Devfn, &Info);
+            if (Spare[0] == '1' && ShowsThePicture(&Info)) Say("graft: %04x:%04x shows the picture, so it's left alone\n", Info.vendor, Info.device);
+            else Start(&Info);
+        }
         if (!(Devfn & 7) && !(Pci(Bus, Devfn, 0xC) & 0x800000)) Devfn |= 7;
     }
     Say("graft: %u PCI devices here, %u for this driver\n", Seen, Count);
     door_start(Driver);
+    Driver->MajorFunction[IRP_MJ_SHUTDOWN] = Shutdown;
+    if (Note[0]) IoRegisterShutdownNotification(Device);
     Driver->DriverUnload = Unload;
     return STATUS_SUCCESS;
 }

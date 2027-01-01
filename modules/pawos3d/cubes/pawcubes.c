@@ -1,13 +1,15 @@
 /* pawcubes.exe intel|nvidia : three spinning cubes (Vulkan, DirectX 11, 32-bit DirectX 9), drawn by the chip of that maker.
  *   x86_64-w64-mingw32-gcc -O2 -s -static pawcubes.c -o pawcubes.exe
  * Loading may take as long as it takes. The seconds count from a cube's first picture. Everything goes into CHIP-cubes.txt next to the
- * "Intel cubes" and "NVIDIA cubes" files, at the end also the driver's own log. GPL-2.0-or-later, Rune Paw. */
+ * "Intel cubes" and "NVIDIA cubes" files, at the end also the driver's own log. In the PawOS folder itself (from PawOS Update): into PawGrafts there.
+ * While a cube spins, the card is asked for its temperature, clock, load and power, too, if its driver knows them. GPL-2.0-or-later, Rune Paw. */
 #include <windows.h>
 #include <winioctl.h>
 #include <stdio.h>
 #include <string.h>
 #include <conio.h>
 #include "../pawdrm/include/pawdoor.h"
+#define IOCTL_PAWCARD_READ CTL_CODE(FILE_DEVICE_VIDEO, 0x900, METHOD_BUFFERED, FILE_READ_ACCESS) /* drivers/graft/include/graft/pawcard.h */
 typedef struct { const char *word, *title, *driver, *service, *name, *icd, *dll; } CHIP;
 static const CHIP chips[] = {
     { "intel",  "Intel",  "i915",    "lxi915",    "Intel",  "intel_icd.json",   "vulkan_intel.dll" },
@@ -17,7 +19,8 @@ static const struct { const char *title, *folder, *exe; } cubes[] = {
 #define SPIN "15"
 #define LONGEST 900     /* seconds without a first picture */
 static char home[MAX_PATH], from[MAX_PATH], logname[MAX_PATH];
-static HANDLE file = INVALID_HANDLE_VALUE;
+static HANDLE file = INVALID_HANDLE_VALUE, card = INVALID_HANDLE_VALUE; /* card: where it says how it's doing */
+static int installed; /* came with PawOS, no stick */
 
 static void note(const char *format, ...) /* into the log */
 {
@@ -55,9 +58,42 @@ static int door(const char *driver)
     }
     return found;
 }
+static void numbers_open(int i)
+{
+    char n[40];
+    sprintf(n, "\\\\.\\PawCard%d\\files", i);
+    card = CreateFileA(n, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (card != INVALID_HANDLE_VALUE) return;
+    *strrchr(n, '\\') = 0; /* an older driver has only the entrance for drawing */
+    card = CreateFileA(n, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+}
+/* 0: this card doesn't say */
+static int number(const char *name, double unit, double *v)
+{
+    char t[64] = ""; DWORD got = 0; double x;
+    if (card == INVALID_HANDLE_VALUE || !DeviceIoControl(card, IOCTL_PAWCARD_READ, (void *)name, strlen(name) + 1, t, sizeof t - 1, &got, NULL)) return 0;
+    t[got < sizeof t ? got : sizeof t - 1] = 0;
+    if (sscanf(t, "%lf", &x) != 1) return 0;
+    *v = x / unit; return 1;
+}
+static int numbers(char *out, int n)
+{
+    static const struct { const char *name, *word; double unit; } all[] = { { "hwmon/temp1_input", "%.0f degrees", 1e3 }, { "hwmon/freq1_input", "%.0f MHz", 1e6 },
+        { "gpu_busy_percent", "%.0f%% busy", 1 }, { "hwmon/power1_input", "%.1f watts", 1e6 } };
+    int i, len = 0; double v;
+    for (*out = 0, i = 0; i < 4 && len < n - 40; i++)
+        if (number(all[i].name, all[i].unit, &v)) { if (len) len += sprintf(out + len, ", "); len += sprintf(out + len, all[i].word, v); }
+    return len;
+}
 static void wait_for_grafts(const CHIP *c)
 {
     char t[MAX_PATH + 40], dir[MAX_PATH]; STARTUPINFOA s = { sizeof s }; PROCESS_INFORMATION p; int i;
+    if (installed) /* PawOS starts them by itself, soon after the desktop is there */
+    {
+        printf("\n Waiting for the %s driver, for two minutes at most", c->title);
+        for (i = 0; i < 24 && door(c->driver) < 0; i++) { printf("."); Sleep(5000); }
+        printf("\n"); return;
+    }
     /* the ones on the PC's own drive first, then the ones this folder lies in */
     GetWindowsDirectoryA(dir, sizeof dir); strcpy(dir + 2, "\\PawGrafts"); snprintf(t, sizeof t, "%s\\pawgrafts.exe", dir);
     if (GetFileAttributesA(t) == INVALID_FILE_ATTRIBUTES) { strcpy(dir, home); snprintf(t, sizeof t, "%s\\pawgrafts.exe", dir); }
@@ -122,7 +158,7 @@ static int why(DWORD start, char *out, int n)
 }
 static int spin(const CHIP *c, int i)
 {
-    char exe[MAX_PATH + 40], dir[MAX_PATH + 20], line[MAX_PATH + 60], r[400]; STARTUPINFOA s = { sizeof s }; PROCESS_INFORMATION p; HANDLE first; DWORD e = 0, t0 = GetTickCount(), seen = 0, start, last = 0; int k, box = 0;
+    char exe[MAX_PATH + 40], dir[MAX_PATH + 20], line[MAX_PATH + 60], r[400]; STARTUPINFOA s = { sizeof s }; PROCESS_INFORMATION p; HANDLE first; DWORD e = 0, t0 = GetTickCount(), seen = 0, start, last = 0, asked = 0; int k, box = 0, told = 0;
     snprintf(dir, sizeof dir, "%s\\%s", from, cubes[i].folder); snprintf(exe, sizeof exe, "%s\\%s", dir, cubes[i].exe); snprintf(line, sizeof line, "\"%s\" " SPIN, exe);
     printf("\n"); tell("Cube %d of 3: %s", i + 1, cubes[i].title);
     printf(" Loading. It gets all the time it needs. To skip it, close its window.\n");
@@ -136,6 +172,11 @@ static int spin(const CHIP *c, int i)
         if (WaitForSingleObject(p.hProcess, 500) == WAIT_OBJECT_0) break;
         now = GetTickCount();
         if (!seen && WaitForSingleObject(first, 0) == WAIT_OBJECT_0) { seen = now; tell("The first picture is there after %lu seconds. It spins for " SPIN " seconds now.", (now - t0) / 1000); }
+        if (seen && now - asked > 2000)
+        {
+            asked = now;
+            if (numbers(r, sizeof r)) { note("the card says: %s", r); if (!told && now - seen > 8000) { told = 1; printf(" The card says: %s\n", r); } }
+        }
         if (!box && (now - t0) / 10000 != last && why(start, r, sizeof r)) { box = 1; printf(" It stopped with a problem. \n Please press OK in its box. Maybe it's behind this window.\n"); }
         if (!box && !seen && (now - t0) / 10000 != last) { last = (now - t0) / 10000; printf(" ... %lu seconds\n", last * 10); if (last % 3 == 0) note("no picture yet after %lu seconds", last * 10); }
         if (!box && ((!seen && now - t0 > LONGEST * 1000) || (seen && now - seen > 120000)))
@@ -178,6 +219,8 @@ int main(int n, char **v)
     if (!c) { printf(" Please double-click \"Intel cubes\" or \"NVIDIA cubes\".\n"); return leave(1); }
     GetModuleFileNameA(NULL, from, sizeof from); *strrchr(from, '\\') = 0; /* ...\PawCubes */
     strcpy(home, from); if (strrchr(home, '\\')) *strrchr(home, '\\') = 0;
+    GetWindowsDirectoryA(t, sizeof t); installed = !_stricmp(t, home);
+    if (installed) { strcat(home, "\\PawGrafts"); CreateDirectoryA(home, NULL); }
     snprintf(t, sizeof t, "PawOS: %s cubes", c->title); SetConsoleTitleA(t);
     printf("\n Three spinning cubes, drawn by the %s chip:\n Vulkan, DirectX 11 and DirectX 9.\n Nothing goes on to the next cube until you've answered.\n", c->title);
     snprintf(logname, sizeof logname, "%s\\%s-cubes.txt", home, c->word);
@@ -193,10 +236,15 @@ int main(int n, char **v)
     if (i < 0)
     {
         printf("\n"); tell("The %s driver isn't running, so there's nothing to draw with.", c->title);
-        printf(" Start it first: double-click \"PawOS grafts\" in the folder PawGrafts,\n or 1-start-%s if you have the folder paw-%s.\n Wait for the word RUNS, then come back here.\n", c->word, c->word);
+        if (installed) printf(" PawOS starts it by itself, about a minute after the desktop is there.\n If it still isn't there then, please send Claude the folder\n %s\n", home);
+        else printf(" Start it first: double-click \"PawOS grafts\" in the folder PawGrafts,\n or 1-start-%s if you have the folder paw-%s.\n Wait for the word RUNS, then come back here.\n", c->word, c->word);
         drivers_log(c); return leave(1);
     }
+    numbers_open(door(c->driver));
+    if (numbers(t, sizeof t)) { printf("\n"); tell("The card says: %s", t); } else note("the card doesn't say how it's doing (%lu)", GetLastError());
     nearer(); enlist(c, 1);
+    /* Only this driver. The maker's own one may be installed but not running, and it has a layer that gets in everywhere, too */
+    SetEnvironmentVariableA("VK_LOADER_DRIVERS_SELECT", c->icd); SetEnvironmentVariableA("VK_LOADER_LAYERS_DISABLE", "~implicit~");
     for (i = 0; i < sizeof set / sizeof *set; i++) SetEnvironmentVariableA(set[i][0], set[i][1]);
     SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", c->name);
     if (GetTempPathA(sizeof t, t)) SetEnvironmentVariableA("MESA_SHADER_CACHE_DIR", t);
@@ -205,7 +253,7 @@ int main(int n, char **v)
     printf("\n"); tell("%d of 3 cubes worked.%s", good, good == 3 ? " That's a real graphics chip drawing in PawOS!" : "");
     drivers_log(c);
     printf("\n Please send Claude this one file, everything is in it:\n %s\n", logname);
-    if (fault) printf("\n One thing to try: double-click \"Newer %s driver\",\n restart PawOS, then the cubes again.\n", c->title);
+    if (fault && !installed) printf("\n One thing to try: double-click \"Newer %s driver\",\n restart PawOS, then the cubes again.\n", c->title);
     if (good < 3) printf(" And a photo, if a cube looked odd.\n");
     return leave(0);
 }
