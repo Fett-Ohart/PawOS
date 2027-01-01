@@ -26,7 +26,7 @@ For the socket the BIOS must say so: `rom.py card.rom screen`, then `-device paw
 `qom-set /machine/peripheral/nv cable off` pulls its cable, `trace=FILE` writes down every register (lines with `S` are orders to the screen part, lines with `#` are remarks).
 
 **It takes orders only the older way:** start Nouveau with `nouveau.config=NvGspRm=0` and have the `acr`, `gr`, `sec2` and `nvdec` firmware files in place. The way through NVIDIA's own
-firmware (GSP), which a real card normally takes, can't be tried on it.
+firmware (GSP), which a real card normally takes, goes up to starting that firmware, no further.
 
 `asleep=on` makes it a card that can sleep: `qom-set /machine/peripheral/nv nap on` before the driver starts, and it answers nothing until somebody wakes it.
 
@@ -34,7 +34,9 @@ firmware (GSP), which a real card normally takes, can't be tried on it.
 
 A laptop's GTX 1650 (10de:1f99, TU117, next to an Intel chip), from the live stick, by hand: no freeze. The driver knew the chip, got its BIOS from `_ROM` (61440 bytes), loaded all
 GSP files and stopped with -2 at `nvidia/tu117/acr/bl.bin`. **The GSP way needs that one file of the older kind, too.** The kits up to paw-nvidia-3 didn't have it. So take every file
-`firmware.tsv` lists for a chip, never a selection. The pretend card didn't show it: its BIOS has no signed program in it, so it stops one step earlier (-22).
+`firmware.tsv` lists for a chip, never a selection. `tools/check-firmware.py tu117 FOLDER` checks that.
+The pretend card hadn't shown it, because its BIOS had no start-up program for the GSP in it. Now it has an empty one of the right shape: without the file it stops exactly like the real
+card, with all files it goes on through both signed starts and ends, cleanly, where NVIDIA's firmware itself would have to run (-5).
 
 ## What it showed with orders and a monitor (January 1, 2027, UTC)
 
