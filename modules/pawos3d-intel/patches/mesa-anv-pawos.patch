@@ -597,3 +597,45 @@ The first part gives the option "amd-pawos" the name "pawos", because it isn't o
    link_with: links_vulkan_wsi,
    gnu_symbol_visibility : 'hidden',
    build_by_default : false,
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -324,6 +324,7 @@
+     idep_intel_compiler_jay,
+   ],
+   c_args : anv_flags,
++  vs_module_defs : with_platform_windows ? vulkan_api_def : [],
+   gnu_symbol_visibility : 'hidden',
+   link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   link_depends : vulkan_icd_link_depends,
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -122,6 +122,11 @@
+ static VkResult
+ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size);
+ 
++#ifdef MESA_PAWOS
++/* 32-bit programs have 2 or 4 GB of addresses for everything, and there are a dozen tables: half a million entries each */
++#define STATE_TABLE_RESERVE (sizeof(void *) == 8 ? BLOCK_POOL_MEMFD_SIZE : 16u << 20)
++#endif
++
+ VkResult
+ anv_state_table_init(struct anv_state_table *table,
+                     struct anv_device *device,
+@@ -138,7 +143,7 @@
+ #ifdef MESA_PAWOS
+    /* Windows can fill a reserved stretch of addresses bit by bit, so the table never moves */
+    table->fd = -1;
+-   table->map = VirtualAlloc(NULL, BLOCK_POOL_MEMFD_SIZE, MEM_RESERVE, PAGE_NOACCESS);
++   table->map = VirtualAlloc(NULL, STATE_TABLE_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
+    if (!table->map)
+       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
+ #else
+@@ -180,7 +185,7 @@
+ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
+ {
+ #ifdef MESA_PAWOS
+-   if (size > BLOCK_POOL_MEMFD_SIZE ||
++   if (size > STATE_TABLE_RESERVE ||
+        !VirtualAlloc(table->map, size, MEM_COMMIT, PAGE_READWRITE))
+       return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+    table->size = size;

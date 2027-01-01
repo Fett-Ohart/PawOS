@@ -82,7 +82,7 @@ but no test has forced it to run.
 | `mmap` | enough | seen, card memory (TTM) too | All pages at once. Memory that could move is held in place while a program sees it |
 | `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
 | File descriptors for sharing memory and fences (PRIME, `syncobj`, `sync_file`) | real | seen | They are ordinary NT handles, so `DuplicateHandle` and `CloseHandle` work. No `eventfd` yet |
-| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except two that `door.c` translates |
+| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except three that `door.c` translates (the third is i915's GETPARAM) |
 | More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far
@@ -344,6 +344,12 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
   (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
   `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
   `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- Every monitor is a screen of its own (`kernel/drm.c`, `video/video_glue.c`, and `videoprt` for the second one's settings): with `lxi915v` on the pretend
+  laptop with HDMI, PawOS's desktop went over both, showed the same on both, was only on one, only on the other, and back. The HDMI cable came out and
+  went in while the desktop was on both, and while it was only there: then it moved to the laptop's own screen. After that the two screens have changed
+  their numbers until the next start, so Win+P's "PC screen only" means the monitor. On the way: `i915` told us a wrong address for the picture when it
+  was asked a second time, so every change of size could write into foreign memory. Now the first answer counts.
+  Not tried with a card that has its own memory (AMD, NVIDIA).
 - Monitors that come and go (`kernel/drm.c`, `cable()`): tried with `lxi915v` and `lxxev` on PawOS's desktop. While no screen is there, the card goes on
   showing, so that NT can go on drawing into the same memory. For Intel's and NVIDIA's settings `CONFIG_DRM_CLIENT` is now on, or Linux wouldn't tell us;
   NVIDIA's driver hasn't been built with it yet. Afterwards `lxi915` and `lxxe` 3 of 3.

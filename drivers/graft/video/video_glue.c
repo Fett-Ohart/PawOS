@@ -22,6 +22,7 @@ typedef struct
     void *Kpi;
     void *Dev, *Interrupt;      /* Linux's device, and how its interrupts get to it */
     struct kpi_mode Modes[MAX_MODES];
+    BOOLEAN Fits[MAX_MODES];    /* the monitor that is there now can do it. NT remembers the place in the list, so nothing moves in it */
     ULONG ModeCount;
     ULONG Current;              /* index into Modes, valid when Screen.size isn't 0 */
     struct kpi_screen Screen;
@@ -45,7 +46,73 @@ static void DescribeMode(const CARD *Card, ULONG i, PVIDEO_MODE_INFORMATION Info
     Info->RedMask = 0xFF0000;
     Info->GreenMask = 0x00FF00;
     Info->BlueMask = 0x0000FF;
-    Info->AttributeFlags = VIDEO_MODE_GRAPHICS | VIDEO_MODE_COLOR | VIDEO_MODE_NO_OFF_SCREEN;
+    /* framebuf.dll passes over sizes that aren't graphics */
+    Info->AttributeFlags = Card->Fits[i] ? VIDEO_MODE_GRAPHICS | VIDEO_MODE_COLOR | VIDEO_MODE_NO_OFF_SCREEN : 0;
+}
+
+/* Asks Linux which sizes the monitor can do. It may be another one than last time, or none */
+static void AskModes(CARD *Card)
+{
+    static const struct { h_u16 Width, Height; } Usual[] = { { 1920, 1080 }, { 1280, 720 }, { 1024, 768 }, { 800, 600 }, { 640, 480 } };
+    struct kpi_mode All[MAX_MODES];
+    ULONG i, j;
+    int n = Card->Kpi ? kpi_drm_modes(Card->Kpi, All, MAX_MODES) : 0;
+
+    if (n <= 0) /* no monitor: what it had before, or what every monitor can do */
+    {
+        if (Card->ModeCount || !Card->Kpi) return;
+        for (n = 0; n < (int)(sizeof(Usual) / sizeof(Usual[0])); n++)
+        {
+            All[n].width = Usual[n].Width;
+            All[n].height = Usual[n].Height;
+            All[n].hz = 60;
+            All[n].pitch = kpi_drm_pitch(Usual[n].Width);
+        }
+    }
+    for (j = 0; j < Card->ModeCount; j++) Card->Fits[j] = FALSE;
+    /* Linux lists a size once for every refresh rate. The first one is the one it sets. */
+    for (i = 0; i < (ULONG)n; i++)
+    {
+        for (j = 0; j < Card->ModeCount; j++)
+            if (All[i].width == Card->Modes[j].width && All[i].height == Card->Modes[j].height) break;
+        if (j == MAX_MODES) continue;
+        if (j == Card->ModeCount) Card->ModeCount++;
+        else if (Card->Fits[j]) continue;
+        Card->Modes[j] = All[i];
+        Card->Fits[j] = TRUE;
+    }
+}
+
+static CARD *Cards[8]; /* the first screen of each card */
+
+/* A cable came or went. NT then asks for every monitor again (GetChild) */
+void host_monitors_changed(void *kpi)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (Cards[i] && Cards[i]->Kpi == kpi)
+    {
+        host_log("graft: telling NT that the monitors changed\n");
+        VideoPortEnumerateChildren(Cards[i], NULL);
+    }
+}
+
+/* NT gives every monitor a \Device\VideoN of its own, so it can show its own part of the desktop */
+static void MoreScreens(CARD *First)
+{
+    int i;
+    for (i = 1; ; i++)
+    {
+        void *Kpi = kpi_drm_screen(First->Kpi, i);
+        PVOID Ext;
+        if (!Kpi) return;
+        if (VideoPortCreateSecondaryDisplay(First, &Ext, 0) != NO_ERROR)
+        {
+            host_log("graft: NT doesn't take another screen\n");
+            return;
+        }
+        ((CARD *)Ext)->Kpi = Kpi;
+        AskModes(Ext);
+    }
 }
 
 static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_PORT_CONFIG_INFO Config, PUCHAR Again)
@@ -54,9 +121,8 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
     VIDEO_ACCESS_RANGE Ranges[KPI_BARS];
     ULONG Pci[16]; /* the start of its PCI registers */
     struct kpi_pci_info Info;
-    struct kpi_mode All[MAX_MODES];
     ULONG Slot = 0;
-    int i, j, n;
+    int i, j;
 
     if (Config->Length < sizeof(*Config)) return ERROR_INVALID_PARAMETER;
     VideoPortZeroMemory(Ranges, sizeof(Ranges));
@@ -105,15 +171,11 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
     }
     door_start(NULL);
 
-    /* Linux lists a size once for every refresh rate. The first one is the one it sets. */
-    n = kpi_drm_modes(Card->Kpi, All, MAX_MODES);
-    for (i = 0; i < n; i++)
-    {
-        for (j = 0; j < (int)Card->ModeCount; j++)
-            if (All[i].width == Card->Modes[j].width && All[i].height == Card->Modes[j].height) break;
-        if (j == (int)Card->ModeCount) Card->Modes[Card->ModeCount++] = All[i];
-    }
-    return Card->ModeCount ? NO_ERROR : ERROR_DEV_NOT_EXIST;
+    AskModes(Card);
+    if (!Card->ModeCount) return ERROR_DEV_NOT_EXIST;
+    MoreScreens(Card);
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (!Cards[i]) { Cards[i] = Card; break; }
+    return NO_ERROR;
 }
 
 static BOOLEAN NTAPI Initialize(PVOID Ext)
@@ -171,6 +233,7 @@ static BOOLEAN NTAPI StartIO(PVOID Ext, PVIDEO_REQUEST_PACKET P)
     {
         case IOCTL_VIDEO_QUERY_NUM_AVAIL_MODES:
             NEED(0, sizeof(VIDEO_NUM_MODES));
+            AskModes(Card);
             ((PVIDEO_NUM_MODES)P->OutputBuffer)->NumModes = Card->ModeCount;
             ((PVIDEO_NUM_MODES)P->OutputBuffer)->ModeInformationLength = sizeof(VIDEO_MODE_INFORMATION);
             S->Information = sizeof(VIDEO_NUM_MODES);
@@ -208,7 +271,8 @@ static BOOLEAN NTAPI StartIO(PVOID Ext, PVIDEO_REQUEST_PACKET P)
             break;
 
         case IOCTL_VIDEO_RESET_DEVICE:
-            S->Status = NO_ERROR; /* the next mode change puts everything right */
+            kpi_drm_off(Card->Kpi); /* the next mode change switches it on again */
+            S->Status = NO_ERROR;
             break;
 
         default:
@@ -233,6 +297,9 @@ static VP_STATUS NTAPI GetChild(PVOID Ext, PVIDEO_CHILD_ENUM_INFO Info, PVIDEO_C
         return VIDEO_ENUM_MORE_DEVICES;
     }
     if (Info->ChildIndex != 1) return VIDEO_ENUM_NO_MORE_DEVICES;
+    if (!((CARD *)Ext)->Kpi) return VIDEO_ENUM_NO_MORE_DEVICES;
+    VideoPortZeroMemory(Descriptor, Info->ChildDescriptorSize);
+    if (!kpi_drm_monitor(((CARD *)Ext)->Kpi, Descriptor, (int)Info->ChildDescriptorSize)) return VIDEO_ENUM_INVALID_DEVICE; /* no cable */
     *Type = Monitor;
     *Uid = 1;
     return VIDEO_ENUM_MORE_DEVICES;

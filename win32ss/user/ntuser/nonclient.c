@@ -141,12 +141,16 @@ GetSnapActivationPoint(PWND Wnd, POINT pt)
 {
     // TODO: SPI_GETMOUSEDOCKTHRESHOLD
     RECT wa;
+    PMONITOR pMonitor;
     LONG corner;
     if (!GetSnapSetting(bDockMoving))
         return HTNOWHERE;
     if (IS_KEY_DOWN(gafAsyncKeyState, VK_SHIFT))
         return HTNOWHERE; /* The PawOS Kit puts it in one of the user's own places */
-    UserSystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0); /* FIXME: MultiMon of PWND */
+    pMonitor = UserMonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (!pMonitor)
+        return HTNOWHERE;
+    wa = pMonitor->rcWork;
 
     /* The same places as in base/applications/pawkit/zones.cpp, which shows where the window will land */
     corner = (wa.bottom - wa.top) / 5;
@@ -348,7 +352,12 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
    }
    else
    {
-      if (!(ExStyle & WS_EX_TOPMOST))
+      if (UserGetSystemMetrics(SM_CMONITORS) > 1)
+      {
+        /* From one display to the other */
+        mouseRect = gpsi->rcScreenReal;
+      }
+      else if (!(ExStyle & WS_EX_TOPMOST))
       {
         UserSystemParametersInfo(SPI_GETWORKAREA, 0, &mouseRect, 0);
       }
@@ -527,6 +536,13 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
                   pr->left = pt.x - width / 2;
                   pr->right = pr->left + width;
                   pr->top = mouseRect.top;
+                  if (UserGetSystemMetrics(SM_CMONITORS) > 1 && pwnd->spwndParent &&
+                      UserIsDesktopWindow(pwnd->spwndParent))
+                  {
+                      PMONITOR pMonitor = UserMonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                      if (pMonitor)
+                          pr->top = pMonitor->rcWork.top;
+                  }
                   pr->bottom = pr->top + height;
                   if (pr->left < mouseRect.left)
                   {
@@ -1717,6 +1733,8 @@ NC_HandleNCLButtonDblClk(PWND pWnd, WPARAM wParam, LPARAM lParam)
           break;
 
       UserSystemParametersInfo(SPI_GETWORKAREA, 0, &mouseRect, 0);
+      if (UserGetSystemMetrics(SM_CMONITORS) > 1)
+          mouseRect = IntGetWindowMonitor(pWnd)->rcWork;
 
       co_WinPosSetWindowPos(pWnd,
                             NULL,
@@ -2007,11 +2025,7 @@ GetNCHitEx(PWND pWnd, POINT pt)
 
    if (UserIsDesktopWindow(pWnd))
    {
-      rcClient.left = rcClient.top = rcWindow.left = rcWindow.top = 0;
-      rcWindow.right  = UserGetSystemMetrics(SM_CXSCREEN);
-      rcWindow.bottom = UserGetSystemMetrics(SM_CYSCREEN);
-      rcClient.right  = UserGetSystemMetrics(SM_CXSCREEN);
-      rcClient.bottom = UserGetSystemMetrics(SM_CYSCREEN);
+      rcClient = rcWindow = gpsi->rcScreenReal;
    }
    else
    {

@@ -78,6 +78,17 @@ typedef struct _MONSL_MONNMMONITORCHANGING
 #define MSLN_RBUTTONUP  103
 
 /*
+ * MSLN_MONITORMOVED
+ *   This notification code is sent through WM_NOTIFY after the user dragged
+ *   a monitor to another place. The control doesn't change the arrangement
+ *   itself, that's up to the parent.
+ *
+ *   lParam: PMONSL_MONNMHDR
+ *           MonitorInfo.Position is the new place.
+ */
+#define MSLN_MONITORMOVED   104
+
+/*
  * MSLM_SETMONITORSINFO
  *   wParam: DWORD
  *           Count of MONSL_MONINFO structures provided as lParam.

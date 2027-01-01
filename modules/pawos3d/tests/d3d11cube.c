@@ -18,7 +18,7 @@ int main(int ac,char**av){int secs=ac>1?atoi(av[1]):0;AddVectoredExceptionHandle
  D3D11_INPUT_ELEMENT_DESC ie[2]={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0},{"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12}};T(ID3D11Device_CreateInputLayout(d,ie,2,vs_dxbc,sizeof vs_dxbc,&il));say("shaders made");
  D3D11_RASTERIZER_DESC rd={D3D11_FILL_SOLID,D3D11_CULL_BACK,FALSE};rd.DepthClipEnable=TRUE;ID3D11RasterizerState*rs;T(ID3D11Device_CreateRasterizerState(d,&rd,&rs));
  D3D11_VIEWPORT vp={0,0,480,360,0,1};UINT st=24,of=0;float bg[4]={.03f,.04f,.10f,1},m[16];double t0=now();int frames=0;
- while(!quit&&(!secs||now()-t0<secs)){pump();matrix(m,now()-t0,480.f/360,1);ID3D11DeviceContext_UpdateSubresource(c,(ID3D11Resource*)cb,0,0,m,0,0);ID3D11DeviceContext_OMSetRenderTargets(c,1,&rt,0);ID3D11DeviceContext_ClearRenderTargetView(c,rt,bg);
+ while(!quit&&(!secs||frames<4||now()-t0<secs)){pump();matrix(m,now()-t0,480.f/360,1);ID3D11DeviceContext_UpdateSubresource(c,(ID3D11Resource*)cb,0,0,m,0,0);ID3D11DeviceContext_OMSetRenderTargets(c,1,&rt,0);ID3D11DeviceContext_ClearRenderTargetView(c,rt,bg);
   ID3D11DeviceContext_IASetInputLayout(c,il);ID3D11DeviceContext_IASetPrimitiveTopology(c,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ID3D11DeviceContext_IASetVertexBuffers(c,0,1,&b,&st,&of);ID3D11DeviceContext_VSSetShader(c,vs,0,0);ID3D11DeviceContext_VSSetConstantBuffers(c,0,1,&cb);ID3D11DeviceContext_PSSetShader(c,ps,0,0);ID3D11DeviceContext_RSSetState(c,rs);ID3D11DeviceContext_RSSetViewports(c,1,&vp);
-  ID3D11DeviceContext_Draw(c,36,0);T(IDXGISwapChain_Present(sw,0,0));if(!frames++)say("first frame shown");timing(w,"DirectX 11 cube");}
+  ID3D11DeviceContext_Draw(c,36,0);T(IDXGISwapChain_Present(sw,0,0));if(++frames==4){say("first pictures after %.1f s",now()-t0);t0=now();}timing(w,"DirectX 11 cube");}
  say("d3d11cube: %d frames, bye",frames);return 0;}

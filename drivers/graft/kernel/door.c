@@ -22,6 +22,7 @@
 #include <linux/poll.h>
 #include <linux/dma-resv.h>
 #include <linux/sched/signal.h>
+#include <drm/i915_drm.h>
 #include <graft/host.h>
 #define __int64 long long
 #include <graft/pawdoor.h>
@@ -122,12 +123,15 @@ static bool allowed(struct door *d, unsigned int cmd)
 }
 
 /* 32-bit programs. The numbers in Linux's structures lie where 64-bit ones have them, because Windows compilers put 8-byte numbers at
- * multiples of 8 (Linux's 32-bit ones don't). Only two old calls hold addresses and lengths of the program's own size. The size of
- * the structure is part of the call's number, so these two can be told apart from the 64-bit ones. */
+ * multiples of 8 (Linux's 32-bit ones don't). Only a few old calls hold addresses and lengths of the program's own size. The size of
+ * the structure is part of the call's number, so these can be told apart from the 64-bit ones. i915's GETPARAM is one of them
+ * (Linux's own i915_ioc32.c does the same). */
 struct version32 { int major, minor, patch; u32 name_len, name, date_len, date, desc_len, desc; };
 struct unique32 { u32 len, unique; };
 #define VERSION32 DRM_IOWR(0x00, struct version32)
 #define GET_UNIQUE32 DRM_IOWR(0x01, struct unique32)
+struct getparam32 { s32 param; u32 value; };
+#define I915_GETPARAM32 DRM_IOWR(DRM_COMMAND_BASE + DRM_I915_GETPARAM, struct getparam32)
 
 static long ioctl32(struct file *f, unsigned int cmd, unsigned long arg)
 {
@@ -144,6 +148,13 @@ static long ioctl32(struct file *f, unsigned int cmd, unsigned long arg)
 		if (r) return r;
 		a = (struct version32){ v.version_major, v.version_minor, v.version_patchlevel, v.name_len, a.name, v.date_len, a.date, v.desc_len, a.desc };
 		return copy_to_user(user, &a, sizeof(a)) ? -EFAULT : 0;
+	} else if (cmd == I915_GETPARAM32) {
+		struct drm_device *drm = ((struct drm_file *)f->private_data)->minor->dev;
+		struct getparam32 a;
+		struct drm_i915_getparam p;
+		if (copy_from_user(&a, user, sizeof(a))) return -EFAULT;
+		p.param = a.param; p.value = u64_to_user_ptr(a.value);
+		return drm_ioctl_kernel(f, drm->driver->ioctls[DRM_I915_GETPARAM].func, &p, DRM_RENDER_ALLOW);
 	} else {
 		struct unique32 a;
 		struct drm_unique u = {};
@@ -171,7 +182,7 @@ BORDER long long kpi_door_ioctl(void *door, h_u32 cmd, h_u64 arg, h_u32 pid, con
 	long r;
 	if (!allowed(d, cmd)) return -EACCES;
 	graft_program_enter(pid, name);
-	r = cmd == VERSION32 || cmd == GET_UNIQUE32 ? ioctl32(&d->f, cmd, arg) : ask(&d->f, cmd, arg);
+	r = cmd == VERSION32 || cmd == GET_UNIQUE32 || (cmd == I915_GETPARAM32 && !strcmp(d->drm->driver->name, "i915")) ? ioctl32(&d->f, cmd, arg) : ask(&d->f, cmd, arg);
 	graft_program_leave();
 	return r;
 }

@@ -907,7 +907,10 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
         mon_info.cbSize = sizeof(mon_info);
         if (template.style & DS_CENTER)
         {
-            monitor = MonitorFromWindow( owner ? owner : GetActiveWindow(), MONITOR_DEFAULTTOPRIMARY );
+            /* The desktop window lies on every monitor: that's no answer, take the primary one */
+            HWND near_wnd = owner ? owner : GetActiveWindow();
+            if (near_wnd == GetDesktopWindow()) near_wnd = NULL;
+            monitor = MonitorFromWindow( near_wnd, MONITOR_DEFAULTTOPRIMARY );
             GetMonitorInfoW( monitor, &mon_info );
             pos.x = (mon_info.rcWork.left + mon_info.rcWork.right - size.cx) / 2;
             pos.y = (mon_info.rcWork.top + mon_info.rcWork.bottom - size.cy) / 2;

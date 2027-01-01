@@ -44,7 +44,7 @@ IntIntersectWithParents(PWND Child, RECTL *WindowRect)
    {
       if (!(ParentWnd->style & WS_VISIBLE)  ||
            (ParentWnd->style & WS_MINIMIZE) ||
-          !RECTL_bIntersectRect(WindowRect, WindowRect, &ParentWnd->rcClient) )
+          !RECTL_bIntersectRect(WindowRect, WindowRect, UserGetChildArea(ParentWnd)) )
       {
          return FALSE;
       }
@@ -219,11 +219,7 @@ IntCalcWindowRgn(PWND Wnd, BOOL Client)
 
    if (Client)
    {
-      hRgnWindow = NtGdiCreateRectRgn(
-          Wnd->rcClient.left,
-          Wnd->rcClient.top,
-          Wnd->rcClient.right,
-          Wnd->rcClient.bottom);
+      hRgnWindow = GreCreateRectRgnIndirect(UserGetChildArea(Wnd));
    }
    else
    {
@@ -680,7 +676,7 @@ IntInvalidateWindows(PWND Wnd, PREGION Rgn, ULONG Flags)
       {
          PREGION RgnClient;
 
-         RgnClient = IntSysCreateRectpRgnIndirect(&Wnd->rcClient);
+         RgnClient = IntSysCreateRectpRgnIndirect(UserGetChildArea(Wnd));
          if (RgnClient)
          {
              RgnType = IntGdiCombineRgn(Rgn, Rgn, RgnClient, RGN_AND);
@@ -989,8 +985,8 @@ co_UserRedrawWindow(
             }
             else
             {
-               if (!RECTL_bIsEmptyRect(&Window->rcClient))
-                   TmpRgn = IntSysCreateRectpRgnIndirect(&Window->rcClient);
+               if (!RECTL_bIsEmptyRect(UserGetChildArea(Window)))
+                   TmpRgn = IntSysCreateRectpRgnIndirect(UserGetChildArea(Window));
             }
          }
       }
@@ -2508,9 +2504,7 @@ co_UserExcludeUpdateRgn(HDC hDC, PWND Window)
                 else
                 {
                     HRGN hrgnScreen;
-                    PMONITOR pm = UserGetPrimaryMonitor();
-                    hrgnScreen = NtGdiCreateRectRgn(0,0,0,0);
-                    NtGdiCombineRgn(hrgnScreen, hrgnScreen, pm->hrgnMonitor, RGN_OR);
+                    hrgnScreen = GreCreateRectRgnIndirect(&gpsi->rcScreenReal);
 
                     NtGdiCombineRgn(hrgn, hrgnScreen, NULL, RGN_COPY);
 
