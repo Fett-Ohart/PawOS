@@ -424,7 +424,8 @@ UacpiNtPdoPnp(
             break;
 
         case IRP_MN_QUERY_PNP_DEVICE_STATE:
-            Irp->IoStatus.Information = UacpiNtPdoDeviceState(Pdo);
+            /* The drivers above have added their bits already */
+            Irp->IoStatus.Information |= UacpiNtPdoDeviceState(Pdo);
             Status = STATUS_SUCCESS;
 
             /* PnP asks this once the whole stack started, the point where dependents may start */

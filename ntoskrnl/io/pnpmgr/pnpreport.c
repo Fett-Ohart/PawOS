@@ -155,6 +155,7 @@ IoReportDetectedDevice(
     _In_ BOOLEAN ResourceAssigned,
     _Inout_ PDEVICE_OBJECT *DeviceObject)
 {
+    static const UNICODE_STRING UefiFramebuffer = RTL_CONSTANT_STRING(L"Root\\uefifb\\");
     UNICODE_STRING Control = RTL_CONSTANT_STRING(L"Control");
     UNICODE_STRING DeviceReportedName = RTL_CONSTANT_STRING(L"DeviceReported");
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -390,6 +391,10 @@ IoReportDetectedDevice(
 
     PiInsertDevNode(DeviceNode, IopRootDeviceNode);
     DeviceNode->Flags |= DNF_MADEUP | DNF_ENUMERATED;
+
+    /* The picture of a PC whose graphics card has no driver (uefifb.inf) */
+    if (RtlPrefixUnicodeString(&UefiFramebuffer, &DeviceNode->InstancePath, TRUE))
+        PiMarkSystemRunsFromDevice(Pdo);
 
     // we still need to query IDs, send events and reenumerate this node
     PiSetDevNodeState(DeviceNode, DeviceNodeStartPostWork);
