@@ -91,6 +91,14 @@ static const BYTE *NextDer(const BYTE *p, const BYTE *End, BYTE &Tag, const BYTE
     return p + Size;
 }
 
+static CStringW NameText(const CERT_NAME_BLOB *Name)
+{
+    WCHAR Text[2048];
+    Text[0] = 0;
+    CertNameToStrW(X509_ASN_ENCODING, (PCERT_NAME_BLOB)Name, CERT_X500_NAME_STR, Text, _countof(Text));
+    return Text;
+}
+
 /* Is the signer someone this PC trusts, at this time? */
 static HRESULT CheckChain(CMessage &Message, LPCSTR Usage, FILETIME *When)
 {
@@ -117,10 +125,17 @@ static HRESULT CheckChain(CMessage &Message, LPCSTR Usage, FILETIME *When)
                 Errors &= ~CERT_TRUST_IS_UNTRUSTED_ROOT;
         }
     }
+    if (Errors)
+    {
+        ERR("Certificate chain: %08lx\n", Errors);
+        for (DWORD i = 0; i < Chain->cChain; i++)
+            for (DWORD j = 0; j < Chain->rgpChain[i]->cElement; j++)
+                ERR("  %s: %08lx\n", debugstr_w(NameText(&Chain->rgpChain[i]->rgpElement[j]->pCertContext->pCertInfo->Subject)),
+                    Chain->rgpChain[i]->rgpElement[j]->TrustStatus.dwErrorStatus);
+    }
     CertFreeCertificateChain(Chain);
     if (!Errors)
         return S_OK;
-    TRACE("Certificate chain: %08lx\n", Errors);
     if (Errors == CERT_TRUST_IS_NOT_TIME_VALID)
         return CERT_E_EXPIRED_;
     return Errors & (CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN) ? CERT_E_UNTRUSTEDROOT_ : CERT_E_CHAINING;
@@ -201,14 +216,6 @@ static HRESULT SignedWhen(CMessage &Message, FILETIME &When)
     if (!SystemTimeToFileTime(&st, &When))
         return hr;
     return CheckChain(Token, szOID_PKIX_KP_TIMESTAMP_SIGNING, &When);
-}
-
-static CStringW NameText(const CERT_NAME_BLOB *Name)
-{
-    WCHAR Text[2048];
-    Text[0] = 0;
-    CertNameToStrW(X509_ASN_ENCODING, (PCERT_NAME_BLOB)Name, CERT_X500_NAME_STR, Text, _countof(Text));
-    return Text;
 }
 
 /* Two ways to write one X.500 name are the same publisher */
