@@ -38,6 +38,7 @@ A network is known by its router's hardware address, so a cafe that also uses 19
 - Passed on 2026-12-31 in QEMU, fresh installs on FAT32 and Btrfs: all 23, PawOS to PawOS both ways, a restart, a shutdown
   with both PCs connected to each other, a changed and a renewed address, a pulled cable, "Keep out".
   Fuzzers 30 minutes each, 14 million tries.
+- Passed again on 2027-01-01 on a fresh Btrfs install of that day's newest version: all 23.
 - Never tried yet: a real Windows PC, a phone, a NAS, a real Wi-Fi.
 
 ## Not there yet
