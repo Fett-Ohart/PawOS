@@ -1,0 +1,100 @@
+#pragma once
+
+#define IDI_FORUM           1
+
+#define IDC_ACCOUNT         101
+#define IDC_FIND            102
+#define IDC_ASK             103
+#define IDC_LIST            104
+#define IDC_BACK            105
+#define IDC_REPLY           106
+#define IDC_PAGE            107
+#define IDC_TOPIC           108
+#define IDC_TITLE           109
+#define IDC_WORDS           110
+#define IDC_SEND            111
+#define IDC_CANCEL          112
+#define IDC_NAME            113
+#define IDC_MAIL            114
+#define IDC_PASSWORD        115
+#define IDC_ADULT           116
+#define IDC_SIGNIN          117
+#define IDC_JOIN            118
+#define IDC_FORGOT          119
+#define IDC_RULES           120
+#define IDC_AGAIN           121
+#define IDC_CONTACT         122
+#define IDC_WEBPAGE         123
+
+/* The labels in front of the fields stand right below what they name, for the screen reader */
+#define IDC_LABEL           200
+
+#define IDS_TITLE           1
+#define IDS_SUB             2
+#define IDS_SIGNIN          3
+#define IDS_SIGNOUT         4       /* name */
+#define IDS_FINDHINT        5
+#define IDS_ASK             6
+#define IDS_BACK            7
+#define IDS_REPLY           8
+#define IDS_SEND            9
+#define IDS_CANCEL          10
+#define IDS_TOPIC           11
+#define IDS_QUESTION        12
+#define IDS_WORDS           13
+#define IDS_YOURANSWER      14
+#define IDS_NAME            15
+#define IDS_NAMEORMAIL      16
+#define IDS_MAIL            17
+#define IDS_PASSWORD        18
+#define IDS_ADULT           19
+#define IDS_JOIN            20
+#define IDS_MAKE            21
+#define IDS_FORGOT          22
+#define IDS_RULES           23
+#define IDS_AGAIN           24
+#define IDS_CONTACT         25
+#define IDS_WEBPAGE         26
+
+#define IDS_LOADING         32
+#define IDS_NOTHING         33
+#define IDS_NOTFOUND        34
+#define IDS_MORE            35
+#define IDS_NOANSWER        36
+#define IDS_ONEANSWER       37
+#define IDS_ANSWERS         38
+#define IDS_BY              39
+#define IDS_SOLVED          40
+#define IDS_NOW             41
+#define IDS_MINUTES         42
+#define IDS_HOURS           43
+#define IDS_DAYS            44
+#define IDS_LONGER          45
+#define IDS_GONE            46
+#define IDS_EDITED          47
+
+#define IDS_CLOSED          64
+#define IDS_CLOSEDSUB       65
+#define IDS_OFFLINE         66
+#define IDS_WRONGPASSWORD   67
+#define IDS_SLOWDOWN        68
+#define IDS_NOTALLOWED      69
+#define IDS_SIGNINAGAIN     70
+#define IDS_TROUBLE         71
+#define IDS_FILLIN          72
+#define IDS_ADULTFIRST      73
+#define IDS_JOINED          74
+#define IDS_MAILSENT        75
+#define IDS_SENT            76
+#define IDS_LOSE            77
+#define IDS_HEADSIGNIN      78
+#define IDS_HEADJOIN        79
+#define IDS_HEADASK         80
+#define IDS_SIGNINWHY       81
+#define IDS_ASKHINT         82
+#define IDS_JOINHINT        83
+#define IDS_WAITING         84
+#define IDS_LINK            85
+#define IDS_HEADANSWER      86
+#define IDS_MAILADDRESS     87
+#define IDS_RULESHEAD      88

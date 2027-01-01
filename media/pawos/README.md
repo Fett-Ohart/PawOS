@@ -30,6 +30,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [PICTURES.md](PICTURES.md) is about WebP, AVIF and iPhone (HEIC) pictures, and why two of them need the extras.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 [EXTRAS.md](EXTRAS.md) is about files that others own: how Setup asks, and where PawOS gets them.
+[pawforum](../../base/applications/pawforum/README.md) is about "Ask the community": the forum in a window of its own.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
 [WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.

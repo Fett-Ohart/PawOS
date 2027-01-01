@@ -61,6 +61,8 @@ STRINGTABLE
 BEGIN
     IDS_PAWSIDE_FIND "Find a setting"
     IDS_PAWSIDE_SHARED "Shared Documents"
+    IDS_PAWSIDE_HELP "Help"
+    IDS_PAWSIDE_FORUM "Ask the community"
 END
 
 /* Words that people may type into "Find a setting" */
