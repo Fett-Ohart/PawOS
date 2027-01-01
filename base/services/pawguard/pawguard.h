@@ -34,6 +34,10 @@ typedef struct _PG_FINDING
     BYTE Hash[PG_HASH_SIZE];
     LONG Status;                    /* why it is unreadable */
     BOOL bByHand;                   /* the user wants it locked up, the scanner needn't agree */
+    BOOL bExact;                    /* an engine knows this very file, not only something like it */
+    BOOL bDoubt;                    /* an engine doesn't like it, but it is signed by a maker we know. The
+                                       verdict is clean, and the user is asked. See PgDoubt. */
+    WCHAR Maker[32];                /* that maker */
 } PG_FINDING, *PPG_FINDING;
 
 /* A file to look at: one of our own handles, or a program that waits at the door */
@@ -48,11 +52,23 @@ typedef struct _PG_SOURCE
 VOID PgInitScan(VOID);
 VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
+/* A driver of a real product, but attackers like to use it. Name: what the list calls it. */
+BOOL PgIsMisused(const BYTE *Hash, PWSTR Name, ULONG cchName);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
+BOOL PgTextToHash(PCSTR Text, BYTE *Hash);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
 ULONG PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
 BOOL PgTrust(const BYTE *Hash);
+/* The other way round: a maker's signature doesn't help this file anymore */
+BOOL PgDistrust(const BYTE *Hash);
+/* What the scanner thought it saw is fine in everything from this maker, so also in the next update */
+BOOL PgTrustMaker(const PG_FINDING *Finding);
+/* Page aligned buffer and offset. *pcbRead is 0 at the end. */
+LONG PgReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead);
+
+/* signature.c: does a program carry the genuine signature of a maker we know? */
+BOOL PgFindMaker(const PG_SOURCE *Source, HANDLE hEvent, PWSTR Maker, SIZE_T cchMaker);
 
 /* locker.c: where bad files are locked up */
 BOOL PgInitLocker(VOID);
@@ -75,10 +91,30 @@ DWORD PgGetNote(ULONG Index, PPAWGUARD_ITEM Item);
 DWORD PgForgetNotes(PCWSTR Path);
 DWORD PgNextBark(PPAWGUARD_ITEM Item);
 DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
+/* A question for the user: the scanner doesn't like a program that a known maker signed */
+VOID PgDoubt(PCWSTR NtPath, const PG_FINDING *Finding);
 /* Not another word about this program */
 VOID PgItsFine(PCWSTR Path);
 
-/* service.c: numbers under PG_KEY */
+/* drivers.c: which drivers may load */
+VOID PgInitDrivers(HANDLE hStopEvent);
+/* Only compares. An unknown one is put on the list, and the user is asked later. */
+BOOL PgDriverMayLoad(const BYTE *Hash, PCWSTR NtPath);
+/* Somebody allowed it after the engines looked at it. They look again when there are new virus lists,
+   not when it loads. */
+BOOL PgDriverIsAllowed(const BYTE *Hash);
+DWORD PgAskDriver(PCWSTR Path, PULONGLONG Id);
+DWORD PgDriverAnswer(ULONGLONG Id, PULONG pAnswer);
+DWORD PgNextDriver(PPAWGUARD_ITEM Item);
+DWORD PgGetDriver(ULONG Index, PPAWGUARD_ITEM Item);
+DWORD PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart);
+VOID PgSetDriverCheck(BOOL bOn);
+BOOL PgDriverCheckOn(VOID);
+VOID PgTakeLoadedDrivers(VOID);
+
+/* service.c: locks a bad file up and puts it on the list for the window */
+VOID PgHandleBadFile(PCWSTR NtPath, const PG_FINDING *Finding);
+/* numbers under PG_KEY */
 DWORD PgReadValue(PCWSTR Name, DWORD dwDefault);
 DWORD PgWriteValue(PCWSTR Name, DWORD dwValue);
 
@@ -93,6 +129,8 @@ ULONG PgEngineTurn(VOID);
 PBYTE PgBeginAsk(VOID);
 BOOL PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered);
 VOID PgEndAsk(VOID);
+/* Question: a SIGN_ASK and what belongs to it. Returns an index into SignMakers, or -1. */
+LONG PgAskSigner(const VOID *Question, ULONG cb);
 VOID PgReloadEngine(PCWSTR Folder);
 DWORD PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWORD dwTimeout);
 

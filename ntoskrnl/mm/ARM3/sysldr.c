@@ -3420,6 +3420,14 @@ LoaderScan:
             goto Quickie;
         }
 
+        /* Let the file guard compare its fingerprint */
+        Status = MiAskDriverGate(FileHandle);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("The file guard keeps '%wZ' out, status 0x%x\n", FileName, Status);
+            goto Quickie;
+        }
+
         /* Validate it */
         Status = MmCheckSystemImage(FileHandle);
         if ((Status == STATUS_IMAGE_CHECKSUM_MISMATCH) ||

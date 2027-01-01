@@ -1,13 +1,16 @@
 
 add_executable(pawguard
     dog.c
+    drivers.c
     engines.c
     fresh.c
     locker.c
     odd.c
     scan.c
     service.c
-    # Mbed TLS's SHA-256, unchanged
+    signature.c
+    # Mbed TLS's SHA-1 and SHA-256, unchanged
+    ${REACTOS_SOURCE_DIR}/dll/3rdparty/mbedtls/sha1.c
     ${REACTOS_SOURCE_DIR}/dll/3rdparty/mbedtls/sha256.c
     pawguard.rc)
 
@@ -17,6 +20,8 @@ set_module_type(pawguard win32cui UNICODE)
 add_importlibs(pawguard advapi32 psapi msvcrt kernel32 ntdll)
 add_cd_file(TARGET pawguard DESTINATION reactos/system32 FOR all)
 add_registry_inf(pawguard_reg.inf)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/lists/known-drivers.txt DESTINATION reactos/PawGuard FOR all)
+add_subdirectory(signer)
 
 # The two engines are programs of their own, built separately (engines/clam/build.sh and engines/yara).
 # PAWGUARD_ENGINES names the folder with the built files; without it the disc has no engines.

@@ -31,6 +31,7 @@ typedef enum _PAGE
     PageLocker,
     PageDog,
     PageMemory,
+    PageDrivers,
     PageCloud,              /* asks about one file */
     PageAskFirewall,        /* really turn it off? */
     PageAskScanner,
@@ -48,6 +49,10 @@ typedef enum _ACTION
     ActLocker,
     ActMemory,
     ActLessMemory,
+    ActDrivers,
+    ActDriverCheck,
+    ActDriverSwitch,
+    ActDriverRefuse,
     ActHome,
     ActFirewallOff,
     ActScannerOff,
@@ -106,6 +111,7 @@ typedef struct _WINDOW_DATA
     TIP Tip;
     DWORD dwTip;            /* since when */
     RECT rcTip;
+    BOOL bDriverCheck;      /* asks about unknown drivers */
     BOOL bLessMemory, bLoading, bNoList;
     ULONG SharedFolders;    /* open to the home network */
     ULONG Memory;           /* of the scanner, in MB */
@@ -415,17 +421,29 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Title = Words(IDS_EV_VISITOR, Name, NULL);
             Sub = Words(Decision == PAWFW_ALLOW ? IDS_EV_LET_IN : IDS_EV_KEPT_OUT, NULL, NULL);
         }
+        else if (bBark && Event->Bark == PAWGUARD_BARK_SIGNED)
+        {
+            Title = Words(IDS_EV_SIGNED, Name, NULL);
+            Sub = Words(IDS_EV_SIGNED_SUB, Event->Name, NULL);
+            bBark = FALSE;
+        }
         else if (bBark)
         {
             Title = Words(IDS_EV_BARK, Name, NULL);
             Sub = Words(IDS_EV_BARK_SUB + Event->Bark, NULL, NULL);
+        }
+        else if (Event->Kind == EventDriver)
+        {
+            Title = Words(IDS_EV_DRIVER, Name, NULL);
+            Sub = Words(IDS_EV_DRIVER_SUB, NULL, NULL);
         }
         else
         {
             Title = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED : IDS_EV_STOPPED, Name, NULL);
             Sub = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED_SUB : IDS_EV_STOPPED_SUB, Event->Name, NULL);
         }
-        DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : bBark ? IDP_DOG_SMALL : IDP_SHIELD, 40);
+        DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : bBark ? IDP_DOG_SMALL :
+                    Event->Kind == EventDriver || Event->Kind == EventBark ? IDP_SCAN : IDP_SHIELD, 40);
         Say(Canvas, EDGE + 52, y + 5, 390, 19, Title, FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 390, 18, Sub, FontText, COLOR_SOFT, ONE_LINE);
         if (bVisitor)
@@ -521,8 +539,10 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
          ActScanner, IDS_SCANNER_LINK, ActLocker);
     if (pData->Scanner == 1)
     {
-        Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP, COLUMN_Y + 102, COLUMN_CX, 20,
+        Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP, COLUMN_Y + 102, 118, 20,
                Words(IDS_MEMORY_LINK, NULL, NULL), LookLink, ActMemory, 0);
+        Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP + 122, COLUMN_Y + 102, COLUMN_CX - 122, 20,
+               Words(IDS_DRIVERS_LINK, NULL, NULL), LookLink, ActDrivers, 0);
     }
     Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, Words(IDS_DOG_TEXT, NULL, NULL), pData->Dog,
          ActDog, IDS_DOG_LINK, ActDogPage);
@@ -706,6 +726,70 @@ DrawMemory(PWINDOW_DATA pData, PCANVAS Canvas)
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
 }
 
+static
+VOID
+DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    static PAWGUARD_REPLY Reply;
+    WCHAR szMaker[PAWGUARD_MAX_NAME], szSub[160];
+    BOOL bIn;
+    UINT idState;
+    ULONG Index;
+    int y = 160, Shown = 0;
+
+    DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_DRIVERS, NULL, NULL), Words(IDS_DRIVERS_SUB, NULL, NULL));
+    Say(Canvas, EDGE + 62, 92, 400, 24, Words(IDS_DRIVERS_ASK, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 118, 560, 20, Words(pData->bDriverCheck ? IDS_DRV_RESTART : IDS_DRIVERS_OFF, NULL, NULL),
+        FontText, pData->bDriverCheck ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
+    if (pData->Scanner >= 0)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 44, 94, 44, 24, L"",
+               pData->bDriverCheck ? LookSwitchOn : LookSwitchOff, ActDriverCheck, 0);
+
+    for (Index = 0; Index < 5000; Index++)
+    {
+        if (GuardCall(PawGuardGetDriver, Index, 0, NULL, &Reply) != ERROR_SUCCESS)
+            break;
+        if ((int)Index >= pData->Scroll && y + ROW_CY > WINDOW_CY - 56)
+        {
+            /* Only to know that there is one more */
+            Index++;
+            break;
+        }
+        if ((int)Index < pData->Scroll)
+            continue;
+
+        bIn = Reply.Item.Level == PAWGUARD_DRIVER_ALLOWED;
+        idState = IDS_DRV_IS + min(Reply.Item.Level, PAWGUARD_DRIVER_BAD);
+        if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
+            idState = IDS_DRV_IS_EARLY;
+        else if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
+            idState = IDS_DRV_IS_STILL;
+        AboutFile(Reply.Item.Path, L"CompanyName", szMaker, _countof(szMaker));
+        StringCchPrintfW(szSub, _countof(szSub), szMaker[0] ? L"%s  \x00B7  %s" : L"%s",
+                         Words(idState, NULL, NULL), szMaker);
+        if (Reply.Item.Name[0] && (bIn || idState == IDS_DRV_IS_WAITING))
+        {
+            StringCchCopyW(szSub, _countof(szSub), Words(idState, NULL, NULL));
+            StringCchCatW(szSub, _countof(szSub), L", ");
+            StringCchCatW(szSub, _countof(szSub), Words(IDS_DRV_IS_MISUSED, NULL, NULL));
+        }
+        DrawPicture(Canvas, EDGE, y + 4, IDP_SCAN, 40);
+        Say(Canvas, EDGE + 52, y + 5, 500, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
+        Say(Canvas, EDGE + 52, y + 23, 500, 18, szSub, FontText, bIn ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 124, y + 9, 124, 28, Words(bIn ? IDS_DRV_KEEP : IDS_DRV_ALLOW, NULL, NULL),
+               LookPlain, ActDriverSwitch, Index);
+        if (idState == IDS_DRV_IS_EARLY)
+            Button(pData, Canvas, WINDOW_CX - EDGE - 256, y + 9, 124, 28, Words(IDS_DRV_KEEP, NULL, NULL), LookPlain, ActDriverRefuse, Index);
+        y += ROW_CY;
+        Shown++;
+    }
+    pData->Rows = Index;
+    MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
+    if (!Index)
+        Say(Canvas, EDGE + 62, y, 600, 30, Words(IDS_DRIVERS_NONE, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
 /* One of those who were asked, and what it said */
 static
 VOID
@@ -874,6 +958,7 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
             case PageLocker:    DrawLocker(pData, &Canvas); break;
             case PageDog:       DrawDog(pData, &Canvas); break;
             case PageMemory:    DrawMemory(pData, &Canvas); break;
+            case PageDrivers:   DrawDrivers(pData, &Canvas); break;
             case PageCloud:     DrawCloud(pData, &Canvas); break;
             default:            DrawQuestion(pData, &Canvas); break;
         }
@@ -956,6 +1041,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->LearnDays = Reply.Status.LearnDays;
         pData->Learned = Reply.Status.Learned;
         pData->bLessMemory = Reply.Status.LessMemory != 0;
+        pData->bDriverCheck = Reply.Status.DriverCheck != 0;
         pData->bLoading = Reply.Status.Loading != 0;
         pData->bNoList = Reply.Status.ListMissing != 0;
         pData->Memory = Reply.Status.Memory;
@@ -1138,6 +1224,25 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
 
         case ActLessMemory:
             bOk = GuardCall(PawGuardSetLessMemory, !pData->bLessMemory, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDrivers:
+            GoTo(pData, PageDrivers);
+            break;
+
+        case ActDriverCheck:
+            bOk = GuardCall(PawGuardSetDriverCheck, !pData->bDriverCheck, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDriverSwitch:
+            bOk = GuardCall(PawGuardGetDriver, Index, 0, NULL, &Reply) == ERROR_SUCCESS &&
+                  GuardCall(PawGuardSetDriver, Reply.Item.Level != PAWGUARD_DRIVER_ALLOWED, Reply.Item.Id, NULL,
+                            &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDriverRefuse:
+            bOk = GuardCall(PawGuardGetDriver, Index, 0, NULL, &Reply) == ERROR_SUCCESS &&
+                  GuardCall(PawGuardSetDriver, 0, Reply.Item.Id, NULL, &Reply) == ERROR_SUCCESS;
             break;
 
         case ActHome:
