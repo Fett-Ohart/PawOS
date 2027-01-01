@@ -134,7 +134,12 @@ static void draw(void)
             Scroll = 0;
         }
     if (h > 74 + PAGE_COUNT * step + 40)
-        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+    {
+        const char *where = c ? card_place(c) : "";
+        draw_text(&Canvas, 24, h - (where[0] ? 48 : 32), 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+        if (where[0])
+            draw_text(&Canvas, 24, h - 30, 13, Skin.dim, LEFT, SIDE - 30, where);
+    }
     draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, Skin.line);
 
     /* The bar comes first, so its buttons keep their numbers on every page. */

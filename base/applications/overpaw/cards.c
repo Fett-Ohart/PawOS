@@ -90,7 +90,7 @@ static void refresh(CARD *c)
 
 static void add(CARD *c)
 {
-    if (!c->maker)
+    if (!c->maker && !c->vendor)
         c->vendor = card_vendor(&c->files);
     if (c->pretend)
     {
@@ -114,6 +114,7 @@ void cards_start(BOOL pretend)
     for (i = 0; i < MAX_CARDS && !pretend; i++)
     {
         CARD *c = &Cards[CardCount];
+        struct pawdoor_info info;
         WCHAR path[32];
         wsprintfW(path, PAWCARD_DEVICE, i);
         ZeroMemory(c, sizeof(*c));
@@ -124,9 +125,24 @@ void cards_start(BOOL pretend)
         c->files.ctx = c;
         card_text(&c->files, "name", c->name, sizeof(c->name));
         c->name[strcspn(c->name, "\r\n")] = 0;
+        if (door_info(c->device, &info))
+        {
+            const char *title = card_title(info.vendor, info.device, info.revision, info.bus, &c->inside);
+            c->vendor = info.vendor;
+            c->bus = info.bus;
+            if (!c->name[0])
+                lstrcpynA(c->name, title, sizeof(c->name));
+        }
         if (!c->name[0])
             lstrcpyA(c->name, "Graphics card");
         card_section(c->section, &c->files, i);
+        if (!card_vendor(&c->files))
+        {
+            /* This driver passes on no files at all. An open door costs it memory on the card, so close it. */
+            CloseHandle(c->device);
+            c->device = INVALID_HANDLE_VALUE;
+            c->files.read = no_read;
+        }
         add(c);
     }
     for (i = 0; i < FoundCount && CardCount < MAX_CARDS && !pretend; i++)
@@ -140,6 +156,7 @@ void cards_start(BOOL pretend)
         c->device = INVALID_HANDLE_VALUE;
         c->vendor = Found[i].vendor;
         c->bus = Found[i].bus;
+        c->inside = Found[i].inside;
         lstrcpynA(c->name, Found[i].name, sizeof(c->name));
         c->files.read = no_read;
         c->files.ctx = c;
@@ -211,6 +228,8 @@ BOOL card_tunable(const CARD *c, const char **why)
     const LIMITS *l;
     if (!c)
         *why = "There is no card here that Overpaw can talk to yet.";
+    else if (!c->pretend && !c->maker && c->device == INVALID_HANDLE_VALUE)
+        *why = "This card's open driver doesn't pass on its speeds, fan or power limit yet, so there is nothing to change. When it learns to, the controls show up here by themselves.";
     else if (!c->pretend && !c->helped)
         *why = link_why();
     else

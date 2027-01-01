@@ -6,6 +6,8 @@
  */
 #include "overpaw.h"
 #include "maker.h"
+#include "pawcard.h"
+#include "names.h"
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <devguid.h>
@@ -15,7 +17,67 @@ int FoundCount;
 
 const char *maker_name(int vendor)
 {
-    return vendor == VENDOR_AMD ? "AMD" : vendor == VENDOR_NVIDIA ? "NVIDIA" : "Its maker";
+    return vendor == VENDOR_AMD ? "AMD" : vendor == VENDOR_NVIDIA ? "NVIDIA" : vendor == VENDOR_INTEL ? "Intel" : "Its maker";
+}
+
+const char *card_title(int vendor, int device, int revision, int bus, BOOL *inside)
+{
+    int i;
+    /* Intel's own cards (Arc) sit behind a bridge like everybody's; the part in the processor is on the first bus. */
+    *inside = vendor == VENDOR_INTEL && !bus;
+    /* One number, three cards. */
+    if (vendor == VENDOR_AMD && device == 0x73bf && (revision == 0xc0 || revision == 0xc1 || revision == 0xc3))
+        return revision == 0xc0 ? "AMD Radeon RX 6900 XT" : revision == 0xc1 ? "AMD Radeon RX 6800 XT" : "AMD Radeon RX 6800";
+    for (i = 0; i < ARRAYSIZE(CardNames); i++)
+        if (CardNames[i].vendor == vendor && CardNames[i].device == device)
+        {
+            *inside |= CardNames[i].inside;
+            return CardNames[i].name;
+        }
+    return vendor == VENDOR_AMD ? "AMD graphics card" : vendor == VENDOR_NVIDIA ? "NVIDIA graphics card" : vendor == VENDOR_INTEL ? "Intel Graphics" : "Graphics card";
+}
+
+BOOL door_info(HANDLE door, struct pawdoor_info *d)
+{
+    DWORD n;
+    ZeroMemory(d, sizeof(*d));
+    return DeviceIoControl(door, IOCTL_PAWDOOR_INFO, NULL, 0, d, sizeof(*d), &n, NULL) && n == sizeof(*d) && d->is_pci;
+}
+
+/* The open drivers find their cards by themselves, so the device list doesn't know about them. Their doors do. */
+#define MAX_DOORS 8
+static struct pawdoor_info Doors[MAX_DOORS];
+static int DoorsSeen = -1;
+
+static void doors_look(void)
+{
+    WCHAR name[32], to[64];
+    HANDLE door;
+    int i, seen = 0;
+
+    for (i = 0; i < MAX_DOORS; i++)
+    {
+        wsprintfW(name, PAWCARD_DEVICE, i);
+        if (QueryDosDeviceW(name + 4, to, ARRAYSIZE(to)))
+            seen |= 1 << i;
+    }
+    /* Opening one makes the driver set up a whole program's worth of things. Once is enough. */
+    if (seen == DoorsSeen)
+        return;
+    DoorsSeen = seen;
+    for (i = 0; i < MAX_DOORS; i++)
+    {
+        ZeroMemory(&Doors[i], sizeof(Doors[i]));
+        if (!(seen & 1 << i))
+            continue;
+        wsprintfW(name, PAWCARD_DEVICE, i);
+        door = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (door == INVALID_HANDLE_VALUE)
+            continue;
+        if (!door_info(door, &Doors[i]))
+            Doors[i].vendor = 0;
+        CloseHandle(door);
+    }
 }
 
 static void narrow(const WCHAR *from, char *to, int size)
@@ -60,6 +122,8 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
 {
     WCHAR t[512], provider[96] = L"", version[32] = L"", date[32] = L"";
     const WCHAR *p;
+    const char *title;
+    int i;
     ULONG status = 0, problem = 0;
     DWORD bus;
     BOOL screen;
@@ -71,8 +135,12 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
     if (!p)
         return FALSE;
     d->vendor = (int)wcstol(p + 4, NULL, 16);
-    if (d->vendor != VENDOR_AMD && d->vendor != VENDOR_NVIDIA)
+    if (d->vendor != VENDOR_AMD && d->vendor != VENDOR_NVIDIA && d->vendor != VENDOR_INTEL)
         return FALSE;
+    p = wcsstr(t, L"DEV_");
+    d->device = p ? (int)wcstol(p + 4, NULL, 16) : 0;
+    p = wcsstr(t, L"REV_");
+    d->revision = p ? (int)wcstol(p + 4, NULL, 16) : 0;
     /* Class 03 is graphics; the same maker also sells sound, USB and chipset parts. Lists end in an empty text. */
     screen = IsEqualGUID(&dev->ClassGuid, &GUID_DEVCLASS_DISPLAY);
     for (p = t; *p && !screen; p += lstrlenW(p) + 1)
@@ -84,7 +152,7 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
         return FALSE;
 
     property(set, dev, SPDRP_DEVICEDESC, t, ARRAYSIZE(t));
-    narrow(t[0] ? t : L"Graphics card", d->name, sizeof(d->name));
+    narrow(t, d->name, sizeof(d->name));
     property(set, dev, SPDRP_SERVICE, t, ARRAYSIZE(t));
     lstrcpynW(d->service, t, ARRAYSIZE(d->service));
     d->bus = SetupDiGetDeviceRegistryPropertyW(set, dev, SPDRP_BUSNUMBER, NULL, (BYTE *)&bus, sizeof(bus), NULL) ? (int)bus : -1;
@@ -114,6 +182,14 @@ static BOOL look_at(HDEVINFO set, SP_DEVINFO_DATA *dev, FOUND *d)
                 d->problem = (int)problem;
         }
     }
+    for (i = 0; i < MAX_DOORS && d->driver == DRIVER_NONE; i++)
+        if ((int)Doors[i].vendor == d->vendor && (int)Doors[i].device == d->device && (d->bus < 0 || (int)Doors[i].bus == d->bus))
+            d->driver = DRIVER_OURS;
+
+    /* A maker's driver brings the exact name. Without one, the list only knows "VGA-compatible". */
+    title = card_title(d->vendor, d->device, d->revision, d->bus, &d->inside);
+    if (!d->name[0] || d->driver == DRIVER_NONE || d->driver == DRIVER_OURS)
+        lstrcpynA(d->name, title, sizeof(d->name));
     return TRUE;
 }
 
@@ -125,6 +201,7 @@ BOOL drivers_look(void)
     BOOL other;
     int i, n = 0;
 
+    doors_look();
     ZeroMemory(now, sizeof(now));
     set = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     if (set == INVALID_HANDLE_VALUE)

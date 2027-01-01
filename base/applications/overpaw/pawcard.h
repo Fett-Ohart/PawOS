@@ -4,7 +4,9 @@
  * PURPOSE:     How programs read and change a graphics card
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
- * A PROPOSAL: no driver answers to this yet. The graft runs Linux's graphics
+ * Every card on an open driver has this device today (drivers/graft/door). It
+ * says which card it is, IOCTL_PAWDOOR_INFO. It doesn't pass on sensors yet,
+ * so READ and WRITE are A PROPOSAL. The graft runs Linux's graphics
  * drivers unchanged, and those already describe themselves in small text files
  * (device attributes and hwmon). So the graft only has to pass these on:
  *
@@ -27,6 +29,19 @@
  *  - when the last writing handle closes, the fan goes back to automatic
  */
 #pragma once
+
+/* A copy out of drivers/graft/include/graft/pawdoor.h, where the rest of that device is explained. */
+#ifndef IOCTL_PAWDOOR_INFO
+#define IOCTL_PAWDOOR_INFO CTL_CODE(FILE_DEVICE_VIDEO, 0x913, METHOD_BUFFERED, FILE_ANY_ACCESS)
+struct pawdoor_info
+{
+    unsigned int size, is_pci;
+    unsigned int vendor, device, subvendor, subdevice, revision;
+    unsigned int domain, bus, slot, function;
+    int card_minor, render_minor;
+    char driver[32]; /* "nouveau" */
+};
+#endif
 
 #define PAWCARD_DEVICE L"\\\\.\\PawCard%d"
 #define IOCTL_PAWCARD_READ  CTL_CODE(FILE_DEVICE_VIDEO, 0x900, METHOD_BUFFERED, FILE_READ_ACCESS)

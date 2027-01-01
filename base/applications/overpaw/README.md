@@ -56,6 +56,10 @@ The choices on the page Graphics are in `HKCU\Software\PawOS\Graphics`, a game's
 
 ## The maker's own driver
 
+A card on an open driver is found through its device `\\\\.\\PawCardN` (drivers/graft/door), which says which card it is, but passes
+on no temperature, load or speed yet. Overpaw leaves out what a driver doesn't tell and says so once. What people call the card comes
+from `names.h`, made by `res/make_names.py` out of the public list https://pci-ids.ucw.cz; run that again for newer cards.
+
 A card can also run on the driver from AMD's or NVIDIA's website. Overpaw finds out by itself (`driver.c`): it looks at
 every graphics card on the PCI bus, whose driver it has, and whether that driver runs. It looks again every 10 seconds,
 so nothing has to be restarted. Then it asks the libraries that the driver itself installed (`maker.c`), and shows what

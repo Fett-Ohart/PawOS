@@ -46,6 +46,7 @@ typedef struct CARD
     BOOL pretend, maker; /* maker: runs on AMD's or NVIDIA's own driver */
     BOOL helped;         /* a real card that the helper can change */
     int vendor, bus;
+    BOOL inside;         /* in the processor, not a card of its own */
     HANDLE device;
     FILES files;
     STORE store;
@@ -230,6 +231,7 @@ extern char Said[200]; /* one line about what just happened */
 extern double SaidUntil;
 void say(const char *format, ...);
 void page_draw(int page);
+const char *card_place(const CARD *c); /* "in the processor", "extra card", or "" when there is only one */
 void page_typed(WCHAR ch);
 #define WM_ADDGAME (WM_APP + 2)
 #define WM_APPSWITCH (WM_APP + 3)

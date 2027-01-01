@@ -12,7 +12,7 @@ UI Ui;
 
 const char *f(const char *format, ...)
 {
-    static char ring[96][256];
+    static char ring[96][512];
     static int at;
     char *t = ring[at = (at + 1) % ARRAYSIZE(ring)];
     va_list va;
