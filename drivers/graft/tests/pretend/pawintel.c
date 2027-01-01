@@ -566,6 +566,38 @@ static void cable_set(Object *o, bool on, Error **e)
     ring_bell(g);
 }
 
+/* A BIOS lights the laptop's screen before any driver comes, out of the memory it set aside. Ours learns how from the driver:
+ *   qom-set /machine/peripheral/intel bios save:FILE   while the driver shows a picture on the built-in screen
+ *   qom-set /machine/peripheral/intel bios FILE        before the driver starts: lit like that, with coloured bands as the BIOS's picture */
+static const uint32_t lit_parts[][2] = { { 0x42000, 0x44200 }, { 0x45000, 0x4ffff }, { 0x60000, 0x7ffff }, { 0xc2000, 0xc3fff }, { 0xc4030, 0xc403f }, { 0xc5000, 0xcffff }, { 0x138000, 0x13ffff } };
+static char *bios_get(Object *o, Error **e) { return g_strdup(""); }
+static void bios_set(Object *o, const char *name, Error **e)
+{
+    PawIntel *g = PAWINTEL(o);
+    bool save = !strncmp(name, "save:", 5);
+    FILE *f = fopen(save ? name + 5 : name, save ? "wb" : "rb");
+    uint32_t i, p, stride, high;
+    uint8_t *m = memory_region_get_ram_ptr(&g->stolen);
+
+    if (!f) { error_setg(e, "no such file"); return; }
+    for (i = 0; i < ARRAY_SIZE(lit_parts); i++) {
+        uint8_t *at = g->r + lit_parts[i][0];
+        size_t n = (lit_parts[i][1] - lit_parts[i][0]) & ~3u;
+        if ((save ? fwrite(at, 1, n, f) : fread(at, 1, n, f)) != n) error_setg(e, "the file is too short");
+    }
+    if ((save ? fwrite(&g->panel, sizeof(g->panel), 1, f) : fread(&g->panel, sizeof(g->panel), 1, f)) != 1) error_setg(e, "the file is too short");
+    fclose(f);
+    if (save) return;
+    for (p = 0; p < PIPES && !(pipe_on(g, p) && panel_pipe(g) == p); p++) ;
+    if (p == PIPES) { error_setg(e, "the built-in screen isn't lit in there"); return; }
+    stride = (get(g, 0x70188 + p * 0x1000) & 0x3ff) * 64;
+    high = (get(g, 0x70190 + p * 0x1000) >> 16 & 0x1fff) + 1;
+    put(g, 0x7019c + p * 0x1000, 0);
+    put(g, 0x701ac + p * 0x1000, 0);
+    for (i = 0; i < stride * high; i += 4) stl_le_p(m + i, (i / stride / 60 & 1 ? 0xffc040 : 0x2060c0) + (i % stride / 4 >> 5));
+    for (i = 0; i < DIV_ROUND_UP(stride * high, 4096); i++) stq_le_p(g->r + GGTT + i * 8, (STOLEN + i * 4096ull) | 1);
+}
+
 static void pawintel_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *d = DEVICE_CLASS(c);
@@ -580,6 +612,7 @@ static void pawintel_class_init(ObjectClass *c, void *data)
     d->vmsd = &pawintel_state;
     device_class_set_props(d, pawintel_properties);
     object_class_property_add_bool(c, "cable", cable_get, cable_set);
+    object_class_property_add_str(c, "bios", bios_get, bios_set);
     set_bit(DEVICE_CATEGORY_DISPLAY, d->categories);
 }
 static const TypeInfo pawintel_info = {
