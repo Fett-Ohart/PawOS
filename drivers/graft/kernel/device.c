@@ -151,6 +151,8 @@ void graft_rom_from_firmware(struct pci_dev *d);
 /* A graphics driver has more to do here, see drm.c */
 __weak void graft_card_runs(struct pci_dev *p) { }
 __weak void graft_card_leaves(struct pci_dev *p) { }
+/* Who answers graft_card_extra (door.c) may have something running on the card */
+__weak void graft_card_extra_stops(struct device *dev) { }
 
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
@@ -229,7 +231,7 @@ BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
 	list_for_each_entry(e, &pci_drivers, link) if (pci_match_id(e->drv->id_table, &like)) return 1;
 	return 0;
 }
-BORDER void kpi_pci_remove(void *dev) { graft_card_leaves(dev); graft_pci_remove(dev); }
+BORDER void kpi_pci_remove(void *dev) { graft_card_leaves(dev); graft_card_extra_stops(&((struct pci_dev *)dev)->dev); graft_pci_remove(dev); }
 
 /* NT has switched the card on and reserved its addresses before we come in */
 int pcim_enable_device(struct pci_dev *p) { return 0; }

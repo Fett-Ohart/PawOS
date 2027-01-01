@@ -18,6 +18,7 @@
 #include <asm/video.h>
 #include <linux/fb.h>
 #include <linux/sysctl.h>
+#include <linux/sysfs.h>
 #include <linux/notifier.h>
 #include <linux/trace_events.h>
 #include <video/cmdline.h>
@@ -307,4 +308,26 @@ BORDER void kpi_end(void)
 	graft_sched_end();
 	graft_mm_end();
 	started = 0;
+}
+
+/* ---- The text of Linux's small files, see include/linux/sysfs.h. A driver hands over one whole page ---- */
+
+int sysfs_emit(char *buf, const char *fmt, ...)
+{
+	va_list a;
+	int n;
+	va_start(a, fmt);
+	n = vscnprintf(buf, PAGE_SIZE, fmt, a);
+	va_end(a);
+	return n;
+}
+int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
+{
+	va_list a;
+	int n;
+	if (at < 0 || at >= PAGE_SIZE) return 0;
+	va_start(a, fmt);
+	n = vscnprintf(buf + at, PAGE_SIZE - at, fmt, a);
+	va_end(a);
+	return n;
 }

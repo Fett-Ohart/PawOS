@@ -155,24 +155,6 @@ int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n)
 
 void graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon);
 void graft_card_files_gone(struct device *d, const struct attribute *one);
-/* The text of such a file: one page, which starts at a page. See kernel/include/linux/sysfs.h */
-int graft_sysfs_emit(char *buf, const char *fmt, ...)
-{
-	va_list a;
-	int n;
-	if (WARN(!buf || offset_in_page(buf), "sysfs_emit: not a whole page\n")) return 0;
-	va_start(a, fmt); n = vscnprintf(buf, PAGE_SIZE, fmt, a); va_end(a);
-	return n;
-}
-int graft_sysfs_emit_at(char *buf, int at, const char *fmt, ...)
-{
-	va_list a;
-	int n;
-	if (WARN(!buf || offset_in_page(buf) || at < 0 || at >= PAGE_SIZE, "sysfs_emit_at: not inside the page\n")) return 0;
-	va_start(a, fmt); n = vscnprintf(buf + at, PAGE_SIZE - at, fmt, a); va_end(a);
-	return n;
-}
-
 struct sensor { struct device_attribute da; const struct hwmon_ops *ops; enum hwmon_sensor_types type; u32 what; int channel; bool text; char name[36]; };
 struct box { struct device dev; struct sensor *sensors; struct attribute **list; struct attribute_group group; };
 static void box_release(struct device *d)
