@@ -71,7 +71,7 @@ AddOne(PCWSTR Path)
     {
         if (DiInstallDriverW(NULL, Path, 0, &Reboot))
         {
-            wprintf(L"  Given to every device it fits.\n");
+            wprintf(L"  Offered to every device it fits.\n");
             g_NeedReboot |= Reboot;
         }
         else
