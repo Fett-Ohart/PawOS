@@ -759,6 +759,81 @@ Clamp8(ULONG val)
   return (val > 255) ? 255 : (UCHAR)val;
 }
 
+/*
+ * All four channels of a pixel at once: each gets 16 bits of a 64 bit number,
+ * so one multiplication does the work of four, and nothing spills over into the
+ * channel next to it. The results are the same to the last bit as with the
+ * divisions by 255 in DIB_32BPP_AlphaBlend.
+ */
+#define PIXEL_LANES 0x00FF00FF00FF00FFULL
+
+FORCEINLINE
+ULONGLONG
+PixelToLanes(ULONG Pixel)
+{
+  return (Pixel & 0x00FF00FF) | ((ULONGLONG)((Pixel >> 8) & 0x00FF00FF) << 32);
+}
+
+/* Lanes / 255, rounded down, for lanes up to 65278 */
+FORCEINLINE
+ULONGLONG
+LanesDiv255(ULONGLONG Lanes)
+{
+  return ((Lanes + 0x0001000100010001ULL + ((Lanes >> 8) & PIXEL_LANES)) >> 8) & PIXEL_LANES;
+}
+
+/* The common case: 32 bits on both sides, no stretching, no color translation */
+static VOID
+DIB_32BPP_AlphaBlendFast(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
+                         RECTL* SourceRect, BLENDFUNCTION BlendFunc)
+{
+  LONG Width = DestRect->right - DestRect->left;
+  LONG Rows = DestRect->bottom - DestRect->top;
+  PUCHAR DstLine = (PUCHAR)Dest->pvScan0 + DestRect->top * Dest->lDelta + (DestRect->left << 2);
+  PUCHAR SrcLine = (PUCHAR)Source->pvScan0 + SourceRect->top * Source->lDelta + (SourceRect->left << 2);
+  ULONG Constant = BlendFunc.SourceConstantAlpha;
+  BOOLEAN PerPixel = (BlendFunc.AlphaFormat & AC_SRC_ALPHA) != 0;
+  ULONGLONG Src, Dst;
+  ULONG Alpha, Pixel;
+  LONG x;
+
+  for (; Rows > 0; Rows--, DstLine += Dest->lDelta, SrcLine += Source->lDelta)
+  {
+    PULONG D = (PULONG)DstLine;
+    const ULONG *S = (const ULONG *)SrcLine;
+
+    for (x = 0; x < Width; x++)
+    {
+      Pixel = S[x];
+      if (Constant == 255)
+      {
+        Src = PixelToLanes(Pixel);
+      }
+      else
+      {
+        Src = LanesDiv255(PixelToLanes(Pixel) * Constant);
+      }
+
+      Alpha = PerPixel ? (ULONG)(Src >> 48) : Constant;
+      if (Alpha == 255)
+      {
+        D[x] = (ULONG)Src | ((ULONG)(Src >> 32) << 8);
+        continue;
+      }
+      if (Alpha == 0 && Src == 0)
+        continue;
+
+      Dst = PixelToLanes(D[x]) * (255 - Alpha) + 0x007F007F007F007FULL;
+      Dst = LanesDiv255(Dst) + Src;
+
+      /* More than 255: 255 */
+      Dst |= ((Dst >> 8) & 0x0001000100010001ULL) * 255;
+      Dst &= PIXEL_LANES;
+      D[x] = (ULONG)Dst | ((ULONG)(Dst >> 32) << 8);
+    }
+  }
+}
+
 BOOLEAN
 DIB_32BPP_AlphaBlend(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
                      RECTL* SourceRect, CLIPOBJ* ClipRegion,
@@ -795,6 +870,15 @@ DIB_32BPP_AlphaBlend(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
   {
     DPRINT1("Source bitmap must be 32bpp when AC_SRC_ALPHA is set\n");
     return FALSE;
+  }
+
+  if (Source->iBitmapFormat == BMF_32BPP &&
+      (ColorTranslation == NULL || (ColorTranslation->flXlate & XO_TRIVIAL)) &&
+      DestRect->right - DestRect->left == SourceRect->right - SourceRect->left &&
+      DestRect->bottom - DestRect->top == SourceRect->bottom - SourceRect->top)
+  {
+    DIB_32BPP_AlphaBlendFast(Dest, Source, DestRect, SourceRect, BlendFunc);
+    return TRUE;
   }
 
   Dst = (PULONG)((ULONG_PTR)Dest->pvScan0 + (DestRect->top * Dest->lDelta) +
