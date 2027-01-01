@@ -38,7 +38,7 @@ typedef struct _CARD
     ULONG Bark;                     /* the guard dog asks, PAWGUARD_BARK_ */
     ULONGLONG BarkId;
     ULONGLONG DriverId;             /* a new driver, may it come in? */
-    BOOL bAllowed;                  /* yes, and it starts with the next restart */
+    UINT idDone;                    /* answered, and there is more to say about it */
     BOOL bFailed;
     ULONG Level;
     ULONG Done;
@@ -97,7 +97,8 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     {
         Title = Words(IDS_DRV_CARD, FileName(Card->Path), NULL);
         Sub = Card->bFailed ? Words(IDS_FAILED, NULL, NULL) :
-              Card->bAllowed ? Words(IDS_DRV_CARD_DONE, NULL, NULL) :
+              Card->idDone ? Words(Card->idDone, NULL, NULL) :
+              Card->Done ? Words(IDS_DRV_CARD_EARLY, NULL, NULL) :
               Words(Card->Name[0] ? IDS_DRV_CARD_BY : IDS_DRV_CARD_ANON, Card->Name, NULL);
     }
     else if (Card->Bark)
@@ -185,8 +186,10 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
 
-        if (bDraw && Card->bAllowed)
+        if (bDraw && Card->idDone)
         {
+            /* The answer may be shorter than the question, the card stays as it is */
+            y = max(y, CardHeight - CARD_PAD - 34);
             CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, IDS_CARD_OK, LookMain, CardClose);
         }
         else if (bDraw)
@@ -375,8 +378,12 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
             DWORD dwError = GuardCall(PawGuardSetDriver, Action == CardAllow, Cards[0].DriverId, NULL, &Reply);
 
             Cards[0].bFailed = dwError != ERROR_SUCCESS;
-            Cards[0].bAllowed = dwError == ERROR_SUCCESS && Action == CardAllow && Reply.Value;
-            if (Cards[0].bFailed || Cards[0].bAllowed)
+            Cards[0].idDone = 0;
+            if (dwError == ERROR_SUCCESS && Action == CardAllow && Reply.Value)
+                Cards[0].idDone = IDS_DRV_CARD_DONE;
+            else if (dwError == ERROR_SUCCESS && Action == CardRefuse && Cards[0].Done)
+                Cards[0].idDone = Reply.Value == 2 ? IDS_DRV_CARD_STAYS : IDS_DRV_CARD_LATER;
+            if (Cards[0].bFailed || Cards[0].idDone)
             {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return;
@@ -449,6 +456,7 @@ Listen(VOID)
         NoteEvent(EventDriver, 0, NULL, Reply.Item.Path);
         ZeroMemory(&Card, sizeof(Card));
         Card.DriverId = Reply.Item.Id;
+        Card.Done = Reply.Item.Done;
         StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
         AboutFile(Card.Path, L"CompanyName", Card.Name, _countof(Card.Name));
         AddCard(&Card);

@@ -18,6 +18,8 @@
 #define MAX_DRIVERS     8192
 #define MAX_TICKETS     16
 #define MAX_DEPTH       8
+#define SERVICES_KEY    L"SYSTEM\\CurrentControlSet\\Services"
+#define OLD_START       L"PawGuardStart"    /* when a driver started before it was refused */
 #define UPDATES_KEY     L"SOFTWARE\\Rune Paw\\PawOS\\Updates"
 
 typedef struct _DRIVER
@@ -28,6 +30,7 @@ typedef struct _DRIVER
     ULONG State;                    /* PAWGUARD_DRIVER_ */
     BOOL bLooked;                   /* the engines had a look since it came */
     BOOL bTold;                     /* the window knows */
+    BOOL bEarly;                    /* it was running before the guard was */
     BYTE Hash[PG_HASH_SIZE];
     PWSTR Path;                     /* Win32 */
 } DRIVER, *PDRIVER;
@@ -351,6 +354,7 @@ typedef struct _STOCK
 {
     ULONG State;
     BOOL bAny;
+    BOOL bEarly;
 } STOCK, *PSTOCK;
 
 static
@@ -359,13 +363,17 @@ TakeFile(PCWSTR Path, PVOID Context)
 {
     PSTOCK Stock = Context;
     PG_FINDING Finding;
+    PDRIVER Driver;
 
     if (LookAtFile(Path, Stock->bAny, FALSE, &Finding) != PAWGUARD_VERDICT_CLEAN)
         return;
     EnterCriticalSection(&DriverLock);
     /* What somebody has refused stays refused */
-    if (!FindHash(Finding.Hash))
-        AddDriver(Finding.Hash, Path, Stock->State, Now(), 0);
+    Driver = FindHash(Finding.Hash);
+    if (!Driver)
+        Driver = AddDriver(Finding.Hash, Path, Stock->State, Now(), 0);
+    if (Driver && Stock->bEarly)
+        Driver->bEarly = TRUE;
     LeaveCriticalSection(&DriverLock);
 }
 
@@ -375,8 +383,13 @@ BOOL
 DriverPath(PCWSTR Written, PWSTR Out, SIZE_T cchOut)
 {
     WCHAR szWindows[MAX_PATH];
+    PCWSTR Root;
 
     GetWindowsDirectoryW(szWindows, _countof(szWindows));
+    /* What the loader brought: multi(0)disk(0)rdisk(0)partition(1)\PawOS\system32\... */
+    Root = wcsstr(Written, L")\\");
+    if (Root)
+        return SUCCEEDED(StringCchPrintfW(Out, cchOut, L"%.2s%s", szWindows, Root + 1));
     if (!_wcsnicmp(Written, L"\\??\\", 4))
         return SUCCEEDED(StringCchCopyW(Out, cchOut, Written + 4));
     if (!_wcsnicmp(Written, L"\\SystemRoot\\", 12))
@@ -402,7 +415,7 @@ WalkServices(SERVICE_ACTION Action, PVOID Context)
     HKEY hServices, hKey;
     BOOL bGoOn = TRUE;
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &hServices) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SERVICES_KEY, 0, KEY_READ, &hServices) != ERROR_SUCCESS)
         return;
     for (i = 0; bGoOn && (cch = _countof(szName),
                 RegEnumKeyExW(hServices, i, szName, &cch, NULL, NULL, NULL, NULL) == ERROR_SUCCESS); i++)
@@ -469,7 +482,7 @@ static
 VOID
 TakeStock(VOID)
 {
-    STOCK Stock = { PAWGUARD_DRIVER_PART, FALSE };
+    STOCK Stock = { PAWGUARD_DRIVER_PART, FALSE, FALSE };
     WCHAR szFolder[MAX_PATH];
     ULONGLONG Stamp = SystemStamp();
 
@@ -489,6 +502,33 @@ TakeStock(VOID)
     KnownStamp = Stamp;
     bChanged = TRUE;
     LeaveCriticalSection(&DriverLock);
+}
+
+/* The loader forgets where it found the drivers of this kind, the kernel only has their bare names */
+static
+BOOL
+TakeBootService(PCWSTR Name, PCWSTR Path, HKEY hKey, PVOID Context)
+{
+    DWORD Begin, cb = sizeof(Begin), dwType;
+
+    if (RegQueryValueExW(hKey, L"Start", NULL, &dwType, (PBYTE)&Begin, &cb) == ERROR_SUCCESS && dwType == REG_DWORD &&
+        Begin == SERVICE_BOOT_START)
+    {
+        TakeFile(Path, Context);
+    }
+    return WaitForSingleObject(hStop, 0) == WAIT_TIMEOUT;
+}
+
+/* Drivers that start before the guard were never asked. An unknown one among them is running
+   already, but at least somebody hears about it. */
+static
+VOID
+LookAtEarlyOnes(VOID)
+{
+    STOCK Stock = { bCheck ? PAWGUARD_DRIVER_WAITING : PAWGUARD_DRIVER_ALLOWED, TRUE, TRUE };
+
+    TakeLoaded(&Stock);
+    WalkServices(TakeBootService, &Stock);
 }
 
 /* AT THE DOOR ****************************************************************/
@@ -728,6 +768,7 @@ FillItem(const DRIVER *Driver, PPAWGUARD_ITEM Item)
     Item->Id = Driver->Id;
     Item->Time = Driver->Time;
     Item->Level = Driver->State;
+    Item->Done = Driver->bEarly;
     StringCchCopyW(Item->Path, _countof(Item->Path), Driver->Path);
 }
 
@@ -798,30 +839,57 @@ typedef struct _START
 {
     PCWSTR Path;
     BOOL bFound, bDevice;
+    ULONG Kind, Begin;              /* SERVICE_KERNEL_DRIVER, SERVICE_BOOT_START and so on */
     WCHAR szName[256];
 } START, *PSTART;
+
+/* Is this service the driver of a device? Devices that are unplugged count too. The service's own
+   Enum key only knows the ones that it really runs, so not one that was turned away.
+   Enum\bus\device\instance has the value Service. */
+static
+BOOL
+HasDevice(HKEY hParent, PCWSTR SubKey, ULONG Depth, PCWSTR Service)
+{
+    WCHAR szName[256];
+    BOOL bFound = FALSE;
+    DWORD i, cch;
+    HKEY hKey;
+
+    if (Depth == 3)
+    {
+        cch = sizeof(szName);
+        return RegGetValueW(hParent, SubKey, L"Service", RRF_RT_REG_SZ, NULL, szName, &cch) == ERROR_SUCCESS &&
+               !_wcsicmp(szName, Service);
+    }
+    if (RegOpenKeyExW(hParent, SubKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    for (i = 0; !bFound && (cch = _countof(szName),
+                RegEnumKeyExW(hKey, i, szName, &cch, NULL, NULL, NULL, NULL) == ERROR_SUCCESS); i++)
+    {
+        /* PawOS's own: drivers without a device have an entry there as well */
+        if (Depth || _wcsicmp(szName, L"Root"))
+            bFound = HasDevice(hKey, szName, Depth + 1, Service);
+    }
+    RegCloseKey(hKey);
+    return bFound;
+}
 
 static
 BOOL
 FindService(PCWSTR Name, PCWSTR Path, HKEY hKey, PVOID Context)
 {
-    DWORD dwCount = 0, cb = sizeof(dwCount), dwType;
+    DWORD cb, dwType;
     PSTART Start = Context;
-    HKEY hEnum;
 
     if (_wcsicmp(Path, Start->Path))
         return TRUE;
     Start->bFound = TRUE;
     StringCchCopyW(Start->szName, _countof(Start->szName), Name);
-    if (RegOpenKeyExW(hKey, L"Enum", 0, KEY_QUERY_VALUE, &hEnum) == ERROR_SUCCESS)
-    {
-        if (RegQueryValueExW(hEnum, L"Count", NULL, &dwType, (PBYTE)&dwCount, &cb) == ERROR_SUCCESS &&
-            dwType == REG_DWORD && dwCount)
-        {
-            Start->bDevice = TRUE;
-        }
-        RegCloseKey(hEnum);
-    }
+    cb = sizeof(Start->Kind);
+    RegQueryValueExW(hKey, L"Type", NULL, &dwType, (PBYTE)&Start->Kind, &cb);
+    cb = sizeof(Start->Begin);
+    RegQueryValueExW(hKey, L"Start", NULL, &dwType, (PBYTE)&Start->Begin, &cb);
+    Start->bDevice = HasDevice(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum", 0, Name);
     return FALSE;
 }
 
@@ -846,6 +914,27 @@ StartThread(PVOID Parameter)
     return 0;
 }
 
+static
+BOOL
+SetBegin(PCWSTR Name, DWORD Begin)
+{
+    SC_HANDLE hManager, hService = NULL;
+    BOOL bOk = FALSE;
+
+    hManager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (hManager)
+        hService = OpenServiceW(hManager, Name, SERVICE_CHANGE_CONFIG);
+    if (hService)
+    {
+        bOk = ChangeServiceConfigW(hService, SERVICE_KERNEL_DRIVER, Begin, SERVICE_NO_CHANGE, NULL, NULL,
+                                   NULL, NULL, NULL, NULL, NULL);
+        CloseServiceHandle(hService);
+    }
+    if (hManager)
+        CloseServiceHandle(hManager);
+    return bOk;
+}
+
 /* It was turned away and may come in now. A driver without a device starts right away, one for a
    device gets its chance when the PC starts again. Returns TRUE if that is needed. */
 static
@@ -853,10 +942,21 @@ BOOL
 StartDriver(PCWSTR Path)
 {
     START Start = { Path };
+    DWORD Begin, cb = sizeof(Begin);
+    WCHAR szKey[512];
     PWSTR Name;
     HANDLE hThread = NULL;
 
     WalkServices(FindService, &Start);
+    if (Start.bFound)
+    {
+        StringCchPrintfW(szKey, _countof(szKey), SERVICES_KEY L"\\%s", Start.szName);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, szKey, OLD_START, RRF_RT_REG_DWORD, NULL, &Begin, &cb) == ERROR_SUCCESS &&
+            SetBegin(Start.szName, Begin))
+        {
+            RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, szKey, OLD_START);
+        }
+    }
     if (!Start.bFound || Start.bDevice)
         return Start.bFound;
 
@@ -873,12 +973,35 @@ StartDriver(PCWSTR Path)
     return !hThread;
 }
 
+/* One that starts before the guard can only be kept out by not starting it that early. Never done
+   to what the PC may need to start: a drive's driver, a file system. Returns FALSE then. */
+static
+BOOL
+StartLater(PCWSTR Path)
+{
+    START Start = { Path };
+    WCHAR szKey[512];
+
+    WalkServices(FindService, &Start);
+    if (!Start.bFound || Start.bDevice || Start.Kind != SERVICE_KERNEL_DRIVER || Start.Begin == SERVICE_BOOT_START)
+        return FALSE;
+    if (Start.Begin >= SERVICE_DEMAND_START)
+        return TRUE;
+
+    /* Remembered for when the answer changes */
+    StringCchPrintfW(szKey, _countof(szKey), SERVICES_KEY L"\\%s", Start.szName);
+    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, szKey, OLD_START, REG_DWORD, &Start.Begin,
+                           sizeof(Start.Begin)) == ERROR_SUCCESS &&
+           SetBegin(Start.szName, SERVICE_DEMAND_START);
+}
+
 DWORD
 PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart)
 {
     WCHAR szPath[PAWGUARD_MAX_PATH] = L"";
     DWORD dwError = ERROR_NOT_FOUND;
     ULONGLONG Group = 0;
+    BOOL bEarly = FALSE;
     ULONG i;
 
     EnterCriticalSection(&DriverLock);
@@ -887,6 +1010,7 @@ PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart)
         if (Drivers[i].Id == Id && Drivers[i].State != PAWGUARD_DRIVER_PART)
         {
             Group = Drivers[i].Group;
+            bEarly = Drivers[i].bEarly;
             StringCchCopyW(szPath, _countof(szPath), Drivers[i].Path);
             dwError = ERROR_SUCCESS;
         }
@@ -911,7 +1035,10 @@ PgSetDriver(ULONGLONG Id, BOOL bAllow, PULONG pRestart)
     if (dwError == ERROR_SUCCESS)
     {
         SaveList();
-        *pRestart = bAllow ? StartDriver(szPath) : TRUE;
+        if (bAllow)
+            *pRestart = StartDriver(szPath) && !bEarly;
+        else
+            *pRestart = !bEarly || StartLater(szPath) ? 1 : 2;
     }
     return dwError;
 }
@@ -926,10 +1053,12 @@ PgSetDriverCheck(BOOL bOn)
 VOID
 PgTakeLoadedDrivers(VOID)
 {
-    STOCK Stock = { PAWGUARD_DRIVER_ALLOWED, TRUE };
+    STOCK Stock = { PAWGUARD_DRIVER_ALLOWED, TRUE, FALSE };
 
-    if (bUsable)
-        TakeLoaded(&Stock);
+    if (!bUsable)
+        return;
+    TakeLoaded(&Stock);
+    WalkServices(TakeBootService, &Stock);
 }
 
 BOOL
@@ -956,6 +1085,10 @@ DriverThread(PVOID Parameter)
         TakeStock();
         SaveList();
         InterlockedExchange(&bTakeAll, FALSE);
+    }
+    else
+    {
+        LookAtEarlyOnes();
     }
 
     do

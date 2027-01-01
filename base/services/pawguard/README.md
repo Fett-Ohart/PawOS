@@ -144,6 +144,10 @@ A driver has full power over the PC, the guard included. So a new one waits unti
   `sdk/include/reactos/drivers/pawguard/askdriver.h`. One question for a whole package. setupapi and newdev don't call it yet.
 - **"Allow it"** starts a driver without a device right away. One for a device starts with the next restart, and the card says so.
 - **Every answer** can be changed under "New drivers" in the window. That counts from the next restart.
+- **Some drivers start before the guard**, such as those for drives, and are never asked. At its own start the guard looks
+  through what is running. A card names an unknown one and says that it is running already. "Keep it out" makes it start
+  on demand only, so that it is turned away from the next restart on (the old value is kept as `PawGuardStart` in the
+  service's key). A device's driver, a file system or one that the loader starts stays in: the PC may need it to start.
 - **New virus lists** make the engines look again at all drivers that didn't come with PawOS. A find turns the driver away from
   then on, even if it was allowed.
 

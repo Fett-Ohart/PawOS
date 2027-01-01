@@ -52,6 +52,7 @@ typedef enum _ACTION
     ActDrivers,
     ActDriverCheck,
     ActDriverSwitch,
+    ActDriverRefuse,
     ActHome,
     ActFirewallOff,
     ActScannerOff,
@@ -726,6 +727,7 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
     static PAWGUARD_REPLY Reply;
     WCHAR szMaker[PAWGUARD_MAX_NAME], szSub[160];
     BOOL bIn;
+    UINT idState;
     ULONG Index;
     int y = 160, Shown = 0;
 
@@ -751,14 +753,21 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
             continue;
 
         bIn = Reply.Item.Level == PAWGUARD_DRIVER_ALLOWED;
+        idState = IDS_DRV_IS + min(Reply.Item.Level, PAWGUARD_DRIVER_BAD);
+        if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
+            idState = IDS_DRV_IS_EARLY;
+        else if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
+            idState = IDS_DRV_IS_STILL;
         AboutFile(Reply.Item.Path, L"CompanyName", szMaker, _countof(szMaker));
         StringCchPrintfW(szSub, _countof(szSub), szMaker[0] ? L"%s  \x00B7  %s" : L"%s",
-                         Words(IDS_DRV_IS + min(Reply.Item.Level, PAWGUARD_DRIVER_BAD), NULL, NULL), szMaker);
+                         Words(idState, NULL, NULL), szMaker);
         DrawPicture(Canvas, EDGE, y + 4, IDP_SCAN, 40);
         Say(Canvas, EDGE + 52, y + 5, 500, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 500, 18, szSub, FontText, bIn ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
         Button(pData, Canvas, WINDOW_CX - EDGE - 124, y + 9, 124, 28, Words(bIn ? IDS_DRV_KEEP : IDS_DRV_ALLOW, NULL, NULL),
                LookPlain, ActDriverSwitch, Index);
+        if (idState == IDS_DRV_IS_EARLY)
+            Button(pData, Canvas, WINDOW_CX - EDGE - 256, y + 9, 124, 28, Words(IDS_DRV_KEEP, NULL, NULL), LookPlain, ActDriverRefuse, Index);
         y += ROW_CY;
         Shown++;
     }
@@ -1217,6 +1226,11 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
             bOk = GuardCall(PawGuardGetDriver, Index, 0, NULL, &Reply) == ERROR_SUCCESS &&
                   GuardCall(PawGuardSetDriver, Reply.Item.Level != PAWGUARD_DRIVER_ALLOWED, Reply.Item.Id, NULL,
                             &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDriverRefuse:
+            bOk = GuardCall(PawGuardGetDriver, Index, 0, NULL, &Reply) == ERROR_SUCCESS &&
+                  GuardCall(PawGuardSetDriver, 0, Reply.Item.Id, NULL, &Reply) == ERROR_SUCCESS;
             break;
 
         case ActHome:

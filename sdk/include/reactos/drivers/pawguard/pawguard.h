@@ -134,10 +134,12 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardSetLessMemory,  /* Request.Value: 1 = leave part of the rules out. Kept for the next start. */
     PawGuardAskDriver,      /* Request.Path (Win32): a driver or a folder with a driver package. Reply.Item.Id: a ticket */
     PawGuardDriverAnswer,   /* Request.Id: the ticket. Reply.Value = PAWGUARD_ASK_. See askdriver.h */
-    PawGuardNextDriver,     /* Reply.Item: a driver to ask the user about. ERROR_NO_MORE_ITEMS */
-    PawGuardGetDriver,      /* Request.Value: index. Reply.Item: Level = PAWGUARD_DRIVER_, not the PART ones. ERROR_NO_MORE_ITEMS */
+    PawGuardNextDriver,     /* Reply.Item: a driver to ask the user about. Done = 1: it started before the guard,
+                               so it is running. ERROR_NO_MORE_ITEMS */
+    PawGuardGetDriver,      /* Request.Value: index. Reply.Item: Level = PAWGUARD_DRIVER_, not the PART ones. Done as above.
+                               ERROR_NO_MORE_ITEMS */
     PawGuardSetDriver,      /* Request.Id, Value: 1 = allow, 0 = keep out. Counts for all drivers of its package.
-                               Reply.Value: 1 = only after a restart */
+                               Reply.Value: 1 = only after a restart, 2 = it stays in, the PC may need it to start */
     PawGuardSetDriverCheck, /* Request.Value: 0 = let every driver in, 1 = ask. Kept for the next start. */
 } PAWGUARD_COMMAND;
 
