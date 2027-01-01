@@ -1,4 +1,4 @@
-# WebP and iPhone pictures
+# WebP, AVIF and iPhone pictures
 
 ## WebP: works
 
@@ -18,18 +18,33 @@ the file before it noticed that it couldn't write the format; now it looks first
 
 Not there: the notes in a WebP picture (camera, date, frame times) for programs that ask WIC for them directly.
 
-## iPhone pictures (HEIC): waiting for a decision
+## AVIF and iPhone pictures (HEIC): with the extras
 
-HEIC pictures are packed with HEVC, and HEVC is patented. The formats PawOS has on board are free to give away, this one
-isn't:
+PawOS reads both kinds of files, but the decoders for what's inside aren't part of it, because others claim patents on
+them. Whoever wants them ticks the box for proprietary extras in Setup or the Control Panel, or clicks the text in the
+picture viewer (Josh's decision, 2026-12-31: a box in the installer, "like everyone else does").
 
-- There are two patent pools (Access Advance, and the one Via LA started) and owners outside both. Nobody offers a paid-up reader for
-  everybody, the way Cisco does for H.264.
-- Access Advance said in 2016 that it wants no money for programs that people download onto a PC after buying it and that
-  do all the work on the ordinary processor. That's one pool of two, it doesn't cover a reader that is part of the system,
-  and it has conditions.
+| Pictures | Decoder | File in `%ProgramFiles%\PawOS Extras` | Who claims patents |
+| --- | --- | --- | --- |
+| AVIF (web) | dav1d (AV1), BSD | `dav1d.dll` | Its makers give theirs away. Dolby is suing over AV1; Nokia is said to claim the way the file is built |
+| HEIC (iPhone) | libde265 (HEVC), LGPL | `libde265-0.dll` and three helpers | Two patent pools (Access Advance, Via LA) and owners outside both |
 
-So PawOS ships no HEVC. What's there instead:
+- 32-bit programs use the files in the folder `x86` there.
+- `pawextra.exe` fetches the ready Windows files of the MSYS2 project from MSYS2's own servers and checks their
+  fingerprints. HEVC files never go onto a disc, a stick or our GitHub. That keeps us from handing them out; it is no
+  licence, and nobody offers a paid-up one for everybody the way Cisco does for H.264.
+- Nothing is registered. The system looks for the files each time it opens such a picture, so there's no restart, and
+  deleting the folder switches it off.
 
-- HEIC files have a name and an icon, and the picture viewer says what to do on the iPhone.
-- If a program adds a HEIC reader to WIC, GDI+ and with it the viewer, Paint and the rest use it by themselves.
+How it's built:
+
+- `sdk/lib/3rdparty/libavif`: understands the files, for HEIC as well (our change). Its README.pawos has the details.
+- `dll/win32/windowscodecs/heifformat.c`: the reader for all programs that ask WIC. It also crops, turns and mirrors as
+  the file says. Without the decoder it answers "component not found", like a Windows without the extension from its
+  store, and WIC goes on to a reader that another program may have added.
+- `dll/win32/gdiplus/image.c`: passes them on to programs that ask GDI+, with the times of moving AVIF pictures.
+- `dll/win32/shimgvw`: the text to click when the decoder is missing.
+
+Not there: HDR pictures look pale, because their brightness isn't adapted to the screen. Notes in the pictures (camera,
+date) aren't passed on. Moving HEIC pictures and the film of a Live Photo aren't read, only the still picture. The text in
+the viewer is only in English so far. The 32-bit decoders are a little older, MSYS2 stopped making new ones.

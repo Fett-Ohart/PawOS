@@ -169,6 +169,16 @@ static HRESULT find_decoder(IStream *pIStream, const GUID *pguidVendor,
 
         found = TRUE;
         res = IWICBitmapDecoder_Initialize(*decoder, pIStream, metadataOptions);
+#ifdef __REACTOS__
+        if (res == WINCODEC_ERR_COMPONENTNOTFOUND)
+        {
+            /* Our own HEIF reader without its decoder: a program may have brought another reader */
+            IWICBitmapDecoder_Release(*decoder);
+            *decoder = NULL;
+            found = FALSE;
+            goto next;
+        }
+#endif
         if (FAILED(res))
         {
             res_wine = IWICBitmapDecoder_QueryInterface(*decoder, &IID_IWICWineDecoder, (void **)&wine_decoder);
