@@ -3777,6 +3777,36 @@ NtMapViewOfSection(
     return Status;
 }
 
+/* Returns the file behind a view that may be written to, referenced. Not for programs and their DLLs. */
+static
+PFILE_OBJECT
+MiFileOfWritableView(
+    _In_ PEPROCESS Process,
+    _In_ PVOID BaseAddress)
+{
+    PFILE_OBJECT FileObject = NULL;
+    PMEMORY_AREA Area;
+    PMMVAD Vad;
+
+    MmLockAddressSpace(&Process->Vm);
+    Vad = MiLocateVad(&Process->VadRoot, BaseAddress);
+    if (Vad && !Vad->u.VadFlags.PrivateMemory && MI_IS_MEMORY_AREA_VAD(Vad) && MI_IS_ROSMM_VAD(Vad))
+    {
+        Area = (PMEMORY_AREA)Vad;
+        if (Area->Type == MEMORY_AREA_SECTION_VIEW && !Area->DeleteInProgress &&
+            Vad->u.VadFlags.VadType != VadImageMap &&
+            (Vad->u.VadFlags.Protection & MM_READWRITE) &&
+            Area->SectionData.Segment && !(*Area->SectionData.Segment->Flags & MM_PHYSICALMEMORY_SEGMENT))
+        {
+            FileObject = Area->SectionData.Segment->FileObject;
+            if (FileObject)
+                ObReferenceObject(FileObject);
+        }
+    }
+    MmUnlockAddressSpace(&Process->Vm);
+    return FileObject;
+}
+
 NTSTATUS
 NTAPI
 NtUnmapViewOfSection(IN HANDLE ProcessHandle,
@@ -3785,6 +3815,7 @@ NtUnmapViewOfSection(IN HANDLE ProcessHandle,
     PEPROCESS Process;
     NTSTATUS Status;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PFILE_OBJECT FileObject = NULL;
 
     /* Don't allowing mapping kernel views */
     if ((PreviousMode == UserMode) && (BaseAddress > MM_HIGHEST_USER_ADDRESS))
@@ -3802,8 +3833,18 @@ NtUnmapViewOfSection(IN HANDLE ProcessHandle,
                                        NULL);
     if (!NT_SUCCESS(Status)) return Status;
 
+    /* The file guard looks at documents that were written through memory */
+    if (PreviousMode != KernelMode)
+        FileObject = MiFileOfWritableView(Process, BaseAddress);
+
     /* Unmap the view */
     Status = MiUnmapViewOfSection(Process, BaseAddress, 0);
+
+    if (FileObject)
+    {
+        (VOID)IopAskFileWatch(PawFileUnmapped, FileObject, NULL, 0, NULL);
+        ObDereferenceObject(FileObject);
+    }
 
     /* Dereference the process and return status */
     ObDereferenceObject(Process);

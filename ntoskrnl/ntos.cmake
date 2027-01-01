@@ -150,6 +150,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/irq.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/pawpath.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/ramdisk.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/pawwatch.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/rawfs.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/remlock.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/symlink.c

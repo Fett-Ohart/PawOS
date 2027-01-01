@@ -62,6 +62,11 @@ PawGuardAskAboutDriver(
             dwError = ERROR_INVALID_DATA;
             break;
         }
+        else if (Reply->Error == ERROR_NOT_FOUND && Call->Command == PawGuardDriverAnswer)
+        {
+            /* Many others asked since then, and ours was forgotten */
+            Call->Command = PawGuardAskDriver;
+        }
         else if (Reply->Error != ERROR_SUCCESS)
         {
             dwError = Reply->Error;

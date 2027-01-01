@@ -125,6 +125,7 @@ typedef enum _EVENT_KIND
     EventLocked,
     EventStopped,
     EventBark,
+    EventHeld,                      /* a program that scrambled documents */
     EventDriver,
 } EVENT_KIND;
 

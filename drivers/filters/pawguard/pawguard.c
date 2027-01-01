@@ -7,9 +7,7 @@
  * start as if there were no guard: a broken guard must never lock the user out of the PC.
  */
 
-#include <ntifs.h>
-#include <drivers/pawguard/pawgate.h>
-#include <drivers/pawguard/pawguard.h>
+#include "pg.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -36,7 +34,6 @@ ZwQueryInformationProcess(
 #define PROCESS_QUERY_INFORMATION   0x0400
 #endif
 
-#define PG_TAG              'drGP'
 #define PG_ANSWER_SECONDS   20
 
 /* Lives on the stack of the thread that wants to load the file. The lock protects it,
@@ -75,6 +72,12 @@ static LIST_ENTRY PgStarts;
 static ULONG PgStartCount;
 static ULONG PgDogHandles;
 static KSEMAPHORE PgStartWork;
+
+BOOLEAN
+PgIsChecker(VOID)
+{
+    return PsGetCurrentProcess() == PgChecker;
+}
 
 /* THE DOOR *******************************************************************/
 
@@ -410,7 +413,6 @@ PgRead(
 
 /* THE GUARD DOG'S SIDE *******************************************************/
 
-static
 VOID
 PgGetProcessPath(
     _In_ PEPROCESS Process,
@@ -518,7 +520,7 @@ PgNextStart(
     ExAcquireFastMutex(&PgLock);
     if (Handle->FsContext2 == NULL)
     {
-        Handle->FsContext2 = Handle;
+        Handle->FsContext2 = Handle;    /* watch.c puts something else there */
         PgDogHandles++;
     }
     ExReleaseFastMutex(&PgLock);
@@ -547,7 +549,7 @@ PgDogSignOff(
     PPG_START Start;
 
     ExAcquireFastMutex(&PgLock);
-    if (Handle->FsContext2 != NULL)
+    if (Handle->FsContext2 == Handle)
     {
         Handle->FsContext2 = NULL;
         Last = --PgDogHandles == 0;
@@ -586,6 +588,7 @@ PgDispatch(
         case IRP_MJ_CLEANUP:
             PgSignOff(IrpSp->FileObject);
             PgDogSignOff(IrpSp->FileObject);
+            PwSignOff(IrpSp->FileObject);
             break;
 
         case IRP_MJ_DEVICE_CONTROL:
@@ -623,6 +626,20 @@ PgDispatch(
                         Status = PgNextStart(IrpSp->FileObject, Buffer, &Information);
                     break;
 
+                case IOCTL_PAWGUARD_NEXT_HELD:
+                    if (OutLength < sizeof(PAWGUARD_HELD))
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    else
+                        Status = PwNextHeld(IrpSp->FileObject, Buffer, &Information);
+                    break;
+
+                case IOCTL_PAWGUARD_ANSWER_HELD:
+                    if (InLength < sizeof(PAWGUARD_ANSWER))
+                        Status = STATUS_INVALID_PARAMETER;
+                    else
+                        Status = PwAnswerHeld(Buffer);
+                    break;
+
                 case IOCTL_PAWGUARD_GET_COUNTS:
                     if (OutLength < sizeof(PAWGUARD_COUNTS))
                     {
@@ -632,6 +649,7 @@ PgDispatch(
                     ExAcquireFastMutex(&PgLock);
                     *(PPAWGUARD_COUNTS)Buffer = PgCounts;
                     ExReleaseFastMutex(&PgLock);
+                    ((PPAWGUARD_COUNTS)Buffer)->Scrambled = PwCount();
                     Information = sizeof(PAWGUARD_COUNTS);
                     break;
 
@@ -754,6 +772,8 @@ DriverEntry(
     Status = PsSetCreateProcessNotifyRoutine(PgProcessNotify, FALSE);
     if (!NT_SUCCESS(Status))
         DPRINT1("The guard dog can't hear programs start, status 0x%08lx\n", Status);
+
+    PwInit();
 
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;

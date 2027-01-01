@@ -61,6 +61,32 @@ static
 VOID
 AddCard(const CARD *Card)
 {
+    ULONG First = bShown ? 1 : 0;
+    ULONG i;
+
+    /* Another installer asks about the same driver while its card is still there: one answer is for both */
+    for (i = 0; Card->DriverId && i < CardCount; i++)
+    {
+        if (Cards[i].DriverId == Card->DriverId)
+            return;
+    }
+
+    /* A program that is held can't wait behind the others. The question comes again when nobody answers it for long. */
+    if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
+    {
+        for (i = 0; i < CardCount; i++)
+        {
+            if (Cards[i].Bark == PAWGUARD_BARK_SCRAMBLE && Cards[i].BarkId == Card->BarkId)
+                return;
+        }
+        if (CardCount == MAX_CARDS)
+            CardCount--;
+        MoveMemory(Cards + First + 1, Cards + First, (CardCount - First) * sizeof(Cards[0]));
+        Cards[First] = *Card;
+        CardCount++;
+        return;
+    }
+
     /* When too many come at once, the window has them all */
     if (CardCount < MAX_CARDS)
         Cards[CardCount++] = *Card;
@@ -94,13 +120,22 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     PCWSTR Title, Sub;
     int y = CARD_PAD, cy;
 
-    if (Card->DriverId)
+    if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
     {
-        Title = Words(IDS_DRV_CARD, FileName(Card->Path), NULL);
+        WCHAR szFiles[16];
+
+        StringCchPrintfW(szFiles, _countof(szFiles), L"%lu", Card->Done);
+        Title = Words(IDS_HELD, FileName(Card->Path), NULL);
+        Sub = Card->bFailed ? Words(IDS_FAILED, NULL, NULL) : Words(IDS_HELD_SUB, szFiles, Card->Name);
+    }
+    else if (Card->DriverId)
+    {
+        Title = Words(Card->Done & PAWGUARD_TAKEN_BACK ? IDS_DRV_CARD_BACK : IDS_DRV_CARD, FileName(Card->Path), NULL);
         Sub = Card->bFailed ? Words(IDS_FAILED, NULL, NULL) :
               Card->idDone ? Words(Card->idDone, NULL, NULL) :
               Card->bMisused ? Words(IDS_DRV_CARD_MISUSED, NULL, NULL) :
-              Card->Done ? Words(IDS_DRV_CARD_EARLY, NULL, NULL) :
+              Card->Done & PAWGUARD_TAKEN_BACK ? Words(IDS_DRV_CARD_TAKEN_BACK, NULL, NULL) :
+              Card->Done & PAWGUARD_EARLY ? Words(IDS_DRV_CARD_EARLY, NULL, NULL) :
               Words(Card->Name[0] ? IDS_DRV_CARD_BY : IDS_DRV_CARD_ANON, Card->Name, NULL);
     }
     else if (Card->Bark == PAWGUARD_BARK_SIGNED)
@@ -131,12 +166,16 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     SpotCount = 0;
     if (bDraw)
     {
-        if (Card->DriverId || Card->Bark || Card->idWhy)
+        if (Card->Bark == PAWGUARD_BARK_SCRAMBLE)
+            DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, 0);
+        else if (Card->DriverId || Card->Bark || Card->idWhy)
             DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->DriverId || Card->Bark == PAWGUARD_BARK_SIGNED ? IDP_SCAN :
                         Card->Bark ? IDP_DOG : IDP_APP, 44);
         else
             DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, SlideStep > 0 ? 0 : MovieFrame(dwArrived));
-        CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
+        /* Without an answer that program could never save a document again */
+        if (Card->Bark != PAWGUARD_BARK_SCRAMBLE)
+            CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
     }
     cy = WordsHeight(Canvas->hdc, cxText, Title, FontHead);
     if (bDraw)
@@ -210,13 +249,14 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     else if (Card->Bark)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
+        BOOL bHeld = Card->Bark == PAWGUARD_BARK_SCRAMBLE;
         BOOL bFine = Card->Bark == PAWGUARD_BARK_SIGNED; /* then the likely answer is the other one */
-        UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM || Card->Bark == PAWGUARD_BARK_SIGNED ? IDS_BARK_LOCK :
+        UINT idStop = bHeld ? IDS_HELD_STOP : Card->Bark <= PAWGUARD_BARK_SYSTEM || bFine ? IDS_BARK_LOCK :
                       Card->Bark == PAWGUARD_BARK_AUTOSTART ? IDS_BARK_TAKE_OUT : IDS_BARK_CLOSE;
 
         if (bDraw)
         {
-            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_BARK_FINE, bFine ? LookMain : LookPlain, CardFine);
+            CardButton(Canvas, CARD_PAD, y, cx, 34, bHeld ? IDS_HELD_MINE : IDS_BARK_FINE, bFine ? LookMain : LookPlain, CardFine);
             CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, idStop, bFine ? LookPlain : LookMain, CardStopIt);
         }
         y += 34;
@@ -390,7 +430,7 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
             Cards[0].idDone = 0;
             if (dwError == ERROR_SUCCESS && Action == CardAllow && Reply.Value)
                 Cards[0].idDone = IDS_DRV_CARD_DONE;
-            else if (dwError == ERROR_SUCCESS && Action == CardRefuse && Cards[0].Done)
+            else if (dwError == ERROR_SUCCESS && Action == CardRefuse && (Cards[0].Done & PAWGUARD_EARLY))
                 Cards[0].idDone = Reply.Value == 2 ? IDS_DRV_CARD_STAYS : IDS_DRV_CARD_LATER;
             if (Cards[0].bFailed || Cards[0].idDone)
             {
@@ -449,12 +489,13 @@ Listen(VOID)
     {
         BOOL bTool = Reply.Item.Level == PAWGUARD_BARK_DOCUMENT || Reply.Item.Level == PAWGUARD_BARK_HABIT;
 
-        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_SIGNED)
+        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_SCRAMBLE)
             continue;
-        NoteEvent(EventBark, Reply.Item.Level, Reply.Item.Name, bTool ? Reply.Item.Name : Reply.Item.Path);
+        NoteEvent(Reply.Item.Level == PAWGUARD_BARK_SCRAMBLE ? EventHeld : EventBark, Reply.Item.Level, Reply.Item.Name, bTool ? Reply.Item.Name : Reply.Item.Path);
         ZeroMemory(&Card, sizeof(Card));
         Card.Bark = Reply.Item.Level;
         Card.BarkId = Reply.Item.Id;
+        Card.Done = Reply.Item.Done;
         StringCchCopyW(Card.Name, _countof(Card.Name), Reply.Item.Name);
         StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
         AddCard(&Card);

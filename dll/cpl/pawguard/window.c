@@ -439,6 +439,11 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Title = Words(IDS_EV_BARK, Name, NULL);
             Sub = Words(IDS_EV_BARK_SUB + Event->Bark, NULL, NULL);
         }
+        else if (Event->Kind == EventHeld)
+        {
+            Title = Words(IDS_EV_HELD, Name, NULL);
+            Sub = Words(IDS_EV_HELD_SUB, NULL, NULL);
+        }
         else if (Event->Kind == EventDriver)
         {
             Title = Words(IDS_EV_DRIVER, Name, NULL);
@@ -798,9 +803,9 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
 
         bIn = Reply.Item.Level == PAWGUARD_DRIVER_ALLOWED;
         idState = IDS_DRV_IS + min(Reply.Item.Level, PAWGUARD_DRIVER_BAD);
-        if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
+        if ((Reply.Item.Done & PAWGUARD_EARLY) && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
             idState = IDS_DRV_IS_EARLY;
-        else if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
+        else if ((Reply.Item.Done & PAWGUARD_EARLY) && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
             idState = IDS_DRV_IS_STILL;
         AboutFile(Reply.Item.Path, L"CompanyName", szMaker, _countof(szMaker));
         StringCchPrintfW(szSub, _countof(szSub), szMaker[0] ? L"%s  \x00B7  %s" : L"%s",
