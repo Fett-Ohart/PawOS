@@ -1206,7 +1206,7 @@ PataPollingTimerDpc(
 {
     PCHANNEL_DATA_PATA ChanData = DeferredContext;
     KIRQL OldIrql;
-    BOOLEAN IsRequestCompleted;
+    BOOLEAN IsPollNeeded;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
@@ -1217,15 +1217,26 @@ PataPollingTimerDpc(
     if (!(ChanData->ActiveSlotsBitmap & (1 << PATA_CHANNEL_SLOT)) ||
         (ChanData->CommandFlags & CMD_FLAG_AWAIT_INTERRUPT))
     {
-        IsRequestCompleted = FALSE;
+        /* The command has been aborted (timeout, reset), there is nothing left to poll for */
+        IsPollNeeded = FALSE;
     }
     else
     {
-        IsRequestCompleted = PataPoll(ChanData);
+        IsPollNeeded = !PataPoll(ChanData);
     }
 
     KeReleaseInterruptSpinLock(ChanData->InterruptObject, OldIrql);
 
-    if (!IsRequestCompleted)
-        KeInsertQueueDpc(&ChanData->PollingTimerDpc, NULL, NULL);
+    /*
+     * Retry on the next clock tick. A DPC that queues itself again never lets
+     * its processor return to the threads, and one of these is the port thread
+     * that has to handle the timeout of a device that doesn't answer.
+     */
+    if (IsPollNeeded)
+    {
+        LARGE_INTEGER DueTime;
+
+        DueTime.QuadPart = -10000LL; // 1 ms
+        KeSetTimer(&ChanData->PollingTimer, DueTime, &ChanData->PollingTimerDpc);
+    }
 }

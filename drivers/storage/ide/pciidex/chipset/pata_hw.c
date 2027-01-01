@@ -102,7 +102,7 @@ PataResetChannel(
     _In_ PVOID ChannelContext)
 {
     PCHANNEL_DATA_PATA ChanData = ChannelContext;
-    ULONG i, DeviceNumber, DeviceCount, DeviceBitmap = 0;
+    ULONG i, BusyTime, DeviceNumber, DeviceCount, DeviceBitmap = 0;
 
     ChanData->IsPollingActive = FALSE;
 
@@ -182,8 +182,13 @@ PataResetChannel(
             }
         }
 
-        /* Now wait for busy to clear */
-        for (i = 0; i < ATA_TIME_BUSY_RESET; ++i)
+        /*
+         * Now wait for busy to clear. The drives of a channel reset at the same time
+         * and get the full time once. If one of them stays busy after that,
+         * don't let the next attempts hold up the system start for minutes.
+         */
+        BusyTime = (ChanData->StuckBusyBitmap != 0) ? ATA_TIME_BUSY_RESET_RETRY : ATA_TIME_BUSY_RESET;
+        for (i = 0; i < BusyTime; ++i)
         {
             IdeStatus = ChanData->ReadStatus(ChanData);
             if (IdeStatus == 0xFF)
@@ -197,11 +202,13 @@ PataResetChannel(
 
         if (IdeStatus & IDE_STATUS_BUSY)
         {
+            ChanData->StuckBusyBitmap |= 1 << DeviceNumber;
             ERR("CH %lu: Failed to reset device %lu, status %02x\n",
                 ChanData->Channel, DeviceNumber, IdeStatus);
         }
         else
         {
+            ChanData->StuckBusyBitmap &= ~(1 << DeviceNumber);
             INFO("CH %lu: Device %lu online with status %02x\n",
                  ChanData->Channel, DeviceNumber, IdeStatus);
         }
