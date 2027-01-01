@@ -184,6 +184,8 @@ static unsigned int type_memsize(ITypeInfo *typeinfo, TYPEDESC *desc, unsigned i
     case VT_PTR:
     case VT_UNKNOWN:
     case VT_DISPATCH:
+    case VT_LPSTR:
+    case VT_LPWSTR:
         size = align = sizeof(void *);
         break;
     case VT_VARIANT:
@@ -257,6 +259,8 @@ static unsigned char get_struct_member_fc(ITypeInfo *typeinfo, TYPEDESC *tdesc)
     {
     case VT_BSTR:
     case VT_SAFEARRAY:
+    case VT_LPSTR:
+    case VT_LPWSTR:
         return (sizeof(void *) == 4) ? FC_PSTRUCT : FC_BOGUS_STRUCT;
     case VT_CY:
         return FC_STRUCT;
@@ -378,6 +382,8 @@ static BOOL type_is_non_iface_pointer(ITypeInfo *typeinfo, TYPEDESC *desc)
 {
     if (desc->vt == VT_PTR)
         return !type_pointer_is_iface(typeinfo, desc->lptdesc);
+    else if (desc->vt == VT_LPSTR || desc->vt == VT_LPWSTR)
+        return TRUE;
     else if (desc->vt == VT_USERDEFINED)
     {
         ITypeInfo *refinfo;
@@ -445,7 +451,8 @@ static void write_simple_struct_tfs(ITypeInfo *typeinfo, unsigned char *str,
 
 static BOOL type_needs_pointer_deref(ITypeInfo *typeinfo, TYPEDESC *desc)
 {
-    if (desc->vt == VT_PTR || desc->vt == VT_UNKNOWN || desc->vt == VT_DISPATCH)
+    if (desc->vt == VT_PTR || desc->vt == VT_UNKNOWN || desc->vt == VT_DISPATCH ||
+            desc->vt == VT_LPSTR || desc->vt == VT_LPWSTR)
         return TRUE;
     else if (desc->vt == VT_USERDEFINED)
     {
@@ -468,12 +475,27 @@ static BOOL type_needs_pointer_deref(ITypeInfo *typeinfo, TYPEDESC *desc)
         return FALSE;
 }
 
+/* strings are pointers that may be NULL */
+static size_t write_string_tfs(unsigned char *str, size_t *len, VARTYPE vt)
+{
+    size_t off = *len;
+
+    WRITE_CHAR(str, *len, FC_UP);
+    WRITE_CHAR(str, *len, FC_SIMPLE_POINTER);
+    WRITE_CHAR(str, *len, vt == VT_LPWSTR ? FC_C_WSTRING : FC_C_CSTRING);
+    WRITE_CHAR(str, *len, FC_PAD);
+
+    return off;
+}
+
 static void write_complex_struct_pointer_layout(ITypeInfo *typeinfo,
         TYPEDESC *desc, unsigned char *str, size_t *len)
 {
     unsigned char basetype;
 
-    if (desc->vt == VT_PTR && !type_pointer_is_iface(typeinfo, desc->lptdesc))
+    if (desc->vt == VT_LPSTR || desc->vt == VT_LPWSTR)
+        write_string_tfs(str, len, desc->vt);
+    else if (desc->vt == VT_PTR && !type_pointer_is_iface(typeinfo, desc->lptdesc))
     {
         WRITE_CHAR(str, *len, FC_UP);
         if ((basetype = get_basetype(typeinfo, desc->lptdesc)))
@@ -777,7 +799,8 @@ static size_t write_pointer_tfs(ITypeInfo *typeinfo, unsigned char *str,
         ref = write_type_tfs(typeinfo, str, len, desc, FALSE, FALSE);
 
         if (onstack) flags |= FC_ALLOCED_ON_STACK;
-        if (desc->vt == VT_PTR || desc->vt == VT_UNKNOWN || desc->vt == VT_DISPATCH)
+        if (desc->vt == VT_PTR || desc->vt == VT_UNKNOWN || desc->vt == VT_DISPATCH ||
+                desc->vt == VT_LPSTR || desc->vt == VT_LPWSTR)
             flags |= FC_POINTER_DEREF;
 
         off = *len;
@@ -807,6 +830,9 @@ static size_t write_type_tfs(ITypeInfo *typeinfo, unsigned char *str,
     {
     case VT_PTR:
         return write_pointer_tfs(typeinfo, str, len, desc->lptdesc, toplevel, onstack);
+    case VT_LPSTR:
+    case VT_LPWSTR:
+        return write_string_tfs(str, len, desc->vt);
     case VT_CARRAY:
         return write_array_tfs(typeinfo, str, len, desc->lpadesc);
     case VT_USERDEFINED:
@@ -1019,6 +1045,8 @@ static HRESULT get_param_info(ITypeInfo *typeinfo, TYPEDESC *tdesc, int is_in,
     case VT_UNKNOWN:
     case VT_DISPATCH:
     case VT_CARRAY:
+    case VT_LPSTR:
+    case VT_LPWSTR:
         *flags |= MustFree;
         break;
     case VT_PTR:
