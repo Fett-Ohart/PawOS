@@ -653,6 +653,37 @@ ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage)
 
 
 PSERVICE
+ScmGetServiceEntryByStatusHandle(DWORD dwStatusHandle)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE CurrentService, Service = NULL;
+
+    if (dwStatusHandle == 0)
+        return NULL;
+
+    ScmLockDatabaseShared();
+
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
+    {
+        CurrentService = CONTAINING_RECORD(ServiceEntry,
+                                           SERVICE,
+                                           ServiceListEntry);
+        if (CurrentService->dwResumeCount == dwStatusHandle)
+        {
+            Service = CurrentService;
+            break;
+        }
+    }
+
+    ScmUnlockDatabase();
+
+    return Service;
+}
+
+
+PSERVICE
 ScmGetServiceEntryByName(LPCWSTR lpServiceName)
 {
     PLIST_ENTRY ServiceEntry;
@@ -1958,7 +1989,7 @@ Quit:
                                Service->lpServiceName,
                                (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
                                   ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
-                               (SERVICE_STATUS_HANDLE)Service,
+                               ScmGetStatusHandle(Service),
                                Service->dwServiceTag,
                                argc, argv);
 }
@@ -2354,7 +2385,7 @@ ScmAutoShutdownServices(VOID)
             ScmControlService(CurrentService->lpImage->hControlPipe,
                               CurrentService->lpServiceName,
                               SERVICE_CONTROL_SHUTDOWN,
-                              (SERVICE_STATUS_HANDLE)CurrentService);
+                              ScmGetStatusHandle(CurrentService));
         }
 
         ServiceEntry = ServiceEntry->Flink;
