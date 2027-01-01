@@ -482,50 +482,48 @@ AddListViewItems(HWND hwndDlg, PBACKGROUND_DATA pData)
                 }
             }
 
-            if (!SHGetFileInfoW(wallpaperFilename, 0, &sfi, sizeof(sfi),
-                                SHGFI_ICON | SHGFI_SMALLICON | SHGFI_DISPLAYNAME))
+            /* Is its file gone? Then it isn't in the list, but all the others are */
+            if (SHGetFileInfoW(wallpaperFilename, 0, &sfi, sizeof(sfi),
+                               SHGFI_ICON | SHGFI_SMALLICON | SHGFI_DISPLAYNAME))
             {
-                RegCloseKey(regKey);
-                return;
+                sfi.iIcon = ImageList_AddIcon(himl, sfi.hIcon);
+                DestroyIcon(sfi.hIcon);
+
+                backgroundItem = &pData->backgroundItems[pData->listViewItemCount];
+                backgroundItem->bWallpaper = TRUE;
+
+                hr = StringCbCopy(backgroundItem->szDisplayName, sizeof(backgroundItem->szDisplayName), sfi.szDisplayName);
+                if (FAILED(hr))
+                {
+                    RegCloseKey(regKey);
+                    return;
+                }
+
+                PathRemoveExtension(backgroundItem->szDisplayName);
+
+                hr = StringCbCopy(backgroundItem->szFilename, sizeof(backgroundItem->szFilename), wallpaperFilename);
+                if (FAILED(hr))
+                {
+                    RegCloseKey(regKey);
+                    return;
+                }
+
+                ZeroMemory(&listItem, sizeof(listItem));
+                listItem.mask       = LVIF_TEXT | LVIF_PARAM | LVIF_STATE | LVIF_IMAGE;
+                listItem.state      = 0;
+                listItem.pszText    = backgroundItem->szDisplayName;
+                listItem.iImage     = sfi.iIcon;
+                listItem.iItem      = pData->listViewItemCount;
+                listItem.lParam     = pData->listViewItemCount;
+                (void)ListView_InsertItem(hwndBackgroundList, &listItem);
+
+                ListView_SetItemState(hwndBackgroundList,
+                                      pData->listViewItemCount,
+                                      LVIS_SELECTED,
+                                      LVIS_SELECTED);
+                i++;
+                pData->listViewItemCount++;
             }
-
-            sfi.iIcon = ImageList_AddIcon(himl, sfi.hIcon);
-            DestroyIcon(sfi.hIcon);
-
-            backgroundItem = &pData->backgroundItems[pData->listViewItemCount];
-            backgroundItem->bWallpaper = TRUE;
-
-            hr = StringCbCopy(backgroundItem->szDisplayName, sizeof(backgroundItem->szDisplayName), sfi.szDisplayName);
-            if (FAILED(hr))
-            {
-                RegCloseKey(regKey);
-                return;
-            }
-
-            PathRemoveExtension(backgroundItem->szDisplayName);
-
-            hr = StringCbCopy(backgroundItem->szFilename, sizeof(backgroundItem->szFilename), wallpaperFilename);
-            if (FAILED(hr))
-            {
-                RegCloseKey(regKey);
-                return;
-            }
-
-            ZeroMemory(&listItem, sizeof(listItem));
-            listItem.mask       = LVIF_TEXT | LVIF_PARAM | LVIF_STATE | LVIF_IMAGE;
-            listItem.state      = 0;
-            listItem.pszText    = backgroundItem->szDisplayName;
-            listItem.iImage     = sfi.iIcon;
-            listItem.iItem      = pData->listViewItemCount;
-            listItem.lParam     = pData->listViewItemCount;
-            (void)ListView_InsertItem(hwndBackgroundList, &listItem);
-
-            ListView_SetItemState(hwndBackgroundList,
-                                  pData->listViewItemCount,
-                                  LVIS_SELECTED,
-                                  LVIS_SELECTED);
-            i++;
-            pData->listViewItemCount++;
         }
 
         RegCloseKey(regKey);

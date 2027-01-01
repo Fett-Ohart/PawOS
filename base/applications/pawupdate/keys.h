@@ -1,13 +1,13 @@
 /*
  * The public keys that updates may be signed with, from: python3 media/pawos/update/make_update.py show KEY.pem
  *
- * Two of them: the one in use, and a spare that lies somewhere else and only comes out when the first one is lost or
- * stolen. The secret halves never go into this repository, a log, a chat or a shared folder.
+ * One key since PawOS 1.0. A spare that lies somewhere else can be added as a second line, for when the first one is
+ * lost or stolen. The secret halves never go into this repository, a log, a chat or a shared folder.
  *
- * There is no key yet, so this PawOS believes no update at all. For tests: cmake -DPAWOS_UPDATE_TEST_KEY=<128 digits>
+ * An empty list means that PawOS believes no update at all. For tests: cmake -DPAWOS_UPDATE_TEST_KEY=<128 digits>
  */
 
 #pragma once
 
 /* { { 0x12, 0x34, ... } }, one line for each key */
-#define PAWOS_UPDATE_KEYS
+#define PAWOS_UPDATE_KEYS { { 0xb3, 0x7f, 0x02, 0xd4, 0xbd, 0xd9, 0x69, 0xdd, 0xab, 0x8b, 0xa9, 0x3b, 0x81, 0xac, 0x08, 0x5a, 0x49, 0x50, 0x7e, 0xf5, 0x17, 0x49, 0x57, 0xf4, 0xf0, 0xc7, 0x82, 0x37, 0x03, 0x18, 0x95, 0xee, 0x7c, 0x17, 0xc8, 0x64, 0xd4, 0x01, 0xcc, 0x01, 0x9b, 0x4d, 0xc4, 0xdd, 0xb5, 0x6d, 0xb2, 0x1c, 0x3e, 0x67, 0xe8, 0xfb, 0x74, 0x24, 0x88, 0x2e, 0x2e, 0xe5, 0xfc, 0xa6, 0x68, 0x76, 0x3a, 0xa5 } },
