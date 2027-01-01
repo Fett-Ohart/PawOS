@@ -30,6 +30,10 @@ static int protect; /* "PawNet" protects management frames too, as WPA2 may */
 module_param(protect, int, 0);
 static int spoof; /* every so many seconds somebody else tells the guest to leave, in the access point's name */
 module_param(spoof, int, 0);
+static int steer; /* "PawNet" is on channel 6 too, louder, and throws everybody out after so many seconds, as routers do that want their guests on 5 GHz */
+module_param(steer, int, 0);
+static int quiet; /* "PawNet" on channel 36 is far away: -78 dBm */
+module_param(quiet, int, 0);
 static int fall; /* crashes on purpose while starting, to test that such a driver steps aside (core/guard_nt.c) */
 module_param(fall, int, 0);
 
@@ -57,12 +61,13 @@ struct ap {
 	u8 nonce[32], gtk[16];
 	int gtk_index;
 	u64 counter, sent, heard, gsent;
-	unsigned long rekey_at;
+	unsigned long rekey_at, steer_at;
+	int kicks;
 };
 struct radio {
 	struct ieee80211_hw *hw;
 	struct pci_dev *pci;
-	struct ap ap[3];
+	struct ap ap[4];
 	struct sk_buff_head air;
 	struct work_struct listen;
 	struct delayed_work beacon;
@@ -82,11 +87,11 @@ static void shout(struct radio *r, struct ap *a, struct sk_buff *s)
 {
 	struct ieee80211_rx_status *st = IEEE80211_SKB_RXCB(s);
 	struct ieee80211_channel *now = r->hw->conf.chandef.chan;
-	if (!r->on || !now || now->center_freq != a->mhz || (lose && get_random_u32() % 100 < lose)) { kfree_skb(s); return; }
+	if (!r->on || !a->mhz || !now || now->center_freq != a->mhz || (lose && get_random_u32() % 100 < lose)) { kfree_skb(s); return; }
 	memset(st, 0, sizeof(*st));
 	st->freq = a->mhz;
 	st->band = a->five ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
-	st->signal = a->five ? -48 : -61;
+	st->signal = a == &r->ap[3] ? -22 : a == &r->ap[1] && quiet ? -78 : a->five ? -48 : -61;
 	st->rate_idx = 0;
 	skb_queue_tail(&r->heard, s);
 	iowrite32(1, r->regs + 0x60);
@@ -274,6 +279,7 @@ static void hear_eapol(struct radio *r, struct ap *a, struct eapol_key *k, int n
 		a->sent = a->heard = 0;
 		a->rekey_at = jiffies + rekey * HZ;
 		a->spoof_at = jiffies + spoof * HZ;
+		a->steer_at = jiffies + (a->kicks ? HZ / 2 : steer * HZ);
 		printk("pretend: %s: the guest is in, everything encrypted from here\n", a->name);
 	}
 }
@@ -478,12 +484,20 @@ static void beacon(struct work_struct *w)
 	int i;
 	for (i = 0; i < ARRAY_SIZE(r->ap); i++) {
 		struct ap *a = &r->ap[i];
+		if (!a->mhz) continue;
 		introduce(r, a, (const u8 *)"\xff\xff\xff\xff\xff\xff", false);
 		if (spoof && a->ptk_on && time_after(jiffies, a->spoof_at)) {
 			struct sk_buff *s;
 			struct ieee80211_mgmt *m = letter(a, a->guest, IEEE80211_STYPE_DEAUTH, &s);
 			a->spoof_at = jiffies + spoof * HZ;
 			if (m) { skb_put_zero(s, 2); m->u.deauth.reason_code = cpu_to_le16(3); shout(r, a, s); printk("pretend: somebody tells the guest to leave\n"); }
+		}
+		if (a == &r->ap[3] && a->ptk_on && time_after(jiffies, a->steer_at)) {
+			struct sk_buff *s;
+			struct ieee80211_mgmt *m = letter(a, a->guest, IEEE80211_STYPE_DEAUTH, &s);
+			a->in = a->port = a->ptk_on = false;
+			a->kicks++;
+			if (m) { skb_put_zero(s, 2); m->u.deauth.reason_code = cpu_to_le16(2); shout(r, a, s); printk("pretend: %s on channel 6 throws the guest out, time %d\n", a->name, a->kicks); }
 		}
 		if (rekey && a->ptk_on && time_after(jiffies, a->rekey_at)) { /* the new key travels under the old one */
 			a->rekey_at = jiffies + rekey * HZ;
@@ -570,6 +584,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	if (protect) { r->ap[1].protect = true; rsn[20] = BIT(7); get_random_bytes(r->ap[1].igtk, 16); }
 	wpa_password(password, r->ap[1].name, 6, r->ap[1].pmk);
 	get_random_bytes(r->ap[1].gtk, 16);
+	if (steer) { r->ap[3] = r->ap[1]; r->ap[3].five = false; r->ap[3].mhz = 2437; r->ap[3].mac[5] = 4; }
 	r->ccm = crypto_alloc_aead("ccm(aes)", 0, 0);
 	if (IS_ERR(r->ccm)) { ieee80211_free_hw(hw); return PTR_ERR(r->ccm); }
 	crypto_aead_setauthsize(r->ccm, 8);
