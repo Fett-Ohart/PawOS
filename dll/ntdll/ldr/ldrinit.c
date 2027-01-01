@@ -2147,6 +2147,36 @@ LdrpInitializeDotLocalSupport(PRTL_USER_PROCESS_PARAMETERS ProcessParameters)
 }
 
 
+#ifdef _M_AMD64
+/*
+ * The 32-bit ones begin with a jump to mscoree.dll's _CorExeMain; the 64-bit ones leave their
+ * entry point empty and count on the loader to go there. mscoree also is who asks the user
+ * whether to fetch .NET when it's missing.
+ */
+static
+VOID
+LdrpStartWithDotNet(
+    _Inout_ PCONTEXT Context)
+{
+    static UNICODE_STRING MscoreeName = RTL_CONSTANT_STRING(L"mscoree.dll");
+    static ANSI_STRING CorExeMainName = RTL_CONSTANT_STRING("_CorExeMain");
+    PVOID Mscoree, CorExeMain;
+    NTSTATUS Status;
+
+    Status = LdrLoadDll(NULL, NULL, &MscoreeName, &Mscoree);
+    if (NT_SUCCESS(Status))
+        Status = LdrGetProcedureAddress(Mscoree, &CorExeMainName, 0, &CorExeMain);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("LDR: No .NET for this program, Status=0x%08lx\n", Status);
+        return;
+    }
+
+    /* The first argument of the process' startup routine */
+    Context->Rcx = (ULONG_PTR)CorExeMain;
+}
+#endif
+
 NTSTATUS
 NTAPI
 LdrpInitializeProcess(IN PCONTEXT Context,
@@ -2747,12 +2777,6 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     }
 
-    if (IsDotNetImage)
-    {
-        /* FIXME */
-        DPRINT1("We don't support .NET applications yet\n");
-    }
-
     if (NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI ||
         NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI)
     {
@@ -2979,6 +3003,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
                 Status);
         return Status;
     }
+
+#ifdef _M_AMD64
+    /* A 64-bit .NET program has no code of its own to start at, .NET starts it */
+    if (IsDotNetImage && Context && !NtHeader->OptionalHeader.AddressOfEntryPoint)
+        LdrpStartWithDotNet(Context);
+#endif
 
     /* Notify Shim Engine */
     if (g_ShimsEnabled)
