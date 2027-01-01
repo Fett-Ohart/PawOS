@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Puts player.ico and reader.ico together from the system's own 3D pictures (media/pawos/icons/art). Needs Pillow."""
+"""Puts player.ico, reader.ico and snap.ico together from the system's own 3D pictures (media/pawos/icons/art). Needs Pillow."""
 from PIL import Image, ImageDraw, ImageFont
 import os
 
@@ -27,6 +27,6 @@ def reader():
     im.alpha_composite(tag.rotate(-3, Image.BICUBIC, center=(512, 720)))
     return im
 
-for name, im in (('player', art('film')), ('reader', reader())):
+for name, im in (('player', art('film')), ('reader', reader()), ('snap', art('camera'))):
     im.resize((256, 256), Image.LANCZOS).save(os.path.join(HERE, name + '.ico'),
         sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)], bitmap_format='bmp')

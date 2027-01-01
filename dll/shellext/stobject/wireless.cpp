@@ -10,6 +10,7 @@
 #include <wlanapi.h>
 #include <shlwapi.h>
 #include <winioctl.h>
+#include <iphlpapi.h>
 #include <reactos/pawwifi.h>
 
 /*
@@ -30,11 +31,13 @@ static HANDLE g_hWlan = NULL;
 static int g_nLevel = -1;             /* Level currently displayed, -1 = none */
 static BOOL g_bVisible = FALSE;
 static CString g_strWirelessTooltip;
+static DWORD g_dwClickedAt = 0;       /* When the icon was clicked last */
 static BOOL g_bPawWifi = FALSE;       /* The card has a driver of PawOS's own kind, with its own window */
 
 /* Signal quality (0-100) to the number of bars we light up */
 #define WIRELESS_LEVEL_HIDDEN       (-1)
 #define WIRELESS_LEVEL_DISCONNECTED 0
+#define WIRELESS_LEVEL_CABLE        5
 
 static UINT
 WirelessIconResource(int nLevel)
@@ -45,6 +48,7 @@ WirelessIconResource(int nLevel)
         case 2:  return IDI_WIRELESS_2;
         case 3:  return IDI_WIRELESS_3;
         case 4:  return IDI_WIRELESS_4;
+        case WIRELESS_LEVEL_CABLE: return IDI_WIRELESS_CABLE;
         default: return IDI_WIRELESS_DISCONNECTED;
     }
 }
@@ -265,6 +269,104 @@ QueryWirelessState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
 }
 
 /*++
+* @name CableConnected
+*
+* Is the PC on a network by something else than the radio? PawOS's own radio
+* drivers look like a wired card, so the radio counts as one of the connected
+* cards while it is on a network. VPNs have an icon of their own.
+*
+*--*/
+static BOOL
+CableConnected(_In_ BOOL bWirelessConnected)
+{
+    PIP_INTERFACE_INFO pInfo = NULL;
+    ULONG cb = 0;
+    int nWired = 0, nRadio = 0;
+
+    if (GetInterfaceInfo(NULL, &cb) != ERROR_INSUFFICIENT_BUFFER)
+        return FALSE;
+    pInfo = (PIP_INTERFACE_INFO)malloc(cb);
+    if (pInfo == NULL)
+        return FALSE;
+    if (GetInterfaceInfo(pInfo, &cb) == NO_ERROR)
+    {
+        for (LONG i = 0; i < pInfo->NumAdapters; i++)
+        {
+            MIB_IFROW Row = { 0 };
+
+            Row.dwIndex = pInfo->Adapter[i].Index;
+            if (GetIfEntry(&Row) != NO_ERROR ||
+                (Row.dwOperStatus != MIB_IF_OPER_STATUS_CONNECTED &&
+                 Row.dwOperStatus != MIB_IF_OPER_STATUS_OPERATIONAL))
+            {
+                continue;
+            }
+            if (Row.dwType == IF_TYPE_IEEE80211)
+            {
+                nRadio++;
+            }
+            else if (Row.dwType == IF_TYPE_ETHERNET_CSMACD)
+            {
+                CStringW strKey(L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\");
+                PCWSTR pszGuid = wcschr(pInfo->Adapter[i].Name, L'{');
+                DWORD dwVpn = 0, cbVpn = sizeof(dwVpn);
+
+                if (pszGuid != NULL)
+                    SHGetValueW(HKEY_LOCAL_MACHINE, strKey + pszGuid, L"VpnCard", NULL, &dwVpn, &cbVpn);
+                if (!dwVpn)
+                    nWired++;
+            }
+        }
+    }
+    free(pInfo);
+
+    if (bWirelessConnected && nRadio == 0)
+        nWired--;
+    return nWired > 0;
+}
+
+/*++
+* @name QueryNetworkState
+*
+* What the one network icon shows on a PC with a radio: the cable if there is
+* one, else the radio. Without a radio the connections' own icon does it.
+*
+*--*/
+static VOID
+QueryNetworkState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
+{
+    static int s_nCable = -1;
+    BOOL bCable;
+
+    QueryWirelessState(pnLevel, strTooltip);
+    if (*pnLevel == WIRELESS_LEVEL_HIDDEN)
+    {
+        s_nCable = -1;
+        return;
+    }
+
+    /* The card and the radio don't change in the same moment: believe a change when it's still there next time */
+    bCable = CableConnected(*pnLevel > WIRELESS_LEVEL_DISCONNECTED);
+    if (bCable && s_nCable != 0)
+    {
+        *pnLevel = WIRELESS_LEVEL_CABLE;
+        strTooltip.LoadStringW(IDS_WIRELESS_CABLE);
+    }
+    s_nCable = bCable;
+}
+
+static VOID
+TellConnectionIcons(VOID)
+{
+    HWND hwndTaskbar = FindWindowW(L"Shell_TrayWnd", NULL);
+
+    if (g_bVisible)
+        SetPropW(hwndTaskbar, PAWWIFI_SIGN_THERE, ULongToHandle(1));
+    else
+        RemovePropW(hwndTaskbar, PAWWIFI_SIGN_THERE);
+}
+
+/*++
 * @name _RunWirelessUI
 *
 * Opens the wireless network chooser.
@@ -273,7 +375,23 @@ QueryWirelessState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
 static VOID
 _RunWirelessUI(_In_ CSysTray * pSysTray)
 {
-    ShellExecuteW(pSysTray->GetHWnd(), L"open", g_bPawWifi ? L"pawwifi.exe" : L"wlanui.exe", NULL, NULL, SW_SHOWNORMAL);
+    ShellExecuteW(pSysTray->GetHWnd(), L"open", g_bPawWifi ? L"pawwifi.exe" : L"wlanui.exe", PAWWIFI_BY_SIGN, NULL, SW_SHOWNORMAL);
+}
+
+/*++
+* @name _ClickClosedUI
+*
+* Any click outside closes the chooser, one on the icon as well. That one was
+* meant to close it, so it must not open it again.
+*
+*--*/
+static BOOL
+_ClickClosedUI(VOID)
+{
+    DWORD dwClosed = HandleToULong(GetPropW(FindWindowW(L"Shell_TrayWnd", NULL), PAWWIFI_CLOSED_AT));
+    LONG lApart = (LONG)(dwClosed - g_dwClickedAt);
+
+    return dwClosed != 0 && lApart > -400 && lApart < 400;
 }
 
 static VOID
@@ -377,6 +495,7 @@ Wireless_UpdateIcon(_In_ CSysTray * pSysTray, int nLevel, CString &strTooltip)
     g_nLevel = nLevel;
     g_bVisible = bVisible;
     g_strWirelessTooltip = strTooltip;
+    TellConnectionIcons();
 
     if (!bVisible)
     {
@@ -406,7 +525,7 @@ HRESULT STDMETHODCALLTYPE Wireless_Init(_In_ CSysTray * pSysTray)
 
     TRACE("Wireless_Init\n");
 
-    QueryWirelessState(&nLevel, strTooltip);
+    QueryNetworkState(&nLevel, strTooltip);
 
     if (strTooltip.IsEmpty())
         strTooltip.LoadStringW(IDS_WIRELESS_NOT_CONNECTED);
@@ -414,6 +533,7 @@ HRESULT STDMETHODCALLTYPE Wireless_Init(_In_ CSysTray * pSysTray)
     g_nLevel = nLevel;
     g_bVisible = (nLevel != WIRELESS_LEVEL_HIDDEN);
     g_strWirelessTooltip = strTooltip;
+    TellConnectionIcons();
 
     if (!g_bVisible)
         return S_OK;
@@ -434,7 +554,7 @@ HRESULT STDMETHODCALLTYPE Wireless_Update(_In_ CSysTray * pSysTray)
     int nLevel;
     CString strTooltip;
 
-    QueryWirelessState(&nLevel, strTooltip);
+    QueryNetworkState(&nLevel, strTooltip);
 
     if (strTooltip.IsEmpty())
         strTooltip.LoadStringW(IDS_WIRELESS_NOT_CONNECTED);
@@ -456,6 +576,7 @@ HRESULT STDMETHODCALLTYPE Wireless_Shutdown(_In_ CSysTray * pSysTray)
 
     g_nLevel = WIRELESS_LEVEL_HIDDEN;
     g_bVisible = FALSE;
+    TellConnectionIcons();
 
     return pSysTray->NotifyIcon(NIM_DELETE, ID_ICON_WIRELESS, NULL, NULL);
 }
@@ -499,7 +620,8 @@ HRESULT STDMETHODCALLTYPE Wireless_Message(_In_ CSysTray * pSysTray, UINT uMsg, 
                  * for, matching the volume icon's single-click slider.
                  */
                 KillTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID);
-                _RunWirelessUI(pSysTray);
+                if (!_ClickClosedUI())
+                    _RunWirelessUI(pSysTray);
             }
             break;
 
@@ -507,12 +629,14 @@ HRESULT STDMETHODCALLTYPE Wireless_Message(_In_ CSysTray * pSysTray, UINT uMsg, 
             switch (lParam)
             {
                 case WM_LBUTTONDOWN:
+                    g_dwClickedAt = GetTickCount();
                     SetTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID, GetDoubleClickTime(), NULL);
                     break;
 
                 case WM_LBUTTONDBLCLK:
                     KillTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID);
-                    _RunWirelessUI(pSysTray);
+                    if (!_ClickClosedUI())
+                        _RunWirelessUI(pSysTray);
                     break;
 
                 case WM_RBUTTONUP:

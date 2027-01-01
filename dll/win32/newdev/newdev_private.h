@@ -30,6 +30,7 @@ typedef struct _DEVINSTDATA
 {
 	HFONT hTitleFont;
 	BOOL bUpdate;
+	BOOL bQuiet; /* The caller tells the user itself */
 	PBYTE buffer;
 	DWORD requiredSize;
 	DWORD regDataType;
@@ -55,6 +56,25 @@ typedef struct _DEVINSTDATA
 VOID
 ShowDeviceNotice(
     _In_ PDEVINSTDATA DevInstData);
+
+VOID
+ShowStepInNotice(
+    _In_ PDEVINSTDATA DevInstData);
+
+/* stepin.c */
+
+VOID
+CheckNewDriver(
+    _In_ PDEVINSTDATA Data);
+
+BOOL
+MayInstallTheirs(
+    _In_ PDEVINSTDATA Data,
+    _In_ BOOL Force);
+
+VOID
+ForgetChoice(
+    _In_ PDEVINSTDATA Data);
 
 /* newdev.c */
 
@@ -83,6 +103,10 @@ PrepareFoldersToScan(
 
 BOOL
 PrepareCurrentDriver(
+	IN PDEVINSTDATA DevInstData);
+
+BOOL
+RunInstall(
 	IN PDEVINSTDATA DevInstData);
 
 BOOL

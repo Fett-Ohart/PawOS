@@ -26,9 +26,14 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early);
 
 /* For drivers whose picture isn't one piece of real memory: a place in our own addresses to draw to. A family may know better */
 __weak int graft_picture_map(struct drm_client_buffer *b, struct iosys_map *map) { return drm_client_buffer_vmap(b, map); }
+/* A driver that may move a picture nobody sees holds it here, and maps it at once */
+__weak int graft_picture_hold(struct drm_client_buffer *b, struct iosys_map *map) { return 0; }
 __weak void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map) { drm_client_buffer_vunmap(b); }
 /* Bytes from one line to the next */
 __weak u32 graft_picture_pitch(u32 width) { return width * 4; }
+/* What a driver keeps with its card (drvdata): Linux's own record of it, unless the driver has one around that */
+struct drm_device *graft_drm_of(void *kept);
+__weak struct drm_device *graft_drm_of(void *kept) { return kept; }
 
 /* One monitor as NT sees it: a \Device\VideoN of its own, with its own sizes and its own picture */
 struct screen {
@@ -43,6 +48,7 @@ struct screen {
 	bool idle;                             /* NT doesn't use it at the moment */
 	bool lit;                              /* the card sends a picture */
 	bool cold;                             /* its cable was out while it was lit */
+	u64 told;                              /* which monitor NT heard of last, 0: none */
 };
 struct card {
 	struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client;
@@ -113,7 +119,7 @@ static int show(struct card *c, int which)
 		if (!wanted(s)) {
 			if (!s->lit || !s->crtc || !s->fb) continue;
 			/* Switched off, picture memory in the card could move away from where NT knows it. So that one shows black instead */
-			if (any && !s->out.phys) continue;
+			if (any && !iosys_map_is_null(&s->map)) continue;
 			if (any) blacken(s);
 		}
 		for (set = cl->modesets; set->crtc && set->crtc != s->crtc; set++) ;
@@ -162,8 +168,8 @@ static void give(struct screen *s, struct drm_connector *con, struct drm_crtc *c
 }
 
 /*
- * Which monitors are there? A monitor gets the screen that its socket had before. But if NT draws to a screen that nobody can see
- * because its cable is out, a monitor that just came takes over, as when somebody plugs the only cable into another socket.
+ * Which monitors are there? A monitor gets the screen that its socket had before. NT hears of every change and moves the desktop
+ * itself if the only screen in use lost its monitor.
  * Returns how many there are, below 0: Linux's error.
  */
 static int find_monitors(struct card *c)
@@ -174,7 +180,6 @@ static int find_monitors(struct card *c)
 	struct drm_mode_set *set;
 	struct screen *s, *t;
 	int i, n = 0, was = 0, err = drm_client_modeset_probe(cl, 0, 0);
-	bool seen = false;
 
 	mutex_lock(&cl->modeset_mutex);
 	for (set = cl->modesets; set->crtc; set++) {
@@ -192,26 +197,16 @@ static int find_monitors(struct card *c)
 
 	for_each_screen(s, c) { was |= s->here << (s - c->screen); s->here = false; }
 	for (i = 0; i < n; i++)
-		for_each_screen(s, c) if (s->con == con[i]) { give(s, con[i], crtc[i]); seen |= wanted(s); }
+		for_each_screen(s, c) if (s->con == con[i]) { give(s, con[i], crtc[i]); }
 	for (i = 0; i < n; i++) { /* new ones */
 		bool known = false;
 		for_each_screen(s, c) known |= s->here && s->con == con[i];
 		if (known) continue;
 		t = NULL;
-		for_each_screen(s, c) if (!s->here && wanted(s)) { t = s; break; }
-		if (!t) for_each_screen(s, c) if (!s->con) { t = s; break; }
+		for_each_screen(s, c) if (!s->con) { t = s; break; }
 		if (!t) for_each_screen(s, c) if (!s->here) { t = s; break; }
 		if (!t) { printk("graft: no room for another monitor at %s\n", con[i]->name); continue; }
 		give(t, con[i], crtc[i]);
-		seen |= wanted(t);
-	}
-	if (!seen) for_each_screen(s, c) {
-		if (s->here || !wanted(s)) continue;
-		for_each_screen(t, c) if (t->here) break;
-		if (t == c->screen + c->screens) break;
-		swap(s->con, t->con); swap(s->crtc, t->crtc); swap(s->here, t->here);
-		s->cold = false;
-		break;
 	}
 	for_each_screen(s, c) if (!s->here && was >> (s - c->screen) & 1 && s->lit) s->cold = true;
 	for (i = 0; i < n; i++) drm_connector_put(con[i]);
@@ -233,7 +228,7 @@ static int cable(struct drm_client_dev *client)
 {
 	struct card *c = container_of(client, struct card, client);
 	struct screen *s;
-	bool any = false;
+	bool any = false, changed = false;
 	int err, n;
 
 	mutex_lock(&c->lock);
@@ -257,7 +252,13 @@ static int cable(struct drm_client_dev *client)
 	if (err) printk("graft: the driver refused the screens that are there now: %d\n", err);
 	else for_each_screen(s, c) if (s->here) printk("graft: screen %d is %s, %s\n", (int)(s - c->screen) + 1, s->con->name, s->lit ? "on" : "off");
 out:
+	if (n >= 0) for_each_screen(s, c) { /* Linux counts up when a monitor comes, goes or is another one */
+		u64 now = s->here ? (u64)s->con->base.id << 32 | (u32)s->con->epoch_counter : 0;
+		changed |= now != s->told;
+		s->told = now;
+	}
 	mutex_unlock(&c->lock);
+	if (changed) host_monitors_changed(c->screen); /* NT asks back, so without the lock */
 	return 0; /* an error would mean: never call again */
 }
 static const struct drm_client_funcs client_funcs = { .owner = THIS_MODULE, .hotplug = cable };
@@ -291,7 +292,7 @@ static struct card *look(struct pci_dev *pci) /* has a running card a screen? */
 
 	if (!c) return NULL;
 	c->pci = pci;
-	c->drm = pci_get_drvdata(c->pci);
+	c->drm = graft_drm_of(pci_get_drvdata(c->pci));
 	mutex_init(&c->lock);
 	err = drm_client_init(c->drm, &c->client, "pawos", &client_funcs);
 	if (err) { printk("graft: drm_client_init says %d\n", err); kfree(c); return NULL; }
@@ -409,6 +410,7 @@ static int get_memory(struct screen *s)
 	struct card *c = s->card;
 	struct drm_display_mode *m;
 	u32 w = 0, h = 0, try;
+	int err;
 
 	mutex_lock(&c->drm->mode_config.mutex);
 	list_for_each_entry(m, &s->con->modes, head)
@@ -419,8 +421,10 @@ static int get_memory(struct screen *s)
 		u32 wide = graft_picture_pitch(try ? w : max(w, 3840u)) / 4, high = try ? h : max(h, 2160u);
 		s->mem = drm_client_buffer_create_dumb(&c->client, wide, high, DRM_FORMAT_XRGB8888);
 		s->size = (size_t)wide * high * 4;
-		if (!IS_ERR(s->mem)) return 0;
-		printk("graft: no picture memory for %ux%u: %ld\n", wide, high, PTR_ERR(s->mem));
+		err = IS_ERR(s->mem) ? PTR_ERR(s->mem) : graft_picture_hold(s->mem, &s->map);
+		if (!err) return 0;
+		printk("graft: no picture memory for %ux%u: %d\n", wide, high, err);
+		if (!IS_ERR(s->mem)) drm_client_buffer_delete(s->mem);
 		s->mem = NULL;
 	}
 	return -ENOMEM;

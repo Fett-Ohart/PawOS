@@ -27,13 +27,48 @@ static void big(float x, int m)
     const char *v = value(m);
     float w;
     draw_text(Ui.c, x, Ui.y, 13, Skin.dim, LEFT, 0, Metrics[m].name);
-    if (!v[0])
-    {
-        draw_text(Ui.c, x, Ui.y + 26, 14, Skin.dim, LEFT, 0, "not reported");
-        return;
-    }
     w = draw_text(Ui.c, x, Ui.y + 16, 28 | BOLD, *Metrics[m].col, LEFT, 0, v);
     draw_text(Ui.c, x + w + 5, Ui.y + 32, 14 | BOLD, Skin.dim, LEFT, 0, Metrics[m].unit);
+}
+
+/* The card's numbers in one row. What the driver doesn't tell isn't there, and is said once, below. */
+static void big_row(const CARD *c, const int *m, int count)
+{
+    static const char *const words[M_COUNT] = {"temperature", "memory temperature", "load", "power draw", "clock", "memory clock", "fan speed"};
+    const double of[M_COUNT] = {HAVE(c->r.hotspot) ? c->r.hotspot : c->r.edge, c->r.memtemp, c->r.busy, c->r.power, c->r.core, c->r.mem, c->r.fan_rpm};
+    char missing[120] = "";
+    int i, shown = 0, gone = 0, left = 0;
+
+    for (i = 0; i < count; i++)
+        left += !HAVE(of[m[i]]);
+    for (i = 0; i < count; i++)
+        if (HAVE(of[m[i]]))
+        {
+            if (value(m[i])[0])
+                big(Ui.left + Ui.width / 4 * shown, m[i]);
+            shown++;
+        }
+        else
+        {
+            if (gone++)
+                lstrcatA(missing, gone == left ? " or " : ", ");
+            lstrcatA(missing, words[m[i]]);
+        }
+    if (shown)
+        Ui.y += 74;
+    /* A maker's driver may simply not have answered yet; nothing_to_see() says so. */
+    if (!gone || (c->maker && !c->told.count))
+        return;
+    if (shown)
+    {
+        ui_words(f("This card's driver doesn't tell its %s.", missing), Skin.dim);
+        Ui.y += 16;
+    }
+    else
+        ui_note(f("No %s from this card yet", missing),
+                c->maker ? "Its driver doesn't tell them to programs."
+                         : "The card works, but its open driver doesn't pass these numbers on yet. When it does, they show up here by themselves.",
+                Skin.info);
 }
 
 /* Something that is saved but can't work before the graphics driver can do it. */
@@ -138,41 +173,60 @@ static const char *driver_words(const FOUND *d)
     switch (d->driver)
     {
         case DRIVER_OURS:
-            return "the open Linux driver, running in PawOS";
+            return d->vendor == VENDOR_INTEL ? "the open Intel driver from Linux, running" : d->vendor == VENDOR_AMD ? "the open AMD driver from Linux, running" : "the open NVIDIA driver from Linux, running";
         case DRIVER_MAKER:
             return f("%s's own driver %s", maker_name(d->vendor), d->version);
         case DRIVER_ASLEEP:
             return d->problem ? f("%s's own driver %s, installed but not running (code %d)", maker_name(d->vendor), d->version, d->problem)
                               : f("%s's own driver %s, installed but not running", maker_name(d->vendor), d->version);
     }
-    return "only the plain screen driver";
+    return "no driver of its own yet";
+}
+
+const char *card_place(const CARD *c)
+{
+    if (c->pretend || (CardCount < 2 && FoundCount < 2 && !c->inside))
+        return "";
+    return c->inside ? "in the processor" : "extra card";
 }
 
 static const char *runs_on(const CARD *c)
 {
+    const char *where = card_place(c);
     int i;
     if (c->pretend)
         return "A pretend card: nothing here touches a real one";
     for (i = 0; i < FoundCount && c->maker; i++)
         if (Found[i].vendor == c->vendor && Found[i].bus == c->bus)
-            return f("Runs on %s", driver_words(&Found[i]));
-    return c->vendor == VENDOR_AMD ? "AMD's open Linux driver, running in PawOS" : "The open NVIDIA driver, running in PawOS";
+            return f("%s on %s", !where[0] ? "Runs" : c->inside ? "In the processor, runs" : "The extra card, runs", driver_words(&Found[i]));
+    return f("%s on the open %s from Linux", !where[0] ? "Runs" : c->inside ? "In the processor, runs" : "The extra card, runs",
+             c->vendor == VENDOR_AMD ? "AMD driver" : c->vendor == VENDOR_NVIDIA ? "NVIDIA driver" : c->vendor == VENDOR_INTEL ? "Intel driver" : "driver");
 }
 
-/* Cards that Overpaw can't talk to, and why. */
-static void silent_cards(void)
+/* Cards that Overpaw can't talk to, and why. Says how many it told about. */
+static int silent_cards(void)
 {
-    int i;
+    int i, told = 0;
     for (i = 0; i < FoundCount; i++)
     {
         const FOUND *d = &Found[i];
         if (d->driver == DRIVER_ASLEEP)
+        {
+            char why[40] = "";
+            if (d->problem)
+                _snprintf(why, sizeof(why) - 1, " (code %d)", d->problem);
             ui_note(f("%s: %s's own driver is installed, but it isn't running", d->name, maker_name(d->vendor)),
-                    d->problem ? f("PawOS couldn't start it (code %d). Right after installing, a restart often helps. The screen works through the plain driver until then.", d->problem)
-                               : "Right after installing, a restart often helps. The screen works through the plain driver until then.", Skin.warn);
+                    f(d->fresh ? "PawOS hasn't got it started yet%s. It's new here, so restart the PC once. Until then the screen works through the plain driver."
+                               : "PawOS couldn't start it%s. The screen works through the plain driver, and this card's pages fill up by themselves once its driver runs.", why), Skin.warn);
+            told++;
+        }
         else if (d->driver == DRIVER_NONE)
-            ui_note(d->name, "It's in this PC, but no driver for it runs yet.", Skin.info);
+        {
+            ui_note(d->name, "It's in this PC, but no driver for it runs yet. Its pages fill up by themselves once one does.", Skin.info);
+            told++;
+        }
     }
+    return told;
 }
 
 /* Everything the maker's driver says beyond the graphs. */
@@ -198,8 +252,8 @@ static void other_facts(const CARD *c)
 static void no_card(void)
 {
     float w = ui_button_width("Try a pretend card");
-    silent_cards();
-    ui_note("No graphics driver for AMD or NVIDIA is running yet",
+    if (!silent_cards())
+        ui_note("No graphics card's own driver is running yet",
             "PawOS is still learning to run them. Everything about this PC and its screen works today; the card's own pages fill up "
             "by themselves once a driver answers.", Skin.warn);
     if (ui_button(Ui.left, Ui.y, w, "Try a pretend card", MAIN))
@@ -217,7 +271,7 @@ static void switcher(void)
     if (CardCount < 2)
         return;
     for (i = 0; i < CardCount; i++)
-        names[i] = Cards[i].name;
+        names[i] = card_place(&Cards[i])[0] ? f("%s, %s", Cards[i].name, card_place(&Cards[i])) : Cards[i].name;
     i = ui_choice(Ui.left, Ui.y, names, CardCount, CardNow);
     if (i >= 0)
         cards_show(i);
@@ -231,11 +285,25 @@ static void nothing_to_see(const CARD *c)
         const char *why = maker_state(c->vendor);
         if (!c->told.count)
             ui_note("No answer from the card's driver yet", why[0] ? why : "Overpaw has just asked. This takes a few seconds.", Skin.info);
-        return;
     }
-    if (c->vendor == VENDOR_NVIDIA && !HAVE(c->r.edge))
-        ui_note("This card keeps quiet", "From the RTX 20 series on, the open NVIDIA driver doesn't pass on temperature, fan, power or speed yet. "
-                "Work on that has begun in Linux. When a driver has it, it shows up here by itself.", Skin.info);
+}
+
+/* The screen is still PawOS's plain picture, whatever else the card's driver does. */
+static BOOL plain_picture(const char *driver)
+{
+    return !_strnicmp(driver, "uefifb", 6) || !_strnicmp(driver, "vga", 3) || !_strnicmp(driver, "vbe", 3);
+}
+
+static void picture_note(const CARD *c)
+{
+    static char cpu[128], ram[128], adapter[128], driver[128];
+    if (!driver[0])
+        pc_describe(cpu, ram, adapter, driver, 128);
+    if (!c->pretend && !c->maker && plain_picture(driver))
+    {
+        ui_words("The picture on your screen still comes from PawOS's plain screen driver. The card's own driver runs beside it, for 3D.", Skin.dim);
+        Ui.y += 16;
+    }
 }
 
 /* ---- Home ---- */
@@ -252,6 +320,7 @@ static void mood(float x, const char *name, const char *what, SETTINGS s)
 
 static void home(void)
 {
+    static const int row[] = {M_TEMP, M_BUSY, M_POWER, M_FAN};
     CARD *c = THE_CARD;
     const char *why;
     int i, best;
@@ -269,12 +338,9 @@ static void home(void)
         Ui.y += 78;
         switcher();
         nothing_to_see(c);
-        big(Ui.left, M_TEMP);
-        big(Ui.left + step, M_BUSY);
-        big(Ui.left + step * 2, M_POWER);
-        big(Ui.left + step * 3, M_FAN);
-        Ui.y += 74;
-        if (card_tunable(c, &why))
+        picture_note(c);
+        big_row(c, row, 4);
+        if (card_tunable(c, &why) && c->engine.limits.power.ok)
         {
             SETTINGS quiet = {0}, stock = {0}, full = {0};
             const LIMITS *l = &c->engine.limits;
@@ -482,7 +548,11 @@ static void live(void)
     Ui.y += 54;
     switcher();
     if (c)
+    {
         nothing_to_see(c);
+        if (!c->maker && (c->pretend || c->seen) && !HAVE(c->r.edge) && !HAVE(c->r.hotspot) && !HAVE(c->r.busy) && !HAVE(c->r.core))
+            ui_note("Nothing from this card yet", "The card works, but its open driver doesn't pass its numbers on yet. When it does, they show up here by themselves.", Skin.info);
+    }
     y0 = Ui.y;
     for (m = 0; m < M_COUNT; m++)
     {
@@ -583,19 +653,22 @@ static void slot_and_memory(CARD *c)
         "The card switches most of itself off between two pictures (GFXOFF). Some PCs crash when it wakes up. Off costs a few watts while nothing happens." :
         "Called GFXOFF. This card's driver doesn't let programs switch it.", TRUE);
 
-    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
-    Ui.enabled = was && l->link > 3;
-    got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
-    if (got >= 0)
-        Draft.link = got ? 3 : 0;
-    Ui.enabled = was;
-    if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
-        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
-    Ui.y += 40;
-    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
-        f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
-          l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
-          msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+    if (!c->inside) /* graphics in the processor has no slot */
+    {
+        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
+        Ui.enabled = was && l->link > 3;
+        got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
+        if (got >= 0)
+            Draft.link = got ? 3 : 0;
+        Ui.enabled = was;
+        if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
+        Ui.y += 40;
+        Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+            f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
+              l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
+              msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+    }
 
     draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "The PC's memory");
     draw_text(Ui.c, Ui.left + 170, Ui.y, 14 | BOLD, Skin.accent, LEFT, 0, speed > 0 ? f("%d MT/s", speed) : "Its speed isn't known");
@@ -893,6 +966,7 @@ void page_typed(WCHAR ch)
 
 static void testing(void)
 {
+    static const int row[] = {M_TEMP, M_POWER, M_CORE, M_FAN};
     static const char *const names[] = {"1 minute", "3 minutes", "10 minutes"};
     static const int length[] = {60, 180, 600};
     CARD *c = THE_CARD;
@@ -929,11 +1003,7 @@ static void testing(void)
     }
     if (!Test.on && Test.result[0])
         ui_note(Test.good ? "All good" : "Not this time", f("%s Hottest: %.0f " DEG ".", Test.result, Test.hottest), Test.good ? Skin.accent : Skin.bad);
-    big(Ui.left, M_TEMP);
-    big(Ui.left + Ui.width / 4, M_POWER);
-    big(Ui.left + Ui.width / 2, M_CORE);
-    big(Ui.left + Ui.width * 3 / 4, M_FAN);
-    Ui.y += 70;
+    big_row(c, row, 4);
 }
 
 /* ---- Graphics ---- */
@@ -1154,8 +1224,14 @@ static void capture(void)
     }
     Ui.y += 10;
     ui_heading("Video");
-    ui_note("Recording, instant replay and streaming aren't in yet",
-            "The card has a part that turns pictures into video without slowing the game down. PawOS can use it once its graphics driver runs.", Skin.warn);
+    ui_words("Pawparazzi records the screen with the PC's sound, and draws on pictures. Win+Shift+R starts and stops it at any time.", Skin.dim);
+    Ui.y += 10;
+    if (ui_button(Ui.left, Ui.y, 170, "Record the screen", MAIN) && (INT_PTR)ShellExecuteW(Window, NULL, L"pawsnap.exe", L"/record", NULL, SW_SHOWNORMAL) <= 32)
+        say("Pawparazzi isn't on this PC.");
+    if (ui_button(Ui.left + 178, Ui.y, 190, "A picture to draw on", PLAIN) && (INT_PTR)ShellExecuteW(Window, NULL, L"pawsnap.exe", L"/shot", NULL, SW_SHOWNORMAL) <= 32)
+        say("Pawparazzi isn't on this PC.");
+    Ui.y += 54;
+    ui_words("Instant replay and streaming aren't in yet. They need the part of the card that turns pictures into video without slowing the game down.", Skin.dim);
 }
 
 /* ---- Settings ---- */
@@ -1186,11 +1262,11 @@ static void options(void)
     n = 0;
     rows[n][0] = "Processor", rows[n++][1] = cpu;
     rows[n][0] = "Memory", rows[n++][1] = ram;
-    rows[n][0] = "Screen driver", rows[n++][1] = f("%s (%s)", adapter, driver);
+    rows[n][0] = "Screen picture", rows[n++][1] = plain_picture(driver) ? f("PawOS's plain screen driver (%s)", driver) : f("%s (%s)", adapter, driver);
     if (!FoundCount)
-        rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "No AMD or NVIDIA card found" : Cards[CardNow].name;
+        rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "None found that Overpaw knows" : Cards[CardNow].name;
     for (i = 0; i < FoundCount && i < 4; i++)
-        rows[n][0] = i ? "" : "Graphics card", rows[n++][1] = f("%s: %s", Found[i].name, driver_words(&Found[i]));
+        rows[n][0] = i ? "" : "Graphics card", rows[n++][1] = f("%s%s: %s", Found[i].name, Found[i].inside ? " in the processor" : "", driver_words(&Found[i]));
     rows[n][0] = "Overpaw", rows[n++][1] = VERSION " by Rune Paw";
     for (i = 0; i < n; i++, Ui.y += 26)
     {

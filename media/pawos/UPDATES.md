@@ -8,6 +8,8 @@ Properties, both called Automatic Updates, where Windows XP had them. The code i
   nothing about the user or the PC.
 - It goes in while the PC shuts down, into a copy of the system. If that copy doesn't start well, the next start is the
   PawOS from before. One press takes an update off again, until the next one goes in.
+- After its first good start PawOS looks again for a driver for everything that had none (`TryDevices` in `service.c`), because
+  the update may have brought one. Without that, a device that once found no driver is never tried again.
 - An update has to be signed with our key. A PawOS that was built without a key (`keys.h` is empty) doesn't take any.
 - It needs PawOS on a Btrfs drive. Anybody else gets a button to our download page.
 

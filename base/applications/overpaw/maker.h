@@ -18,8 +18,10 @@ enum
 
 typedef struct FOUND
 {
-    int vendor, bus, driver;
+    int vendor, device, revision, bus, driver;
+    BOOL inside; /* sits in the processor */
     int problem; /* PawOS's number for why it doesn't run, or 0 */
+    BOOL fresh;  /* installed since PawOS was started */
     char name[96], version[32], date[32];
     WCHAR service[64];
 } FOUND;
@@ -29,7 +31,12 @@ extern FOUND Found[MAX_FOUND];
 extern int FoundCount;
 
 BOOL drivers_look(void);               /* TRUE when something has changed since the last look */
-const char *maker_name(int vendor);    /* "AMD", "NVIDIA" */
+const char *maker_name(int vendor);    /* "AMD", "NVIDIA", "Intel" */
+/* The name people know, and whether it sits in the processor. Never empty. */
+const char *card_title(int vendor, int device, int revision, int bus, BOOL *inside);
+struct pawdoor_info;
+HANDLE door_open(int number, DWORD access); /* INVALID_HANDLE_VALUE: no such card */
+BOOL door_info(HANDLE door, struct pawdoor_info *d); /* which card an open driver runs (pawcard.h) */
 HMODULE maker_library(const WCHAR *name, int vendor); /* a file that the maker's driver brought, or NULL */
 void card_section(WCHAR *section, const FILES *f, int number);
 #define MAKER_SECTION L"Maker%04x %d" /* vendor, bus */

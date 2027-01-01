@@ -211,6 +211,9 @@ if(PAWOS_MEDIA)
     add_livecd_shortcut("Reader"
         "shell:system\\pawread.exe" ICON_INDEX 0
         DESTINATION "${dir_startmenu_programs}")
+    add_livecd_shortcut("Pawparazzi"
+        "shell:system\\pawsnap.exe" ICON_INDEX 0
+        DESTINATION "${dir_startmenu_programs}")
 endif()
 add_livecd_shortcut("Command Prompt"
     "shell:system\\cmd.exe" ICON_INDEX 0

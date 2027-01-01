@@ -26,6 +26,9 @@
 #include "vidmm.h"
 #include "d3dkmt.h"
 #include "vidpn.h"
+#include "gpummu.h"
+#include "context.h"
+#include "sync.h"
 
 /* Legacy IOCTL for miniport DxgkInitialize resolution */
 #ifndef IOCTL_DXGKRNL_ESCAPE
@@ -1933,12 +1936,18 @@ DxgkpEscapeCaptured(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  EscDevice = NULL;
-    DXGKARG_ESCAPE   EscapeArgs;
+    PDXGKRNL_CONTEXT EscContext = NULL;
     CONST VOID       *CommandBuffer;
     UINT             CommandBytes;
     CONST D3DKMT_HANDLE *ResourceHandles;
     UINT             ResourceHandleCount;
     NTSTATUS         Status;
+    /* Drivers for WDDM 2.2 and newer look for one more member at the end. */
+    struct
+    {
+        DXGKARG_ESCAPE Args;
+        HANDLE hKmdProcessHandle;
+    } Escape;
 
     if (pEscape == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -1951,16 +1960,43 @@ DxgkpEscapeCaptured(
         return STATUS_INVALID_HANDLE;
     }
 
+    /* The other kinds are for tests of Windows' own parts. */
     if (pEscape->pPrivateDriverData == NULL ||
-        pEscape->PrivateDriverDataSize == 0)
+        pEscape->PrivateDriverDataSize == 0 ||
+        pEscape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE)
     {
         return STATUS_NOT_SUPPORTED;
     }
+    if (pEscape->Flags.Value & 0x20)           /* VirtualMachineData */
+        return STATUS_INVALID_PARAMETER;        /* "can't be set from user mode" */
 
+    /* The device and the context are optional. */
     if (pEscape->hDevice != 0)
-        EscDevice = DxgkLookupDeviceByHandle(pEscape->hDevice, NULL);
+    {
+        EscDevice = DxgkReferenceDevice(pEscape->hDevice);
+        if (EscDevice == NULL)
+            return STATUS_INVALID_HANDLE;
+    }
+    Status = STATUS_SUCCESS;
+    if (EscDevice != NULL && EscDevice->Adapter != Adapter)
+        Status = STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(Status) && pEscape->hContext != 0)
+    {
+        EscContext = DxgkReferenceContext(pEscape->hContext);
+        if (EscContext == NULL ||
+            EscContext->Device->Adapter != Adapter ||
+            EscContext->Device->Process != PsGetCurrentProcess() ||
+            (EscDevice != NULL && EscContext->Device != EscDevice))
+        {
+            Status = STATUS_INVALID_HANDLE;
+        }
+    }
+    if (!NT_SUCCESS(Status))
+        goto Done;
 
-    if (DxgkpIsVirtGpuCommandEscape(pEscape,
+    /* A full driver's data is its own business, whatever it looks like. */
+    if (Adapter->Sched == NULL &&
+        DxgkpIsVirtGpuCommandEscape(pEscape,
                                     &CommandBuffer,
                                     &CommandBytes,
                                     &ResourceHandles,
@@ -1968,44 +2004,49 @@ DxgkpEscapeCaptured(
     {
         if (EscDevice == NULL)
         {
-            DXGKRNL_WARN("DxgkEscape: command packet without valid device 0x%X\n",
-                         pEscape->hDevice);
-            return STATUS_INVALID_HANDLE;
+            DXGKRNL_WARN("DxgkEscape: command packet without a device\n");
+            Status = STATUS_INVALID_HANDLE;
         }
-
-        return DxgkpSubmitVirtGpuCommandEscape(Adapter,
-                                               EscDevice,
-                                               CommandBuffer,
-                                               CommandBytes,
-                                               ResourceHandles,
-                                               ResourceHandleCount);
+        else
+        {
+            Status = DxgkpSubmitVirtGpuCommandEscape(Adapter,
+                                                     EscDevice,
+                                                     CommandBuffer,
+                                                     CommandBytes,
+                                                     ResourceHandles,
+                                                     ResourceHandleCount);
+        }
+        goto Done;
     }
-
-    if (pEscape->hDevice == 0)
-        return STATUS_NOT_SUPPORTED;
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiEscape) == NULL)
     {
         DXGKRNL_WARN("DxgkEscape: miniport has no DxgkDdiEscape\n");
-        return STATUS_NOT_SUPPORTED;
+        Status = STATUS_NOT_SUPPORTED;
+        goto Done;
     }
 
-    RtlZeroMemory(&EscapeArgs, sizeof(EscapeArgs));
-    EscapeArgs.hDevice = EscDevice ? EscDevice->hMiniportDevice : NULL;
-    EscapeArgs.pPrivateDriverData  = pEscape->pPrivateDriverData;
-    EscapeArgs.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
-    EscapeArgs.Flags.Value         = pEscape->Flags.Value;
+    RtlZeroMemory(&Escape, sizeof(Escape));
+    Escape.Args.hDevice = EscDevice != NULL ? EscDevice->hMiniportDevice : NULL;
+    Escape.Args.pPrivateDriverData = pEscape->pPrivateDriverData;
+    Escape.Args.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
+    Escape.Args.Flags.Value = pEscape->Flags.Value;
+    Escape.Args.hContext = EscContext != NULL ? EscContext->hMiniportContext : NULL;
+    Escape.hKmdProcessHandle = DxgkMmuQueryProcess(Adapter);
 
-    DXGKRNL_VERBOSE("DxgkEscape: adapter=0x%X size=%u flags=0x%X\n",
-                    pEscape->hAdapter,
-                    pEscape->PrivateDriverDataSize,
-                    pEscape->Flags.Value);
+    /* HardwareAccess: nobody else in the driver, and the GPU idle. */
+    if (pEscape->Flags.HardwareAccess)
+        Status = DxgkSchedStopWork(Adapter);
+    else
+        DxgkSchedEnterDdi(Adapter);
+    if (!NT_SUCCESS(Status))
+        goto Done;
 
     _SEH2_TRY
     {
         Status = DXGK_CB_FULL(Adapter, DxgkDdiEscape)(
                      Adapter->MiniportDeviceContext,
-                     &EscapeArgs);
+                     &Escape.Args);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2014,6 +2055,16 @@ DxgkpEscapeCaptured(
     }
     _SEH2_END;
 
+    if (pEscape->Flags.HardwareAccess)
+        DxgkSchedResumeWork(Adapter);
+    else
+        DxgkSchedLeaveDdi(Adapter);
+
+Done:
+    if (EscContext != NULL)
+        DxgkReleaseContext(EscContext);
+    if (EscDevice != NULL)
+        DxgkReleaseDevice(EscDevice);
     return Status;
 }
 
@@ -2647,50 +2698,30 @@ DxgkWaitForVerticalBlankEvent2(
     return STATUS_SUCCESS;
 }
 
+/* ========================================================================
+ * Waits and signals; sync.c does the work
+ * ====================================================================== */
+
 static NTSTATUS
 NTAPI
 DxgkCreateSynchronizationObject2(
     _Inout_ D3DKMT_CREATESYNCHRONIZATIONOBJECT2 *pData)
 {
-    D3DKMT_CREATESYNCHRONIZATIONOBJECT Create1;
-    NTSTATUS Status;
-
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
+    return DxgkSyncCreate(pData->hDevice, (D3DDDI_SYNCHRONIZATIONOBJECTINFO2 *)&pData->Info, &pData->hSyncObject);
+}
 
-    RtlZeroMemory(&Create1, sizeof(Create1));
-    Create1.hDevice = pData->hDevice;
-    Create1.Info.Type = pData->Info.Type;
+/* One fence value for all objects. */
+static VOID
+DxgkpRepeatValue(
+    _Out_writes_(D3DDDI_MAX_OBJECT_SIGNALED) UINT64 *Values,
+    _In_ UINT64 Value)
+{
+    UINT i;
 
-    switch (pData->Info.Type)
-    {
-        case D3DDDI_SYNCHRONIZATION_MUTEX:
-            Create1.Info.SynchronizationMutex.InitialState =
-                pData->Info.SynchronizationMutex.InitialState;
-            break;
-        case D3DDDI_SEMAPHORE:
-            Create1.Info.Semaphore.MaxCount =
-                pData->Info.Semaphore.MaxCount;
-            Create1.Info.Semaphore.InitialCount =
-                pData->Info.Semaphore.InitialCount;
-            break;
-        case DXGKP_D3DDDI_MONITORED_FENCE:
-            /*
-             * WDDM 2.0 monitored fence: back it with a CPU-side fence object.
-             * The handle is what callers track; full GPU monitored-fence
-             * semantics require the dxgmms1 scheduler.
-             */
-            Create1.Info.Type = D3DDDI_FENCE;
-            break;
-        default:
-            return STATUS_NOT_SUPPORTED;
-    }
-
-    Status = DxgkCreateSynchronizationObject(&Create1);
-    if (NT_SUCCESS(Status))
-        pData->hSyncObject = Create1.hSyncObject;
-
-    return Status;
+    for (i = 0; i < D3DDDI_MAX_OBJECT_SIGNALED; ++i)
+        Values[i] = Value;
 }
 
 static NTSTATUS
@@ -2698,24 +2729,16 @@ NTAPI
 DxgkWaitForSynchronizationObject2(
     _In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECT2 *pData)
 {
-    D3DKMT_WAITFORSYNCHRONIZATIONOBJECT Wait1;
+    UINT64 Values[D3DDDI_MAX_OBJECT_SIGNALED];
+    D3DDDICB_SIGNALFLAGS None;
 
-    if (pData == NULL)
+    if (pData == NULL || pData->ObjectCount > D3DDDI_MAX_OBJECT_WAITED_ON)
         return STATUS_INVALID_PARAMETER;
-    if (pData->ObjectCount == 0 ||
-        pData->ObjectCount > D3DDDI_MAX_OBJECT_WAITED_ON)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
 
-    RtlZeroMemory(&Wait1, sizeof(Wait1));
-    Wait1.hContext = pData->hContext;
-    Wait1.ObjectCount = pData->ObjectCount;
-    RtlCopyMemory(Wait1.ObjectHandleArray,
-                  pData->ObjectHandleArray,
-                  sizeof(D3DKMT_HANDLE) * pData->ObjectCount);
-
-    return DxgkWaitForSynchronizationObject(&Wait1);
+    None.Value = 0;
+    DxgkpRepeatValue(Values, pData->Fence.FenceValue);
+    return DxgkSyncQueue(&pData->hContext, 1, pData->ObjectHandleArray, Values, pData->ObjectCount,
+                         FALSE, None, NULL);
 }
 
 static NTSTATUS
@@ -2723,26 +2746,108 @@ NTAPI
 DxgkSignalSynchronizationObject2(
     _In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2 *pData)
 {
-    D3DKMT_SIGNALSYNCHRONIZATIONOBJECT Signal1;
+    D3DKMT_HANDLE Contexts[D3DDDI_MAX_BROADCAST_CONTEXT + 1];
+    UINT64 Values[D3DDDI_MAX_OBJECT_SIGNALED];
+    HANDLE Event;
 
-    if (pData == NULL)
-        return STATUS_INVALID_PARAMETER;
-    if (pData->ObjectCount == 0 ||
-        pData->ObjectCount > D3DDDI_MAX_OBJECT_SIGNALED ||
+    if (pData == NULL || pData->ObjectCount > D3DDDI_MAX_OBJECT_SIGNALED ||
         pData->BroadcastContextCount > D3DDDI_MAX_BROADCAST_CONTEXT)
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    RtlZeroMemory(&Signal1, sizeof(Signal1));
-    Signal1.hContext = pData->hContext;
-    Signal1.ObjectCount = pData->ObjectCount;
-    Signal1.Flags = pData->Flags;
-    RtlCopyMemory(Signal1.ObjectHandleArray,
-                  pData->ObjectHandleArray,
-                  sizeof(D3DKMT_HANDLE) * pData->ObjectCount);
+    Contexts[0] = pData->hContext;
+    RtlCopyMemory(&Contexts[1], pData->BroadcastContext, pData->BroadcastContextCount * sizeof(Contexts[0]));
+    /* The event lies where the value does. */
+    RtlCopyMemory(&Event, &pData->Fence, sizeof(Event));
+    DxgkpRepeatValue(Values, pData->Fence.FenceValue);
+    return DxgkSyncQueue(Contexts, pData->BroadcastContextCount + 1, pData->ObjectHandleArray, Values,
+                         pData->ObjectCount, TRUE, pData->Flags, pData->Flags.EnqueueCpuEvent ? Event : NULL);
+}
 
-    return DxgkSignalSynchronizationObject(&Signal1);
+/*
+ * Lists are in the program's memory; whoever calls us catches what goes wrong there.
+ * Which is meant by the union depends on the objects: monitored fences have a list of
+ * values, the others one for all.
+ */
+static VOID
+DxgkpCaptureGpuSync(
+    _In_ UINT Count,
+    _In_reads_(Count) CONST D3DKMT_HANDLE *List,
+    _In_ CONST UINT64 *Union,
+    _Out_writes_(Count) D3DKMT_HANDLE *Handles,
+    _Out_writes_(D3DDDI_MAX_OBJECT_SIGNALED) UINT64 *Values)
+{
+    RtlCopyMemory(Handles, List, Count * sizeof(*Handles));
+    if (Count != 0 && DxgkSyncGetType(Handles[0]) == DXGKP_D3DDDI_MONITORED_FENCE)
+    {
+        PVOID UserValues = *(PVOID const *)Union;
+
+        ProbeForRead(UserValues, Count * sizeof(*Values), 1);
+        RtlCopyMemory(Values, UserValues, Count * sizeof(*Values));
+    }
+    else
+    {
+        DxgkpRepeatValue(Values, *Union);
+    }
+}
+
+static NTSTATUS
+NTAPI
+DxgkWaitForSynchronizationObjectFromGpu(
+    _In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *pData)
+{
+    D3DKMT_HANDLE Handles[D3DDDI_MAX_OBJECT_SIGNALED];
+    UINT64 Values[D3DDDI_MAX_OBJECT_SIGNALED];
+    D3DDDICB_SIGNALFLAGS None;
+
+    if (pData->ObjectCount == 0 || pData->ObjectCount > D3DDDI_MAX_OBJECT_WAITED_ON)
+        return STATUS_INVALID_PARAMETER;
+    None.Value = 0;
+    DxgkpCaptureGpuSync(pData->ObjectCount, pData->ObjectHandleArray, pData->Reserved, Handles, Values);
+    return DxgkSyncQueue(&pData->hContext, 1, Handles, Values, pData->ObjectCount, FALSE, None, NULL);
+}
+
+static NTSTATUS
+NTAPI
+DxgkSignalSynchronizationObjectFromGpu(
+    _In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU *pData)
+{
+    D3DKMT_HANDLE Handles[D3DDDI_MAX_OBJECT_SIGNALED];
+    UINT64 Values[D3DDDI_MAX_OBJECT_SIGNALED];
+    D3DDDICB_SIGNALFLAGS None;
+
+    if (pData->ObjectCount == 0 || pData->ObjectCount > D3DDDI_MAX_OBJECT_SIGNALED)
+        return STATUS_INVALID_PARAMETER;
+    None.Value = 0;
+    DxgkpCaptureGpuSync(pData->ObjectCount, pData->ObjectHandleArray, pData->Reserved, Handles, Values);
+    return DxgkSyncQueue(&pData->hContext, 1, Handles, Values, pData->ObjectCount, TRUE, None, NULL);
+}
+
+static NTSTATUS
+NTAPI
+DxgkSignalSynchronizationObjectFromGpu2(
+    _In_ CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *pData)
+{
+    D3DKMT_HANDLE Contexts[D3DDDI_MAX_BROADCAST_CONTEXT];
+    D3DKMT_HANDLE Handles[D3DDDI_MAX_OBJECT_SIGNALED];
+    UINT64 Values[D3DDDI_MAX_OBJECT_SIGNALED];
+    D3DDDICB_SIGNALFLAGS Flags;
+    HANDLE Event = NULL;
+
+    if (pData->ObjectCount > D3DDDI_MAX_OBJECT_SIGNALED ||
+        pData->BroadcastContextCount == 0 || pData->BroadcastContextCount > D3DDDI_MAX_BROADCAST_CONTEXT)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlCopyMemory(&Flags, &pData->Flags, sizeof(Flags));
+    RtlCopyMemory(Contexts, pData->BroadcastContextArray, pData->BroadcastContextCount * sizeof(Contexts[0]));
+    if (Flags.EnqueueCpuEvent)
+        RtlCopyMemory(&Event, pData->Reserved, sizeof(Event));
+    else
+        DxgkpCaptureGpuSync(pData->ObjectCount, pData->ObjectHandleArray, pData->Reserved, Handles, Values);
+    return DxgkSyncQueue(Contexts, pData->BroadcastContextCount, Handles, Values, pData->ObjectCount,
+                         TRUE, Flags, Event);
 }
 
 /* ========================================================================
@@ -2760,6 +2865,7 @@ typedef struct _DXGKRNL_PAGING_QUEUE
     D3DKMT_HANDLE   Handle;
     D3DKMT_HANDLE   hDevice;
     D3DKMT_HANDLE   hSyncObject;
+    PEPROCESS       Process;        /* compared, never followed */
 } DXGKRNL_PAGING_QUEUE, *PDXGKRNL_PAGING_QUEUE;
 
 static ULONG DxgkPagingQueueCookie = 0x51474150; /* "PAGQ" */
@@ -2791,15 +2897,45 @@ DxgkpAllocatePagingQueueHandle(VOID)
     return (D3DKMT_HANDLE)(Sequence ^ DxgkPagingQueueCookie);
 }
 
-static BOOLEAN
-DxgkpIsValidPagingQueue(
+/* Takes one of this process's queues off the list; hDevice != 0: any one of that device. */
+static PDXGKRNL_PAGING_QUEUE
+DxgkpTakePagingQueue(
+    _In_ D3DKMT_HANDLE Handle,
+    _In_ D3DKMT_HANDLE hDevice)
+{
+    PDXGKRNL_PAGING_QUEUE Found = NULL;
+    PLIST_ENTRY Entry;
+
+    DxgkpPagingQueueInit();
+    ExAcquireFastMutex(&DxgkPagingQueueListLock);
+    for (Entry = DxgkPagingQueueListHead.Flink;
+         Entry != &DxgkPagingQueueListHead;
+         Entry = Entry->Flink)
+    {
+        PDXGKRNL_PAGING_QUEUE Candidate =
+            CONTAINING_RECORD(Entry, DXGKRNL_PAGING_QUEUE, ListEntry);
+
+        if (hDevice != 0 ? Candidate->hDevice == hDevice
+                         : Candidate->Handle == Handle && Candidate->Process == PsGetCurrentProcess())
+        {
+            RemoveEntryList(&Candidate->ListEntry);
+            Found = Candidate;
+            break;
+        }
+    }
+    ExReleaseFastMutex(&DxgkPagingQueueListLock);
+    return Found;
+}
+
+D3DKMT_HANDLE
+DxgkPagingQueueDevice(
     _In_ D3DKMT_HANDLE Handle)
 {
-    PLIST_ENTRY Entry;
-    BOOLEAN     Found = FALSE;
+    PLIST_ENTRY   Entry;
+    D3DKMT_HANDLE Found = 0;
 
     if (Handle == 0)
-        return FALSE;
+        return 0;
 
     DxgkpPagingQueueInit();
 
@@ -2810,9 +2946,9 @@ DxgkpIsValidPagingQueue(
     {
         PDXGKRNL_PAGING_QUEUE Candidate =
             CONTAINING_RECORD(Entry, DXGKRNL_PAGING_QUEUE, ListEntry);
-        if (Candidate->Handle == Handle)
+        if (Candidate->Handle == Handle && Candidate->Process == PsGetCurrentProcess())
         {
-            Found = TRUE;
+            Found = Candidate->hDevice;
             break;
         }
     }
@@ -2821,62 +2957,61 @@ DxgkpIsValidPagingQueue(
     return Found;
 }
 
+/* The device goes, and its queues with it. Their fences go with the device's. */
+VOID
+DxgkForgetPagingQueues(
+    _In_ D3DKMT_HANDLE hDevice)
+{
+    PDXGKRNL_PAGING_QUEUE Queue;
+
+    while ((Queue = DxgkpTakePagingQueue(0, hDevice)) != NULL)
+        ExFreePoolWithTag(Queue, TAG_DXGK_SYNC);
+}
+
 static NTSTATUS
 NTAPI
 DxgkCreatePagingQueue(
     _Inout_ D3DKMT_CREATEPAGINGQUEUE *pData)
 {
-    PDXGKRNL_ADAPTER      Adapter;
-    PDXGKRNL_DEVICE       Device;
+    D3DDDI_SYNCHRONIZATIONOBJECTINFO2 Info;
     PDXGKRNL_PAGING_QUEUE Queue;
-    D3DKMT_CREATESYNCHRONIZATIONOBJECT CreateSync;
     NTSTATUS              Status;
 
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    Status = DxgkpValidateDeviceHandleForIoctl(pData->hDevice, &Adapter, &Device);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
     DxgkpPagingQueueInit();
-
-    /* Back the paging queue with a CPU-side fence (monitored fence stand-in). */
-    RtlZeroMemory(&CreateSync, sizeof(CreateSync));
-    CreateSync.hDevice = pData->hDevice;
-    CreateSync.Info.Type = D3DDDI_FENCE;
-    Status = DxgkCreateSynchronizationObject(&CreateSync);
-    if (!NT_SUCCESS(Status))
-        return Status;
 
     Queue = (PDXGKRNL_PAGING_QUEUE)ExAllocatePoolWithTag(NonPagedPool,
                                                          sizeof(*Queue),
                                                          TAG_DXGK_SYNC);
     if (Queue == NULL)
-    {
-        D3DKMT_DESTROYSYNCHRONIZATIONOBJECT DestroySync;
-        RtlZeroMemory(&DestroySync, sizeof(DestroySync));
-        DestroySync.hSyncObject = CreateSync.hSyncObject;
-        DxgkDestroySynchronizationObject(&DestroySync);
         return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* What it's asked for is done before the call comes back, so nobody ever has
+     * to wait for this fence. But programs look at it. */
+    RtlZeroMemory(&Info, sizeof(Info));
+    Info.Type = D3DDDI_MONITORED_FENCE;
+    Info.Flags.NoSignal = 1;
+    RtlZeroMemory(Queue, sizeof(*Queue));
+    Status = DxgkSyncCreate(pData->hDevice, &Info, &Queue->hSyncObject);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Queue, TAG_DXGK_SYNC);
+        return Status;
     }
 
-    RtlZeroMemory(Queue, sizeof(*Queue));
     Queue->Handle = DxgkpAllocatePagingQueueHandle();
     Queue->hDevice = pData->hDevice;
-    Queue->hSyncObject = CreateSync.hSyncObject;
-    InitializeListHead(&Queue->ListEntry);
+    Queue->Process = PsGetCurrentProcess();
+
+    pData->hPagingQueue = Queue->Handle;
+    pData->hSyncObject = Queue->hSyncObject;
+    pData->FenceValueCPUVirtualAddress = Info.MonitoredFence.FenceValueCPUVirtualAddress;
 
     ExAcquireFastMutex(&DxgkPagingQueueListLock);
     InsertTailList(&DxgkPagingQueueListHead, &Queue->ListEntry);
     ExReleaseFastMutex(&DxgkPagingQueueListLock);
-
-    pData->hPagingQueue = Queue->Handle;
-    pData->hSyncObject = Queue->hSyncObject;
-    pData->FenceValueCPUVirtualAddress = NULL;
-
-    DXGKRNL_TRACE("DxgkCreatePagingQueue: queue=0x%X sync=0x%X\n",
-                  Queue->Handle, Queue->hSyncObject);
     return STATUS_SUCCESS;
 }
 
@@ -2885,48 +3020,19 @@ NTAPI
 DxgkDestroyPagingQueue(
     _Inout_ D3DDDI_DESTROYPAGINGQUEUE *pData)
 {
-    PLIST_ENTRY           Entry;
-    PDXGKRNL_PAGING_QUEUE Found = NULL;
-    D3DKMT_HANDLE         hSyncObject = 0;
+    PDXGKRNL_PAGING_QUEUE Queue;
 
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
     if (pData->hPagingQueue == 0)
         return STATUS_INVALID_HANDLE;
 
-    DxgkpPagingQueueInit();
-
-    ExAcquireFastMutex(&DxgkPagingQueueListLock);
-    for (Entry = DxgkPagingQueueListHead.Flink;
-         Entry != &DxgkPagingQueueListHead;
-         Entry = Entry->Flink)
-    {
-        PDXGKRNL_PAGING_QUEUE Candidate =
-            CONTAINING_RECORD(Entry, DXGKRNL_PAGING_QUEUE, ListEntry);
-        if (Candidate->Handle == pData->hPagingQueue)
-        {
-            RemoveEntryList(&Candidate->ListEntry);
-            Found = Candidate;
-            break;
-        }
-    }
-    ExReleaseFastMutex(&DxgkPagingQueueListLock);
-
-    if (Found == NULL)
+    Queue = DxgkpTakePagingQueue(pData->hPagingQueue, 0);
+    if (Queue == NULL)
         return STATUS_INVALID_HANDLE;
 
-    hSyncObject = Found->hSyncObject;
-    ExFreePoolWithTag(Found, TAG_DXGK_SYNC);
-
-    if (hSyncObject != 0)
-    {
-        D3DKMT_DESTROYSYNCHRONIZATIONOBJECT DestroySync;
-        RtlZeroMemory(&DestroySync, sizeof(DestroySync));
-        DestroySync.hSyncObject = hSyncObject;
-        DxgkDestroySynchronizationObject(&DestroySync);
-    }
-
-    DXGKRNL_TRACE("DxgkDestroyPagingQueue: queue=0x%X\n", pData->hPagingQueue);
+    DxgkSyncDestroy(Queue->hSyncObject);
+    ExFreePoolWithTag(Queue, TAG_DXGK_SYNC);
     return STATUS_SUCCESS;
 }
 
@@ -2978,8 +3084,8 @@ DxgkSignalSynchronizationObjectFromCpu(
     PDXGKRNL_DEVICE  Device;
     D3DKMT_HANDLE    Handles[D3DDDI_MAX_OBJECT_SIGNALED];
     UINT64           Fences[D3DDDI_MAX_OBJECT_SIGNALED];
+    D3DDDICB_SIGNALFLAGS Flags;
     NTSTATUS         Status;
-    ULONG            i;
 
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -3012,14 +3118,9 @@ DxgkSignalSynchronizationObjectFromCpu(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    for (i = 0; i < pData->ObjectCount; ++i)
-    {
-        Status = DxgkSyncObjectCpuSignal(Device->Handle, Handles[i], Fences[i]);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    return STATUS_SUCCESS;
+    /* The header for the older interface has the flags as a plain number. */
+    RtlCopyMemory(&Flags, &pData->Flags, sizeof(Flags));
+    return DxgkSyncCpuSignal(Device->Handle, Handles, Fences, pData->ObjectCount, Flags.AllowFenceRewind);
 }
 
 static NTSTATUS
@@ -3031,9 +3132,8 @@ DxgkWaitForSynchronizationObjectFromCpu(
     PDXGKRNL_DEVICE  Device;
     D3DKMT_HANDLE    Handles[D3DDDI_MAX_OBJECT_WAITED_ON];
     UINT64           Fences[D3DDDI_MAX_OBJECT_WAITED_ON];
-    BOOLEAN          NonBlocking;
+    D3DDDI_WAITFORSYNCHRONIZATIONOBJECTFROMCPU_FLAGS Flags;
     NTSTATUS         Status;
-    ULONG            i;
 
     if (pData == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -3065,18 +3165,10 @@ DxgkWaitForSynchronizationObjectFromCpu(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* A supplied async event makes the wait non-blocking. */
-    NonBlocking = (pData->hAsyncEvent != NULL);
-
-    for (i = 0; i < pData->ObjectCount; ++i)
-    {
-        Status = DxgkSyncObjectCpuWait(Device->Handle, Handles[i],
-                                       Fences[i], NonBlocking);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    return STATUS_SUCCESS;
+    /* With an event the call comes back at once. */
+    RtlCopyMemory(&Flags, &pData->Flags, sizeof(Flags));
+    return DxgkSyncCpuWait(Device->Handle, Handles, Fences, pData->ObjectCount, Flags.WaitAny,
+                           pData->hAsyncEvent, 0);
 }
 
 /* ========================================================================
@@ -3089,6 +3181,10 @@ DxgkWaitForSynchronizationObjectFromCpu(
  *
  * Returns the NTSTATUS that should be placed in IoStatus.
  * ====================================================================== */
+/* A win32k from before D3DKMTSubmitCommand knows nothing of the last two; we fill neither. */
+#define DXGKP_INTERFACE_MINIMUM \
+    FIELD_OFFSET(REACTOS_WIN32K_DXGKRNL_INTERFACE, RxgkIntPfnSubmitCommand)
+
 static NTSTATUS
 DxgkpDispatchBufferedIoctlWorker(
     _In_ PIRP              Irp,
@@ -3099,6 +3195,10 @@ DxgkpDispatchBufferedIoctlWorker(
     ULONG   OutputLength  = Stack->Parameters.DeviceIoControl.OutputBufferLength;
     ULONG   IoControlCode = Stack->Parameters.DeviceIoControl.IoControlCode;
     NTSTATUS Status;
+
+    /* Cards with their own addresses have their own way with some of them. */
+    if (DxgkMmuDispatch(IoControlCode, SystemBuffer, InputLength, &Irp->IoStatus.Information, &Status))
+        return Status;
 
     switch (IoControlCode)
     {
@@ -3728,7 +3828,7 @@ DxgkpDispatchBufferedIoctlWorker(
              * that are neither, so a bogus handle fails instead of silently
              * reserving against the shared file context.
              */
-            if (!DxgkpIsValidPagingQueue(pReserve->hPagingQueue) &&
+            if (DxgkPagingQueueDevice(pReserve->hPagingQueue) == 0 &&
                 DxgkLookupAdapterByHandle(pReserve->hPagingQueue) == NULL)
             {
                 return STATUS_INVALID_HANDLE;
@@ -4407,6 +4507,21 @@ DxgkpDispatchBufferedIoctlWorker(
                        (CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *)SystemBuffer);
         }
 
+        case IOCTL_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU:
+            if (InputLength < sizeof(D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+            return DxgkWaitForSynchronizationObjectFromGpu(SystemBuffer);
+
+        case IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU:
+            if (InputLength < sizeof(D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+            return DxgkSignalSynchronizationObjectFromGpu(SystemBuffer);
+
+        case IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2:
+            if (InputLength < sizeof(D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+            return DxgkSignalSynchronizationObjectFromGpu2(SystemBuffer);
+
         case IOCTL_DXGKRNL_EXCHANGE_INTERFACE:
         {
             /*
@@ -4430,7 +4545,7 @@ DxgkpDispatchBufferedIoctlWorker(
             if (InputLength < sizeof(DXGKRNL_INTERFACE_EXCHANGE_IN) || SystemBuffer == NULL)
                 return STATUS_BUFFER_TOO_SMALL;
 
-            if (OutputLength < sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE))
+            if (OutputLength < DXGKP_INTERFACE_MINIMUM)
                 return STATUS_BUFFER_TOO_SMALL;
 
             pExchangeIn = (PDXGKRNL_INTERFACE_EXCHANGE_IN)SystemBuffer;
@@ -4442,12 +4557,12 @@ DxgkpDispatchBufferedIoctlWorker(
                 return STATUS_NOT_SUPPORTED;
             }
 
-            if (pExchangeIn->Size < sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE))
+            if (pExchangeIn->Size < DXGKP_INTERFACE_MINIMUM)
             {
                 DXGKRNL_WARN("IOCTL_DXGKRNL_EXCHANGE_INTERFACE: "
                              "interface size %lu too small (need %u)\n",
                              pExchangeIn->Size,
-                             (ULONG)sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+                             (ULONG)DXGKP_INTERFACE_MINIMUM);
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
@@ -4458,7 +4573,8 @@ DxgkpDispatchBufferedIoctlWorker(
              * to call directly into dxgkrnl without going through IOCTLs.
              */
             pInterface = (PREACTOS_WIN32K_DXGKRNL_INTERFACE)SystemBuffer;
-            RtlZeroMemory(pInterface, sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+            OutputLength = min(OutputLength, sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+            RtlZeroMemory(pInterface, OutputLength);
 
             /* Populate the interface with dxgkrnl's D3DKMT handlers */
             pInterface->RxgkIntPfnPresent            = (PDXGADAPTER_PRESENT)DxgkPresent;
@@ -4521,7 +4637,7 @@ DxgkpDispatchBufferedIoctlWorker(
             pInterface->RxgkIntPfnCreatePagingQueue    = (PDXGADAPTER_CREATEPAGINGQUEUE)DxgkCreatePagingQueue;
             pInterface->RxgkIntPfnDestroyPagingQueue   = (PDXGADAPTER_DESTROYPAGINGQUEUE)DxgkDestroyPagingQueue;
 
-            Irp->IoStatus.Information = sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE);
+            Irp->IoStatus.Information = OutputLength;
 
             DXGKRNL_TRACE("IOCTL_DXGKRNL_EXCHANGE_INTERFACE: "
                           "exchange successful (v%lu), %u callbacks populated\n",
@@ -4696,6 +4812,11 @@ DxgkDispatchDeviceControl(
         case IOCTL_D3DKMT_UPDATEGPUVIRTUALADDRESS:
         case IOCTL_D3DKMT_MAKERESIDENT:
         case IOCTL_D3DKMT_EVICT:
+        case IOCTL_D3DKMT_SUBMITCOMMAND:
+        case IOCTL_D3DKMT_CREATECONTEXTVIRTUAL:
+        case IOCTL_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU:
+        case IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU:
+        case IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2:
         /* Remaining D3DKMT stubs (full Win7 coverage) */
         case IOCTL_D3DKMT_SETALLOCATIONPRIORITY:
         case IOCTL_D3DKMT_QUERYALLOCATIONRESIDENCY:

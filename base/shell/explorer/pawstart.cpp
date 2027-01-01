@@ -11,6 +11,7 @@
 #include "precomp.h"
 #include <math.h>
 #include <reactos/pawkit.h>
+#include "pawwords.h"
 #include <reactos/pawui.h>
 #include <lmcons.h>
 #include <lmaccess.h>
@@ -28,11 +29,12 @@
 #define MAX_PINS    6
 #define MAX_FILES   5
 #define TIMER_CARET 1
+#define WM_SETTINGS (WM_APP + 1)    /* lParam: the list of settings, now ours */
 
 static const WCHAR s_szKey[] = L"Software\\Rune Paw\\PawOS\\Start";
 static const WCHAR s_szUsedKey[] = L"Software\\Rune Paw\\PawOS\\Start\\Used";
 
-enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_LABEL, HIT_FILE, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_SCROLL };
+enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_LABEL, HIT_FILE, HIT_SETTING, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_SCROLL };
 enum VIEW { VIEW_START, VIEW_ALL, VIEW_SEARCH };
 
 /* A picture with see-through parts, colors already multiplied by them */
@@ -95,6 +97,115 @@ struct CFile
     CPic Icon;
 };
 
+/* a button of the Control Panel, or one of s_Tools */
+struct CSetting
+{
+    LPITEMIDLIST Pidl;      /* or NULL */
+    INT Tool;
+    CStringW Name, Words;
+    CPic Icon;
+    CSetting() : Pidl(NULL), Tool(-1) {}
+    ~CSetting() { ILFree(Pidl); }
+};
+
+typedef CAtlArray<CSetting *> CSettings;
+
+static void FreeSettings(CSettings *list)
+{
+    for (size_t i = 0; list && i < list->GetCount(); i++)
+        delete list->GetAt(i);
+    delete list;
+}
+
+/* Runs beside the menu: the first time, every button of the Control Panel has to be loaded to hear its name.
+   After that the Control Panel remembers them. */
+static DWORD WINAPI ReadSettings(LPVOID param)
+{
+    CSettings *list = new CSettings;
+    LPITEMIDLIST pidlPanel = SHCloneSpecialIDList(NULL, CSIDL_CONTROLS, FALSE);
+    CComPtr<IShellFolder> desktop, panel;
+    CComPtr<IEnumIDList> items;
+    if (pidlPanel && SUCCEEDED(SHGetDesktopFolder(&desktop)) &&
+        SUCCEEDED(desktop->BindToObject(pidlPanel, NULL, IID_PPV_ARG(IShellFolder, &panel))) &&
+        panel->EnumObjects(NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &items) == S_OK)
+    {
+        CComPtr<IShellFolder2> details;
+        panel->QueryInterface(IID_PPV_ARG(IShellFolder2, &details));
+        LPITEMIDLIST pidl;
+        while (items->Next(1, &pidl, NULL) == S_OK)
+        {
+            WCHAR name[MAX_PATH] = L"", file[2 * MAX_PATH] = L"";
+            STRRET ret;
+            /* buttons that are a .cpl say only with their icon which file they are in */
+            CComPtr<IExtractIconW> icon;
+            INT index;
+            UINT flags;
+            PCUITEMID_CHILD child = pidl;
+            if (SUCCEEDED(panel->GetUIObjectOf(NULL, 1, &child, IID_NULL_PPV_ARG(IExtractIconW, &icon))) &&
+                icon->GetIconLocation(0, file, MAX_PATH, &index, &flags) != S_OK)
+            {
+                file[0] = 0;
+            }
+            StrCatBuffW(file, L"|", _countof(file));
+            if (SUCCEEDED(panel->GetDisplayNameOf(pidl, SHGDN_INFOLDER, &ret)))
+                StrRetToBufW(&ret, pidl, name, _countof(name));
+            if (SUCCEEDED(panel->GetDisplayNameOf(pidl, SHGDN_FORPARSING, &ret)))
+                StrRetToBufW(&ret, pidl, file + lstrlenW(file), MAX_PATH);
+            if (name[0])
+            {
+                CSetting *setting = new CSetting;
+                setting->Name = name;
+                setting->Pidl = ILCombine(pidlPanel, pidl);
+                for (UINT i = 0; i < _countof(s_SettingWords); i++)
+                {
+                    if (!StrStrIW(file, s_SettingWords[i].Key))
+                        continue;
+                    setting->Words = s_SettingWords[i].Words;
+                    if (StrStrIW(s_SettingWords[i].Key, L".cpl"))
+                    {
+                        setting->Words += L" ";
+                        setting->Words += s_SettingWords[i].Key;
+                    }
+                    break;
+                }
+                /* one that we don't know: what it says about itself */
+                SHELLDETAILS sd;
+                if (setting->Words.IsEmpty() && details && SUCCEEDED(details->GetDetailsOf(pidl, 1, &sd)) &&
+                    SUCCEEDED(StrRetToBufW(&sd.str, pidl, name, _countof(name))))
+                {
+                    setting->Words = name;
+                }
+                list->Add(setting);
+            }
+            CoTaskMemFree(pidl);
+        }
+    }
+    ILFree(pidlPanel);
+
+    for (UINT i = 0; i < _countof(s_Tools); i++)
+    {
+        WCHAR path[MAX_PATH];
+        if (!SearchPathW(NULL, s_Tools[i].Needs, NULL, _countof(path), path, NULL))
+            continue;
+        CSetting *setting = new CSetting;
+        setting->Tool = i;
+        setting->Name.LoadStringW(s_Tools[i].Name);
+        setting->Words = s_Tools[i].Words;
+        list->Add(setting);
+    }
+    if (!::PostMessageW((HWND)param, WM_SETTINGS, 0, (LPARAM)list))
+        FreeSettings(list);
+    return 0;
+}
+
+/* something the search found, other than files */
+struct CResult
+{
+    HITTYPE Type;           /* HIT_PROGRAM, HIT_SETTING or HIT_PLACE */
+    CNode *Node;
+    INT Index;
+};
+
 struct CHit
 {
     RECT rc;
@@ -129,6 +240,9 @@ class CPawStart :
     CStringW m_Search, m_User, m_Date;
     CFile m_Files[MAX_FILES];
     INT m_cFiles;
+    CSettings *m_Settings;
+    DWORD m_SettingsAt;     /* when they were asked for, or 0 */
+    CAtlArray<CResult> m_Results;
     DWORD m_AskId;
     DWORD m_ClosedAt;
     ULONGLONG m_ReadAt;
@@ -350,6 +464,8 @@ class CPawStart :
             p->Icon[0].cx = p->Icon[1].cx = 0;
         for (UINT i = 0; i < _countof(s_Places); i++)
             s_Places[i].Icon.cx = 0;
+        for (size_t i = 0; m_Settings && i < m_Settings->GetCount(); i++)
+            m_Settings->GetAt(i)->Icon.cx = 0;
     }
 
     void NodeIcon(CNode *node, INT x, INT y, BOOL big)
@@ -384,6 +500,26 @@ class CPawStart :
             }
         }
         Picture(file.Icon, x, y);
+    }
+
+    void SettingIcon(CSetting &setting, INT x, INT y)
+    {
+        INT size = S(24);
+        if (setting.Icon.cx != size)
+        {
+            HICON hIcon = NULL;
+            SHFILEINFOW sfi = { 0 };
+            if (!setting.Pidl)
+                ExtractIconExW(s_Tools[setting.Tool].Needs, 0, &hIcon, NULL, 1);
+            else if (SHGetFileInfoW((LPCWSTR)setting.Pidl, 0, &sfi, sizeof(sfi), SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON))
+                hIcon = sfi.hIcon;
+            if (hIcon)
+            {
+                FromIcon(setting.Icon, hIcon, size);
+                DestroyIcon(hIcon);
+            }
+        }
+        Picture(setting.Icon, x, y);
     }
 
     void PlaceIcon(CPlace &place, INT x, INT y)
@@ -648,6 +784,7 @@ class CPawStart :
             return;     /* nothing new since last time */
         m_Pins.SetCount(0);
         m_Hits.SetCount(0);
+        m_Results.SetCount(0);
         delete m_Root;
         m_Root = new CNode;
         m_Root->IsFolder = TRUE;
@@ -827,17 +964,142 @@ class CPawStart :
         m_Hits.Add(hit);
     }
 
-    /* 2: a word in the name starts like this, 1: it is somewhere inside, 0: no */
-    static INT Matches(CNode *node, LPCWSTR words)
+    /* Does a word in the text start like this? */
+    static BOOL HasWord(LPCWSTR text, LPCWSTR start)
     {
-        INT found = 0;
-        for (LPCWSTR name = node->Name, p = name; (p = StrStrIW(p, words)) != NULL; p++)
+        for (LPCWSTR p = text; (p = StrStrIW(p, start)) != NULL; p++)
         {
-            if (p == name || p[-1] == L' ')
-                return 2;
-            found = 1;
+            if (p == text || !IsCharAlphaNumericW(p[-1]))
+                return TRUE;
         }
-        return found;
+        return FALSE;
+    }
+
+    /* 4: the name starts like this, 3: a word in the name does, 2: every word that was typed is in the name or the
+       other words for it, 1: it is somewhere inside the name, 0: no */
+    static INT Matches(LPCWSTR name, LPCWSTR words, LPCWSTR text)
+    {
+        CStringW typed(text);
+        typed.TrimRight();
+        if (typed.IsEmpty())
+            return 0;
+        if (StrStrIW(name, typed) == name)
+            return 4;
+        if (HasWord(name, typed))
+            return 3;
+        BOOL all = TRUE;
+        for (INT at = 0; all && at < typed.GetLength(); )
+        {
+            INT end = typed.Find(L' ', at);
+            if (end < 0)
+                end = typed.GetLength();
+            if (end > at)
+            {
+                CStringW word = typed.Mid(at, end - at);
+                all = HasWord(name, word) || HasWord(words, word);
+            }
+            at = end + 1;
+        }
+        return all ? 2 : StrStrIW(name, typed) ? 1 : 0;
+    }
+
+    static LPCWSTR WordsOf(CNode *node)
+    {
+        CStringW file(PathFindFileNameW(node->Path));
+        for (UINT i = 0; i < _countof(s_ProgramWords); i++)
+        {
+            INT n = lstrlenW(s_ProgramWords[i].Key);
+            if ((file[n < file.GetLength() ? n : 0] == L'.') && !StrCmpNIW(file, s_ProgramWords[i].Key, n))
+                return s_ProgramWords[i].Words;
+        }
+        return L"";
+    }
+
+    static LPCWSTR WordsOf(const CPlace &place)
+    {
+        for (UINT i = 0; i < _countof(s_PlaceWords); i++)
+        {
+            if (place.Csidl == s_PlaceWords[i].Csidl)
+                return s_PlaceWords[i].Words;
+        }
+        return L"";
+    }
+
+    LPCWSTR NameOf(const CResult &result)
+    {
+        switch (result.Type)
+        {
+            case HIT_PROGRAM: return result.Node->Name;
+            case HIT_SETTING: return m_Settings->GetAt(result.Index)->Name;
+            default:          return s_Places[result.Index].Name;
+        }
+    }
+
+    void AddResult(HITTYPE type, CNode *node, INT index)
+    {
+        CResult result = { type, node, index };
+        /* the same name once is enough: some settings are on the menu too */
+        for (size_t i = 0; type != HIT_PROGRAM && i < m_Results.GetCount(); i++)
+        {
+            if (!lstrcmpiW(NameOf(m_Results[i]), NameOf(result)))
+                return;
+        }
+        m_Results.Add(result);
+    }
+
+    /* Programs, settings and places for what was typed. The best fits come first */
+    void Find()
+    {
+        m_Results.SetCount(0);
+        if (m_Search.IsEmpty())
+            return;
+        for (INT fit = 4; fit > 0; fit--)
+        {
+            for (CNode *p = m_Root->Child; p; p = NextNode(p))
+            {
+                if (!p->IsFolder && Matches(p->Name, WordsOf(p), m_Search) == fit)
+                    AddResult(HIT_PROGRAM, p, 0);
+            }
+            for (size_t i = 0; m_Settings && i < m_Settings->GetCount(); i++)
+            {
+                const CSetting *setting = m_Settings->GetAt(i);
+                if (Matches(setting->Name, setting->Words, m_Search) == fit)
+                    AddResult(HIT_SETTING, NULL, (INT)i);
+            }
+            for (INT i = 0; i < (INT)_countof(s_Places); i++)
+            {
+                if (s_Places[i].Text == IDS_PAWSTART_DEVICES)
+                    continue;       /* that is the Device Manager, which has its own name on the menu */
+                if (Matches(s_Places[i].Name, WordsOf(s_Places[i]), m_Search) == fit)
+                    AddResult(HIT_PLACE, NULL, i);
+            }
+        }
+    }
+
+    /* PawOS's own files are no answer for people: what they can use has a name and is found above. Only when nothing
+       was found, a program right in the system's folders may show up, by the start of its name */
+    BOOL IsWantedFile(LPCWSTR path)
+    {
+        /* nor is one more shortcut to something that is in the list already */
+        if (!lstrcmpiW(PathFindExtensionW(path), L".lnk"))
+        {
+            CStringW link(PathFindFileNameW(path));
+            link = link.Left(link.GetLength() - 4);
+            for (size_t i = 0; i < m_Results.GetCount(); i++)
+            {
+                if (!lstrcmpiW(NameOf(m_Results[i]), link))
+                    return FALSE;
+            }
+        }
+        WCHAR dir[MAX_PATH];
+        INT n = GetWindowsDirectoryW(dir, _countof(dir));
+        if (!n || StrCmpNIW(path, dir, n) || path[n] != L'\\')
+            return TRUE;
+        LPCWSTR name = path + n + 1, ext = PathFindExtensionW(path);
+        if (!StrCmpNIW(name, L"system32\\", 9))
+            name += 9;
+        return !m_Results.GetCount() && !StrChrW(name, L'\\') && StrStrIW(name, m_Search) == name &&
+               (!lstrcmpiW(ext, L".exe") || !lstrcmpiW(ext, L".msc"));
     }
 
     INT BodyTop() const { return S(MARGIN + CY_HEADER); }
@@ -865,23 +1127,16 @@ class CPawStart :
             INT row = S(CY_ROW), y = top - m_Scroll, total = 0;
             INT listBottom = m_View == VIEW_ALL ? bottom - S(CY_ROW + 4) : bottom;
             SetRect(&m_rcList, left, top, left + cxLeft, listBottom);
-            /* searching goes twice: names with a word that starts like this come first */
-            INT round = 0;
-            for (CNode *p = m_Root->Child; p; )
+            for (CNode *p = m_View == VIEW_ALL ? m_Root->Child : NULL; p; )
             {
-                BOOL show = m_View == VIEW_ALL || (!p->IsFolder && Matches(p, m_Search) == 2 - round);
-                if (show)
-                {
-                    INT level = 0;
-                    if (m_View == VIEW_ALL)
-                        for (CNode *up = p->Parent; up != m_Root; up = up->Parent)
-                            level++;
-                    if (y + row > top && y < listBottom)
-                        AddHit(p->IsFolder ? HIT_FOLDER : HIT_PROGRAM, 0, left, y, cxLeft, row, p, 0, level);
-                    y += row;
-                    total += row;
-                }
-                if (m_View == VIEW_ALL && p->IsFolder && !p->Open)
+                INT level = 0;
+                for (CNode *up = p->Parent; up != m_Root; up = up->Parent)
+                    level++;
+                if (y + row > top && y < listBottom)
+                    AddHit(p->IsFolder ? HIT_FOLDER : HIT_PROGRAM, 0, left, y, cxLeft, row, p, 0, level);
+                y += row;
+                total += row;
+                if (p->IsFolder && !p->Open)
                 {
                     /* closed: step over what is in it */
                     while (p && !p->Next)
@@ -892,11 +1147,17 @@ class CPawStart :
                 {
                     p = NextNode(p);
                 }
-                if (!p && m_View == VIEW_SEARCH && !round++)
-                    p = m_Root->Child;
             }
             if (m_View == VIEW_SEARCH)
             {
+                for (size_t i = 0; i < m_Results.GetCount(); i++)
+                {
+                    const CResult &result = m_Results[i];
+                    if (y + row > top && y < listBottom)
+                        AddHit(result.Type, 0, left, y, cxLeft, row, result.Node, result.Index);
+                    y += row;
+                    total += row;
+                }
                 for (INT i = -1; i < m_cFiles && m_cFiles; i++)
                 {
                     INT cy = i < 0 ? S(26) : row;
@@ -978,7 +1239,8 @@ class CPawStart :
             RECT rc = hit.rc, rcText = hit.rc;
             BOOL hot = i == m_Hot;
             BOOL big = m_View == VIEW_START && hit.Type == HIT_PROGRAM;
-            BOOL list = m_View != VIEW_START && (hit.Type == HIT_PROGRAM || hit.Type == HIT_FOLDER || hit.Type == HIT_FILE || hit.Type == HIT_FIND);
+            BOOL list = m_View != VIEW_START && (hit.Type == HIT_PROGRAM || hit.Type == HIT_FOLDER || hit.Type == HIT_FILE || hit.Type == HIT_FIND ||
+                                                 hit.Type == HIT_SETTING || (hit.Type == HIT_PLACE && hit.Column == 0));
             if (hit.Column == 2)
                 continue;
             if (list && m_ScrollMax)
@@ -1012,10 +1274,14 @@ class CPawStart :
                     }
                     break;
                 case HIT_PLACE:
-                    if (s_Places[hit.Index].LineAbove)
+                    if (s_Places[hit.Index].LineAbove && hit.Column == 1)
                         Line((float)rc.left + S(8), (float)rc.top - S(5), (float)rc.right - S(8), (float)rc.top - S(5), 1, m_crSub, 80);
                     PlaceIcon(s_Places[hit.Index], x, y);
-                    Text(m_FontBold, crText, s_Places[hit.Index].Name, rcText);
+                    Text(hit.Column == 1 ? m_FontBold : m_Font, crText, s_Places[hit.Index].Name, rcText);
+                    break;
+                case HIT_SETTING:
+                    SettingIcon(*m_Settings->GetAt(hit.Index), x, y);
+                    Text(m_Font, crText, m_Settings->GetAt(hit.Index)->Name, rcText);
                     break;
                 case HIT_LABEL:
                     rcText.left = rc.left + S(12);
@@ -1176,7 +1442,7 @@ class CPawStart :
 
     /***** what happens on a click *****/
 
-    void Launch(LPCWSTR file, LPITEMIDLIST pidl = NULL)
+    void Launch(LPCWSTR file, LPCITEMIDLIST pidl = NULL, LPCWSTR params = NULL)
     {
         SHELLEXECUTEINFOW sei = { sizeof(sei), pidl ? (ULONG)SEE_MASK_INVOKEIDLIST : 0 };
         WCHAR path[MAX_PATH];
@@ -1184,7 +1450,8 @@ class CPawStart :
             file = path;
         sei.nShow = SW_SHOWNORMAL;
         sei.lpFile = file;
-        sei.lpIDList = pidl;
+        sei.lpIDList = (LPVOID)pidl;
+        sei.lpParameters = params;
         ShellExecuteExW(&sei);
     }
 
@@ -1220,6 +1487,19 @@ class CPawStart :
                 CStringW path(m_Files[hit.Index].Path);
                 Hide();
                 Launch(path);
+                break;
+            }
+            case HIT_SETTING:
+            {
+                const CSetting *setting = m_Settings->GetAt(hit.Index);
+                INT tool = setting->Tool;
+                LPITEMIDLIST pidl = setting->Pidl ? ILClone(setting->Pidl) : NULL;
+                Hide();
+                if (pidl)
+                    Launch(NULL, pidl);
+                else if (tool >= 0)
+                    Launch(s_Tools[tool].File, NULL, s_Tools[tool].Params);
+                ILFree(pidl);
                 break;
             }
             case HIT_FOLDER:
@@ -1273,11 +1553,12 @@ class CPawStart :
     {
         CStringW copy(text);
         m_Search = copy;
+        Find();
         /* the files found so far stay while they still fit, until the answer to this search is here */
         INT kept = 0;
         for (INT i = 0; i < m_cFiles; i++)
         {
-            if (m_Search.IsEmpty() || !StrStrIW(m_Files[i].Name, m_Search))
+            if (m_Search.IsEmpty() || !StrStrIW(m_Files[i].Name, m_Search) || !IsWantedFile(m_Files[i].Path))
                 continue;
             if (kept != i)
                 SetFile(kept, m_Files[i].Path);
@@ -1285,7 +1566,7 @@ class CPawStart :
         }
         m_cFiles = kept;
         m_AskId++;
-        if (!m_Search.IsEmpty() && !PawKit_AskFiles(m_hWnd, m_AskId, m_Search, 2 * MAX_FILES))
+        if (!m_Search.IsEmpty() && !PawKit_AskFiles(m_hWnd, m_AskId, m_Search, PAWKIT_MAX_ANSWER))
             m_cFiles = 0;
         m_View = m_Search.IsEmpty() ? VIEW_START : VIEW_SEARCH;
         m_Scroll = 0;
@@ -1350,7 +1631,7 @@ class CPawStart :
                 stop++;
             if (stop >= end)
                 break;
-            if (stop > p && !IsOnMenu(p))
+            if (stop > p && IsWantedFile(p) && !IsOnMenu(p))
                 SetFile(m_cFiles++, p);
             p = stop + 1;
         }
@@ -1369,6 +1650,29 @@ class CPawStart :
         if (m_Hot < 0)
             m_Hot = FirstOf(0);
         return TRUE;
+    }
+
+    /* the settings are here */
+    LRESULT OnSettings(UINT, WPARAM, LPARAM lParam, BOOL &)
+    {
+        BOOL first = m_Hot < 0 || m_Hot == FirstOf(0);
+        FreeSettings(m_Settings);
+        m_Settings = (CSettings *)lParam;
+        Find();
+        if (m_View != VIEW_SEARCH || !IsOpen())
+            return 0;
+        for (INT i = m_cFiles; i-- > 0; )
+        {
+            if (IsWantedFile(m_Files[i].Path))
+                continue;
+            for (INT j = i + 1; j < m_cFiles; j++)
+                SetFile(j - 1, m_Files[j].Path);
+            m_cFiles--;
+        }
+        Refresh();
+        if (first || m_Hot < 0)
+            m_Hot = FirstOf(0);
+        return 0;
     }
 
     /* could this be typed into Run? */
@@ -1478,6 +1782,7 @@ class CPawStart :
                 case HIT_FOLDER:  str = hit.Node->Name; break;
                 case HIT_PLACE:   str = s_Places[hit.Index].Name; break;
                 case HIT_FILE:    str = m_Files[hit.Index].Name; break;
+                case HIT_SETTING: str = m_Settings->GetAt(hit.Index)->Name; break;
                 case HIT_FIND:    str.LoadStringW(IDS_PAWSTART_FIND); break;
                 case HIT_ALL:     str.LoadStringW(IDS_PAWSTART_ALL); break;
                 case HIT_BACK:    str.LoadStringW(IDS_PAWSTART_BACK); break;
@@ -1783,7 +2088,7 @@ class CPawStart :
 
 public:
     CPawStart() :
-        m_Root(NULL), m_cPinned(0), m_Hot(-1), m_Scroll(0), m_ScrollMax(0), m_View(VIEW_START), m_cFiles(0), m_AskId(0), m_ClosedAt(0), m_ReadAt(0),
+        m_Root(NULL), m_cPinned(0), m_Hot(-1), m_Scroll(0), m_ScrollMax(0), m_View(VIEW_START), m_cFiles(0), m_Settings(NULL), m_SettingsAt(0), m_AskId(0), m_ClosedAt(0), m_ReadAt(0),
         m_bCaret(TRUE), m_bMenu(FALSE), m_Dpi(96), m_DragFrom(-1), m_DragScroll(0),
         m_hdc(NULL), m_hbm(NULL), m_hbmOld(NULL), m_Bits(NULL), m_Back(NULL), m_cx(0), m_cy(0),
         m_Font(NULL), m_FontBold(NULL), m_FontBig(NULL)
@@ -1810,6 +2115,7 @@ public:
         MESSAGE_HANDLER(WM_CHAR, OnChar)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
         MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
+        MESSAGE_HANDLER(WM_SETTINGS, OnSettings)
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
     END_MSG_MAP()
 
@@ -1911,6 +2217,10 @@ public:
         SetForegroundWindow(m_hWnd);
         SetFocus();
         SetTimer(TIMER_CARET, 530, NULL);
+
+        /* what the search should know of the Control Panel, now and then again because programs add buttons to it */
+        if ((!m_SettingsAt || GetTickCount() - m_SettingsAt > 60000) && SHCreateThread(ReadSettings, m_hWnd, CTF_COINIT, NULL))
+            m_SettingsAt = max(GetTickCount(), 1u);
         return TRUE;
     }
 };

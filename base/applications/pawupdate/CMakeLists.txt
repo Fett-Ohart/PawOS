@@ -47,7 +47,7 @@ endif()
 
 target_link_libraries(pawupdate pawupdate_core pawui uuid cpprt)
 set_module_type(pawupdate win32gui UNICODE)
-add_importlibs(pawupdate wininet advapi32 uxtheme user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32 ntdll)
+add_importlibs(pawupdate wininet setupapi advapi32 uxtheme user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32 ntdll)
 add_dependencies(pawupdate psdk)
 add_cd_file(TARGET pawupdate DESTINATION reactos/system32 FOR all)
 add_registry_inf(pawupdate_reg.inf)

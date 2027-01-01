@@ -87,7 +87,7 @@ the loading screen is silent. The start-up never waits for it. The boot option `
 ## The Start menu
 
 `base/shell/explorer/pawstart.cpp` is the two column menu: programs on the left (the ones kept there, then the ones
-used most), places on the right, and typing searches the programs and, through PawKit, the files. Right click a program to keep it or take it off.
+used most), places on the right, and typing searches the programs, the Control Panel, a few tools without a shortcut and, through PawKit, the files. Everyday words for them ("wifi", "uninstall") are in `base/shell/explorer/pawwords.h`; PawOS's own files stay out of the results. Right click a program to keep it or take it off.
 The frosted glass is a blurred copy of the screen behind the menu. The colors come from the theme. The classic menu is
 still there: right click the taskbar, Properties, Start Menu.
 

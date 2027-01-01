@@ -22,6 +22,7 @@
 #include <linux/poll.h>
 #include <linux/dma-resv.h>
 #include <linux/sched/signal.h>
+#include <drm/i915_drm.h>
 #include <graft/host.h>
 #define __int64 long long
 #include <graft/pawdoor.h>
@@ -122,12 +123,15 @@ static bool allowed(struct door *d, unsigned int cmd)
 }
 
 /* 32-bit programs. The numbers in Linux's structures lie where 64-bit ones have them, because Windows compilers put 8-byte numbers at
- * multiples of 8 (Linux's 32-bit ones don't). Only two old calls hold addresses and lengths of the program's own size. The size of
- * the structure is part of the call's number, so these two can be told apart from the 64-bit ones. */
+ * multiples of 8 (Linux's 32-bit ones don't). Only a few old calls hold addresses and lengths of the program's own size. The size of
+ * the structure is part of the call's number, so these can be told apart from the 64-bit ones. i915's GETPARAM is one of them
+ * (Linux's own i915_ioc32.c does the same). */
 struct version32 { int major, minor, patch; u32 name_len, name, date_len, date, desc_len, desc; };
 struct unique32 { u32 len, unique; };
 #define VERSION32 DRM_IOWR(0x00, struct version32)
 #define GET_UNIQUE32 DRM_IOWR(0x01, struct unique32)
+struct getparam32 { s32 param; u32 value; };
+#define I915_GETPARAM32 DRM_IOWR(DRM_COMMAND_BASE + DRM_I915_GETPARAM, struct getparam32)
 
 static long ioctl32(struct file *f, unsigned int cmd, unsigned long arg)
 {
@@ -144,6 +148,13 @@ static long ioctl32(struct file *f, unsigned int cmd, unsigned long arg)
 		if (r) return r;
 		a = (struct version32){ v.version_major, v.version_minor, v.version_patchlevel, v.name_len, a.name, v.date_len, a.date, v.desc_len, a.desc };
 		return copy_to_user(user, &a, sizeof(a)) ? -EFAULT : 0;
+	} else if (cmd == I915_GETPARAM32) {
+		struct drm_device *drm = ((struct drm_file *)f->private_data)->minor->dev;
+		struct getparam32 a;
+		struct drm_i915_getparam p;
+		if (copy_from_user(&a, user, sizeof(a))) return -EFAULT;
+		p.param = a.param; p.value = u64_to_user_ptr(a.value);
+		return drm_ioctl_kernel(f, drm->driver->ioctls[DRM_I915_GETPARAM].func, &p, DRM_RENDER_ALLOW);
 	} else {
 		struct unique32 a;
 		struct drm_unique u = {};
@@ -171,7 +182,7 @@ BORDER long long kpi_door_ioctl(void *door, h_u32 cmd, h_u64 arg, h_u32 pid, con
 	long r;
 	if (!allowed(d, cmd)) return -EACCES;
 	graft_program_enter(pid, name);
-	r = cmd == VERSION32 || cmd == GET_UNIQUE32 ? ioctl32(&d->f, cmd, arg) : ask(&d->f, cmd, arg);
+	r = cmd == VERSION32 || cmd == GET_UNIQUE32 || (cmd == I915_GETPARAM32 && !strcmp(d->drm->driver->name, "i915")) ? ioctl32(&d->f, cmd, arg) : ask(&d->f, cmd, arg);
 	graft_program_leave();
 	return r;
 }
@@ -389,3 +400,132 @@ BORDER int kpi_file_map(void *file, h_u64 offset, h_u64 size, h_u32 pid, const c
 	return map_file(file, offset, size, pid, name, out);
 }
 BORDER void kpi_door_unmap(struct kpi_map *map) { view_free(map->cookie); }
+
+/* ---- What the card says about itself: temperatures, fan, clocks, power limit ----
+ * Linux shows these as small text files (sysfs). Here they are found by name, for Overpaw: "gpu_busy_percent" belongs to the
+ * card, "hwmon/temp1_input" to its sensors. The driver's own show and store functions answer. */
+
+struct card_files { struct list_head entry; struct device *dev; const struct attribute *one; const struct attribute_group *group; bool hwmon; };
+static LIST_HEAD(card_files);
+static DEFINE_MUTEX(card_files_lock);
+
+void graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon)
+{
+	struct card_files *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return;
+	f->dev = d; f->one = one; f->group = g; f->hwmon = hwmon;
+	mutex_lock(&card_files_lock);
+	list_add_tail(&f->entry, &card_files);
+	mutex_unlock(&card_files_lock);
+}
+/* one NULL: everything of this device */
+void graft_card_files_gone(struct device *d, const struct attribute *one)
+{
+	struct card_files *f, *n;
+	mutex_lock(&card_files_lock);
+	list_for_each_entry_safe(f, n, &card_files, entry)
+		if (f->dev == d && (!one || f->one == one)) { list_del(&f->entry); kfree(f); }
+	mutex_unlock(&card_files_lock);
+}
+
+/* Settings that Linux has no file for. A driver's own half in kernel/amd/ answers; text NULL: read into buf */
+ssize_t __weak graft_card_extra(struct drm_device *drm, const char *name, char *buf, const char *text) { return -ENOENT; }
+
+static const struct attribute *file_find(struct device *card, const char *name, struct device **dev, umode_t *mode)
+{
+	bool hwmon = !strncmp(name, "hwmon/", 6);
+	struct card_files *f;
+	int i;
+
+	if (hwmon) name += 6;
+	list_for_each_entry(f, &card_files, entry) {
+		if (f->hwmon != hwmon || (hwmon ? f->dev->parent : f->dev) != card) continue;
+		*dev = f->dev;
+		if (f->one) {
+			if (strcmp(f->one->name, name)) continue;
+			*mode = f->one->mode;
+			return f->one;
+		}
+		if (f->group->name || !f->group->attrs) continue;
+		for (i = 0; f->group->attrs[i]; i++) {
+			struct attribute *a = f->group->attrs[i];
+			if (strcmp(a->name, name)) continue;
+			*mode = f->group->is_visible ? f->group->is_visible(&f->dev->kobj, a, i) : a->mode;
+			return *mode ? a : NULL;
+		}
+	}
+	return NULL;
+}
+
+/* text NULL: read up to size - 1 letters into buf and say how many. Otherwise hand text to the driver, 0 is good */
+static int card_file(int card, const char *name, char *buf, int size, const char *text)
+{
+	struct drm_minor *m = minor_of(card, true);
+	const struct attribute *a;
+	const struct device_attribute *da;
+	struct device *dev;
+	umode_t mode = 0;
+	char *page;
+	ssize_t r;
+
+	if (!m) return -ENODEV;
+	page = (char *)__get_free_page(GFP_KERNEL | __GFP_ZERO); /* the drivers count on a whole page that starts at a page */
+	if (!page) return -ENOMEM;
+	r = -ENOENT;
+	if (!text && dev_is_pci(m->dev->dev)) { /* on Linux these two come from the PCI bus, not from the card's driver */
+		struct pci_dev *p = to_pci_dev(m->dev->dev);
+		if (!strcmp(name, "vendor")) r = scnprintf(page, PAGE_SIZE, "0x%04x\n", p->vendor);
+		else if (!strcmp(name, "device")) r = scnprintf(page, PAGE_SIZE, "0x%04x\n", p->device);
+	}
+	if (r == -ENOENT) r = graft_card_extra(m->dev, name, page, text);
+	if (r == -ENOENT) {
+		mutex_lock(&card_files_lock); /* so that the file can't go while it is asked */
+		a = file_find(m->dev->dev, name, &dev, &mode);
+		da = container_of(a, struct device_attribute, attr);
+		if (!a) r = -ENOENT;
+		else if (text) r = (mode & 0222) && da->store ? da->store(dev, (struct device_attribute *)da, text, strlen(text)) : -EACCES;
+		else r = (mode & 0444) && da->show ? da->show(dev, (struct device_attribute *)da, page) : -EACCES;
+		mutex_unlock(&card_files_lock);
+	}
+	if (r >= 0) {
+		if (text) r = 0;
+		else {
+			r = min_t(ssize_t, r, size - 1);
+			memcpy(buf, page, r);
+			buf[r] = 0;
+		}
+	}
+	free_page((unsigned long)page);
+	return r;
+}
+
+BORDER int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program)
+{
+	int r;
+	graft_program_enter(pid, program);
+	r = card_file(card, name, buf, size, NULL);
+	graft_program_leave();
+	return r;
+}
+
+/* Only these can be changed. at_start: from StartValues, before anybody uses the card, and only to make it do less */
+BORDER int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program)
+{
+	static const char *const may[] = { "hwmon/power1_cap", "paw_idle_sleep", "paw_pcie_gen", "pp_od_clk_voltage",
+		"power_dpm_force_performance_level", "hwmon/pwm1", "hwmon/pwm1_enable" };
+	char now[32];
+	long long want, top;
+	int i, r, n = at_start ? 3 : ARRAY_SIZE(may);
+
+	for (i = 0; i < n && strcmp(name, may[i]); i++) ;
+	if (i == n) return -EACCES;
+	graft_program_enter(pid, program);
+	r = 0;
+	if (at_start && !i) {
+		r = card_file(card, "hwmon/power1_cap_default", now, sizeof(now), NULL);
+		if (r > 0) r = kstrtoll(strim(now), 10, &top) || kstrtoll(text, 10, &want) ? -EINVAL : want > 0 && want <= top ? 0 : -ERANGE;
+	}
+	if (!r) r = card_file(card, name, NULL, 0, text);
+	graft_program_leave();
+	return r;
+}

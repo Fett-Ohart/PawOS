@@ -27,6 +27,7 @@ target_link_libraries(stobject pawcamlib pawui uuid wine cpprt atl_classes)
 
 add_importlibs(stobject
     wlanapi
+    iphlpapi
     uxtheme
     version
     setupapi

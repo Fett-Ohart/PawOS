@@ -55,6 +55,7 @@
 #include "vidmm.h"
 #include "pnp.h"
 #include "context.h"
+#include "gpummu.h"
 
 #include <reactos/arc/arc.h>
 /*
@@ -84,6 +85,11 @@ InbvGetGopFrameBufferInfo(
 VOID
 NTAPI
 InbvAcquireDisplayOwnership(VOID);
+
+VOID
+NTAPI
+InbvNotifyDisplayOwnershipLost(
+    _In_opt_ PVOID Callback);
 
 /* ========================================================================
  * POST (boot) display ownership
@@ -1379,6 +1385,7 @@ DxgkpFillInterface(
     Interface->DxgkCbWriteDeviceSpace              = DxgkCbWriteDeviceSpace;      /* 0x58 */
     Interface->DxgkCbIsDevicePresent               = (PVOID)DxgkCbIsDevicePresent;   /* 0x60 */
     Interface->DxgkCbGetHandleData                 = (PVOID)DxgkCbGetHandleData;     /* 0x68 */
+    Interface->DxgkCbReserveGpuVirtualAddressRange = (PVOID)DxgkCbReserveGpuVirtualAddressRange;
     Interface->DxgkCbGetHandleParent               = (PVOID)DxgkCbGetHandleParent;   /* 0x70 */
     Interface->DxgkCbEnumHandleChildren            = (PVOID)DxgkCbEnumHandleChildren; /* 0x78 */
     Interface->DxgkCbNotifyInterrupt               = DxgkCbNotifyInterrupt;       /* 0x80 */
@@ -2612,6 +2619,14 @@ DxgkCbAcquirePostDisplayOwnership(
     if (!InbvHasValidGopFrameBuffer())
     {
         PDXGKRNL_ADAPTER Adapter = (PDXGKRNL_ADAPTER)DeviceHandle;
+
+        /*
+         * Started by a BIOS: the boot picture is drawn through the old VGA
+         * window at 0xA0000, which is the start of the card's own memory.
+         * From here on that memory is the driver's (page tables may well be
+         * the first thing in it), so nobody may draw there any more.
+         */
+        InbvNotifyDisplayOwnershipLost(NULL);
 
         DXGKRNL_ERR("DxgkCbAcquirePostDisplayOwnership: "
                      "no GOP framebuffer, trying VBE DISPI fallback\n");

@@ -143,7 +143,7 @@ UpdateDriverForPlugAndPlayDevicesW(
     IN DWORD InstallFlags,
     OUT PBOOL bRebootRequired OPTIONAL)
 {
-    DEVINSTDATA DevInstData;
+    DEVINSTDATA DevInstData = { 0 };
     SP_DEVINSTALL_PARAMS InstallParams;
     DWORD i;
     LPWSTR Buffer = NULL;
@@ -283,6 +283,11 @@ UpdateDriverForPlugAndPlayDevicesW(
         if (!SearchDriver(&DevInstData, NULL, FullInfPath))
         {
             TRACE("SearchDriver() failed with error 0x%x\n", GetLastError());
+            continue;
+        }
+        if (!MayInstallTheirs(&DevInstData, (InstallFlags & INSTALLFLAG_FORCE) != 0))
+        {
+            TRACE("The user picked PawOS's own driver for this device\n");
             continue;
         }
 
@@ -550,6 +555,10 @@ ScanFoldersForDriver(
 {
     BOOL result;
 
+    /* The user shows us a driver: what was picked or failed before doesn't count any more */
+    if (DevInstData->CustomSearchPath && *DevInstData->CustomSearchPath)
+        ForgetChoice(DevInstData);
+
     /* Search in default location */
     result = SearchDriver(DevInstData, NULL, NULL);
 
@@ -681,7 +690,7 @@ PrepareCurrentDriver(
 }
 
 BOOL
-InstallPreparedDriver(
+RunInstall(
     IN PDEVINSTDATA DevInstData)
 {
     BOOL ret;
@@ -780,6 +789,18 @@ InstallPreparedDriver(
         return FALSE;
     }
 
+    return TRUE;
+}
+
+BOOL
+InstallPreparedDriver(
+    IN PDEVINSTDATA DevInstData)
+{
+    if (!RunInstall(DevInstData))
+        return FALSE;
+
+    /* If it is a maker's driver and doesn't start, ours steps in */
+    CheckNewDriver(DevInstData);
     return TRUE;
 }
 

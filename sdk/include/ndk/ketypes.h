@@ -2142,7 +2142,11 @@ typedef struct _KTHREAD
     };
 
 #if (NTDDI_VERSION >= NTDDI_WIN10) // since 10.0.10240.16384
-    ULONG_PTR AffinityVersion;
+    union
+    {
+        ULONG_PTR AffinityVersion;
+        KSPIN_LOCK ApcQueueLock; // ReactOS: the APC lock, like in NT 5.2. It can't be the ThreadLock, see ke_x.h
+    };
 #endif
     union
     {

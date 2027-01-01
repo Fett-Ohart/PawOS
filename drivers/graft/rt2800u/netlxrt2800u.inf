@@ -322,4 +322,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Ralink Wi-Fi stick"
+Card = "Generic Ralink Wi-Fi USB Adapter"

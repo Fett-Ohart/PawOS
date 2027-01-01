@@ -24,6 +24,14 @@ BEGIN
     IDS_PAW_TURNOFF     "Disable"
     IDS_PAW_TURNON      "Enable"
     IDS_PAW_PROPERTIES  "Properties"
+    IDS_PAW_USEOURS       "Use &PawOS Driver"
+    IDS_PAW_USEOURSTEXT   "Use the PawOS driver instead, if the maker's doesn't work well. You can go back at any time."
+    IDS_PAW_USETHEIRS     "Use &Maker's Driver"
+    IDS_PAW_USETHEIRSTEXT "This device uses the PawOS driver. Go back to the one from its maker."
+    IDS_PAW_USENONE       "If a maker's driver doesn't work well, the PawOS driver can take over here."
+    IDS_PAW_USEFAILED     "PawOS couldn't change the driver. The device keeps the one it had."
+    IDS_PAW_USEWENTBACK   "The maker's driver doesn't start on this PC yet, so the PawOS driver is on again."
+    IDS_PAW_USERESTART    "The change is finished after a restart. Restart now?"
 END
 
 STRINGTABLE

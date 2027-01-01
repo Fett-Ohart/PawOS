@@ -39,5 +39,35 @@ MiAskImageGate(
         return STATUS_SUCCESS;
     }
 
-    return Gate(FileObject);
+    return Gate(FileObject, FALSE);
+}
+
+/* Every time, also if the image is still in memory: it may have been let in as a program, and that
+   says nothing about letting it into the kernel. */
+NTSTATUS
+NTAPI
+MiAskDriverGate(
+    _In_ HANDLE FileHandle)
+{
+    PPAW_IMAGE_GATE Gate = MiImageGate;
+    PFILE_OBJECT FileObject;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Gate == NULL)
+        return STATUS_SUCCESS;
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       0,
+                                       IoFileObjectType,
+                                       KernelMode,
+                                       (PVOID*)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = Gate(FileObject, TRUE);
+    ObDereferenceObject(FileObject);
+    return Status;
 }

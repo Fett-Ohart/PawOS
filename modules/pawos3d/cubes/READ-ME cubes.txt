@@ -1,0 +1,14 @@
+THREE SPINNING CUBES, drawn by a real graphics chip in PawOS
+
+1. Put everything from this zip into the folder PawGrafts (or any other folder).
+2. The grafts have to run: their window says "Intel graphics: RUNS" or "NVIDIA graphics: RUNS" after the desktop is up.
+3. Double-click "Intel cubes". It loads for as long as it needs, then each cube spins for 15 seconds.
+   Nothing goes on to the next cube until you've answered with Y or N. If a cube stops, a box stays open and says why.
+4. "NVIDIA cubes" does the same with the NVIDIA chip.
+
+Afterwards please send Claude intel-cubes.txt or nvidia-cubes.txt from this folder. Everything is in that one file.
+
+If you start it from a stick, it copies itself to C:\PawCubes first, so it loads faster. You can delete that folder any time.
+"Newer Intel driver" and "Newer NVIDIA driver" are only for when the cubes tell you to use them.
+
+Made from open source: Mesa, DXVK, the Vulkan loader, Linux. Sources and licences: https://github.com/Fett-Ohart/PawOS

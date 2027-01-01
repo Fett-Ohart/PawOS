@@ -49,6 +49,12 @@ IDI_ARROWICON ICON "resources/arrow-16x16.ico"
 IDI_CHECKICON ICON "resources/check-16x16.ico"
 IDI_CROSSICON ICON "resources/cross-16x16.ico"
 
+/* The guard dog, 5000 + its size. Made by resources/makedog.py */
+5064 RCDATA "resources/dog64.bin"
+5096 RCDATA "resources/dog96.bin"
+5128 RCDATA "resources/dog128.bin"
+5192 RCDATA "resources/dog192.bin"
+
 STRINGTABLE
 BEGIN
     IDS_ACKPROJECTS "Wine - http://winehq.org\

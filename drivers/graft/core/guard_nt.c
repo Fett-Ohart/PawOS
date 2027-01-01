@@ -6,7 +6,9 @@
  * Before a card is touched, a note goes onto the disk: system32\drivers\NAME.starting. After a quiet
  * minute, an orderly failure or a proper shutdown it is taken away again. Whoever finds it at the start knows that the PC
  * stopped halfway: the driver counts a strike and stays off this time, so that every second start works whatever happens.
- * After three strikes in a row it stays off until somebody asks: delete "Strikes", or tests/start-wifi.c.
+ * After three strikes in a row it stays off until somebody asks: delete "Strikes" in its registry key, or tests/start-wifi.c.
+ * A stick forgets its registry, so there the strikes are a file too: system32\drivers\NAME.strikes. Delete it to try again.
+ * On a disc nothing can be written and nothing is guarded.
  *
  * The value Careful comes from a person or from start-wifi and beats all of it: 0 = always start, 1 = start once (then it is 2), 2 = stay off.
  */
@@ -20,7 +22,7 @@
 
 static WCHAR PathRoom[200];
 static UNICODE_STRING Path = { 0, sizeof(PathRoom), PathRoom };
-static BOOLEAN On, Noted;
+static BOOLEAN On, Noted, Stick;
 static LONG Busy;
 static LONG Left;
 static KMUTEX Turn;
@@ -52,7 +54,7 @@ static void Set(HANDLE Key, PCWSTR Name, ULONG Value) /* 0: take it away */
     else ZwDeleteValueKey(Key, &s);
 }
 /* The note is a small file: at a normal start drivers come before PawOS may write its registry onto the disk */
-static HANDLE OpenNote(ULONG Disposition, ACCESS_MASK Access, ULONG Options)
+static HANDLE OpenNote(PCWSTR End, ULONG Disposition, ACCESS_MASK Access, ULONG Options)
 {
     static WCHAR Room[260];                 /* only with Turn, or in DriverEntry */
     UNICODE_STRING Name = { 0, sizeof(Room), Room }, Service = Path;
@@ -65,30 +67,43 @@ static HANDLE OpenNote(ULONG Disposition, ACCESS_MASK Access, ULONG Options)
     Service.Length -= i * sizeof(WCHAR);
     RtlAppendUnicodeToString(&Name, L"\\SystemRoot\\System32\\drivers\\");
     RtlAppendUnicodeStringToString(&Name, &Service);
-    RtlAppendUnicodeToString(&Name, L".starting");
+    RtlAppendUnicodeToString(&Name, End);
     InitializeObjectAttributes(&oa, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     return NT_SUCCESS(ZwCreateFile(&File, Access | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, Disposition,
                                    Options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0)) ? File : NULL;
 }
+#define STARTING L".starting"
+#define STRIKES  L".strikes"   /* only on a stick, which forgets its registry: one digit */
+#define SATOUT   L".satout"    /* "it stayed off because of a note", for whoever wants to tell the person. Goes away after a good start */
 static BOOLEAN NoteThere(void)
 {
-    HANDLE File = OpenNote(FILE_OPEN, FILE_READ_ATTRIBUTES, 0);
+    HANDLE File = OpenNote(STARTING, FILE_OPEN, FILE_READ_ATTRIBUTES, 0);
     if (File) ZwClose(File);
     return File != NULL;
 }
-static void NoteAway(void)
+static void NoteAway(PCWSTR End)
 {
-    HANDLE File = OpenNote(FILE_OPEN, DELETE, FILE_DELETE_ON_CLOSE);
+    HANDLE File = OpenNote(End, FILE_OPEN, DELETE, FILE_DELETE_ON_CLOSE);
     if (File) ZwClose(File);
 }
-static void WriteNote(void) /* all the way onto the disk */
+static ULONG ReadStrikes(void)
 {
-    static CHAR Text[] = "PawOS puts this file here while a network driver starts and takes it away when all went well.\r\n";
-    HANDLE Handle = OpenNote(FILE_OVERWRITE_IF, GENERIC_WRITE, FILE_WRITE_THROUGH);
+    HANDLE File = OpenNote(STRIKES, FILE_OPEN, GENERIC_READ, 0);
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER Start = { { 0 } };
+    CHAR c = '0';
+    if (!File) return 0;
+    if (!NT_SUCCESS(ZwReadFile(File, NULL, NULL, NULL, &io, &c, 1, &Start, NULL)) || c < '0' || c > '9') c = '0';
+    ZwClose(File);
+    return c - '0';
+}
+static BOOLEAN WriteNote(PCWSTR End, PCSTR Text) /* all the way onto the disk */
+{
+    HANDLE Handle = OpenNote(End, FILE_OVERWRITE_IF, GENERIC_WRITE, FILE_WRITE_THROUGH);
     IO_STATUS_BLOCK io;
     PFILE_OBJECT File;
-    if (!Handle) { DbgPrint("graft: couldn't leave the note for the next start\n"); return; }
-    ZwWriteFile(Handle, NULL, NULL, NULL, &io, Text, sizeof(Text) - 1, NULL, NULL);
+    if (!Handle) { DbgPrint("graft: couldn't leave the note for the next start\n"); return FALSE; }
+    ZwWriteFile(Handle, NULL, NULL, NULL, &io, (PVOID)Text, (ULONG)strlen(Text), NULL, NULL);
     /* PawOS's kernel doesn't offer ZwFlushBuffersFile to drivers, so ask the file system itself */
     if (NT_SUCCESS(ObReferenceObjectByHandle(Handle, 0, *IoFileObjectType, KernelMode, (PVOID *)&File, NULL)))
     {
@@ -105,9 +120,10 @@ static void WriteNote(void) /* all the way onto the disk */
         ObDereferenceObject(File);
     }
     ZwClose(Handle);
+    return TRUE;
 }
-/* A stick or disc keeps the registry in memory only: a note would be forgotten, and a freeze would come back at every start */
-static BOOLEAN Forgets(void)
+/* Is that word among the start menu's options? */
+static BOOLEAN Said(PCWSTR Word)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control"), Value = RTL_CONSTANT_STRING(L"SystemStartOptions");
     OBJECT_ATTRIBUTES oa;
@@ -121,7 +137,7 @@ static BOOLEAN Forgets(void)
     if (v)
     {
         RtlZeroMemory(v, 2048);
-        if (NT_SUCCESS(ZwQueryValueKey(Key, &Value, KeyValuePartialInformation, v, 2046, &n))) Is = wcsstr((PWSTR)v->Data, L"MININT") != NULL;
+        if (NT_SUCCESS(ZwQueryValueKey(Key, &Value, KeyValuePartialInformation, v, 2046, &n))) Is = wcsstr((PWSTR)v->Data, Word) != NULL;
         ExFreePoolWithTag(v, 'drGG');
     }
     ZwClose(Key);
@@ -133,11 +149,13 @@ static void Note(BOOLEAN Starting)
 {
     HANDLE Key;
     if (Noted == Starting) return;
-    if (Starting) WriteNote();
+    if (Starting) WriteNote(STARTING, "PawOS puts this file here while a driver starts and takes it away when all went well.\r\n");
     else
     {
-        NoteAway();
-        if ((Key = OpenKey())) { Set(Key, L"Strikes", 0); ZwClose(Key); }
+        NoteAway(STARTING);
+        NoteAway(SATOUT);
+        if (Stick) NoteAway(STRIKES);
+        else if ((Key = OpenKey())) { Set(Key, L"Strikes", 0); ZwClose(Key); }
     }
     Noted = Starting;
 }
@@ -168,9 +186,15 @@ int host_guard_open(void *RegistryPath, int NeverMetAChip)
     Busy = 0;
     KeInitializeMutex(&Turn, 0);
     KeInitializeEvent(&Stop, NotificationEvent, FALSE);
+    if (Said(L"NOGRAFT"))
+    {
+        DbgPrint("graft: NOGRAFT was said at the start, so this driver stays off\n");
+        return 0;
+    }
     if (!(Key = OpenKey())) return !NeverMetAChip;
     Careful = Get(Key, L"Careful", 99);
-    Strikes = Get(Key, L"Strikes", 0);
+    Stick = Said(L"MININT"); /* a stick or disc keeps the registry in memory only */
+    Strikes = Stick ? ReadStrikes() : Get(Key, L"Strikes", 0);
     if (Careful == 1 && !NoteThere())
     {
         Set(Key, L"Careful", 2);
@@ -182,13 +206,18 @@ int host_guard_open(void *RegistryPath, int NeverMetAChip)
         May = !Careful;
         if (Careful) Set(Key, L"Careful", 2);
         if (Strikes) Set(Key, L"Strikes", 0);
-        NoteAway();
+        NoteAway(STARTING);
     }
-    else if (Forgets()) May = !NeverMetAChip;
+    else if (Stick && NeverMetAChip) May = 0;
     else if (NoteThere())
     {
-        Set(Key, L"Strikes", ++Strikes);    /* PawOS saves this by itself a little later: this start will work */
-        NoteAway();
+        static CHAR Digit[] = "0";
+        Strikes++;
+        Digit[0] = (CHAR)('0' + min(Strikes, 9));
+        if (Stick) WriteNote(STRIKES, Digit);
+        else Set(Key, L"Strikes", Strikes); /* PawOS saves this by itself a little later: this start will work */
+        WriteNote(SATOUT, Digit);
+        NoteAway(STARTING);
         DbgPrint("graft: the PC stopped while this driver was starting. It stays off this time (strike %lu)\n", Strikes);
         May = 0;
     }

@@ -700,19 +700,12 @@ __forceinline uint32_t __cdecl count_sequential_high_zeroes(uint32_t const u) th
             add edx, ecx
         }
         #else // ^^^ _MSC_VER ^^^ // vvv !_MSC_VER vvv //
-	    uint64_t retval;
-	    __asm__(
-            "mull %[multiplier]\n"
-            "movl %%eax, %%ecx\n"
-            "movl %[multiplicand_lo], %%eax\n"
-            "mull %[multiplier]\n"
-            "addl %%ecx, %%edx\n"
-            : "=A" (retval)
-            : [multiplicand_hi] "a" ((uint32_t)((multiplicand >> 32) & 0xFFFFFFFF)),
-              [multiplicand_lo] "rm" ((uint32_t)((multiplicand >>  0) & 0xFFFFFFFF)),
-              [multiplier] "rm" (multiplier)
-            : "ecx" );
-        return retval;
+        // Plain C: GCC makes the same two multiplications out of this. The assembly
+        // that was here did not say that it overwrites edx and eax early, so an
+        // operand could be read through a register that was already gone.
+        uint32_t const high = static_cast<uint32_t>(multiplicand >> 32) * multiplier;
+        uint64_t const low  = static_cast<uint64_t>(static_cast<uint32_t>(multiplicand)) * multiplier;
+        return low + (static_cast<uint64_t>(high) << 32);
         #endif // !_MSC_VER
     }
 #else

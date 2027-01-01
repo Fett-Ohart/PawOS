@@ -8,9 +8,16 @@ set(FFMPEG_SOURCE
     libavcodec/aac/aacdec_usac_mps212.c
     libavcodec/aac_ac3_parser.c
     libavcodec/aac_parser.c
+    libavcodec/aaccoder.c
+    libavcodec/aacenc.c
+    libavcodec/aacenc_is.c
+    libavcodec/aacenc_tns.c
+    libavcodec/aacencdsp.c
+    libavcodec/aacenctab.c
     libavcodec/aacps_common.c
     libavcodec/aacps_float.c
     libavcodec/aacpsdsp_float.c
+    libavcodec/aacpsy.c
     libavcodec/aacsbr.c
     libavcodec/aactab.c
     libavcodec/ac3.c
@@ -36,6 +43,7 @@ set(FFMPEG_SOURCE
     libavcodec/aom_film_grain.c
     libavcodec/apedec.c
     libavcodec/atsc_a53.c
+    libavcodec/audio_frame_queue.c
     libavcodec/av1_parse.c
     libavcodec/av1_parser.c
     libavcodec/avcodec.c
@@ -45,11 +53,13 @@ set(FFMPEG_SOURCE
     libavcodec/bitstreamfilter.c
     libavcodec/blockdsp.c
     libavcodec/bsf.c
+    libavcodec/bsf/aac_adtstoasc.c
     libavcodec/bsf/extract_extradata.c
     libavcodec/bsf/h264_mp4toannexb.c
     libavcodec/bsf/packetsync.c
     libavcodec/bsf/sink.c
     libavcodec/bsf/source.c
+    libavcodec/bsf/vp9_superframe.c
     libavcodec/bsf/vp9_superframe_split.c
     libavcodec/bsfgraph.c
     libavcodec/bswapdsp.c
@@ -86,6 +96,7 @@ set(FFMPEG_SOURCE
     libavcodec/flacdec.c
     libavcodec/flacdsp.c
     libavcodec/flvdec.c
+    libavcodec/frame_thread_encoder.c
     libavcodec/gain_map.c
     libavcodec/get_buffer.c
     libavcodec/golomb.c
@@ -128,6 +139,7 @@ set(FFMPEG_SOURCE
     libavcodec/lcevctab.c
     libavcodec/libdav1d.c
     libavcodec/lossless_audiodsp.c
+    libavcodec/lpc.c
     libavcodec/lsp.c
     libavcodec/mathtables.c
     libavcodec/me_cmp.c
@@ -176,6 +188,8 @@ set(FFMPEG_SOURCE
     libavcodec/opus/dec.c
     libavcodec/opus/dec_celt.c
     libavcodec/opus/dsp.c
+    libavcodec/opus/enc.c
+    libavcodec/opus/enc_psy.c
     libavcodec/opus/frame_duration_tab.c
     libavcodec/opus/parse.c
     libavcodec/opus/parser.c
@@ -193,6 +207,7 @@ set(FFMPEG_SOURCE
     libavcodec/pngdec.c
     libavcodec/pngdsp.c
     libavcodec/profiles.c
+    libavcodec/psymodel.c
     libavcodec/pthread.c
     libavcodec/pthread_frame.c
     libavcodec/pthread_slice.c
@@ -250,11 +265,13 @@ set(FFMPEG_SOURCE
     libavcodec/wmv2data.c
     libavcodec/wmv2dec.c
     libavcodec/wmv2dsp.c
+    libavcodec/x86/aacencdsp_init.c
     libavcodec/x86/aacpsdsp_init.c
     libavcodec/x86/ac3dsp_init.c
     libavcodec/x86/alacdsp_init.c
     libavcodec/x86/blockdsp_init.c
     libavcodec/x86/bswapdsp_init.c
+    libavcodec/x86/celt_pvq_init.c
     libavcodec/x86/constants.c
     libavcodec/x86/fdct.c
     libavcodec/x86/fdctdsp_init.c
@@ -266,6 +283,7 @@ set(FFMPEG_SOURCE
     libavcodec/x86/hpeldsp_init.c
     libavcodec/x86/idctdsp_init.c
     libavcodec/x86/lossless_audiodsp_init.c
+    libavcodec/x86/lpc_init.c
     libavcodec/x86/me_cmp_init.c
     libavcodec/x86/mpeg4videodsp.c
     libavcodec/x86/mpegaudiodsp.c
@@ -295,12 +313,14 @@ set(FFMPEG_SOURCE
     libavformat/amr.c
     libavformat/ape.c
     libavformat/apetag.c
+    libavformat/apv.c
     libavformat/asf.c
     libavformat/asf_tags.c
     libavformat/asfcrypt.c
     libavformat/asfdec_f.c
     libavformat/au.c
     libavformat/av1.c
+    libavformat/avc.c
     libavformat/avformat.c
     libavformat/avidec.c
     libavformat/avio.c
@@ -308,6 +328,9 @@ set(FFMPEG_SOURCE
     libavformat/avlanguage.c
     libavformat/caf.c
     libavformat/cafdec.c
+    libavformat/cbs.c
+    libavformat/cbs_apv.c
+    libavformat/cbs_av1.c
     libavformat/codecstring.c
     libavformat/demux.c
     libavformat/demux_utils.c
@@ -315,15 +338,18 @@ set(FFMPEG_SOURCE
     libavformat/dump.c
     libavformat/dv.c
     libavformat/dvdclut.c
+    libavformat/evc.c
     libavformat/file.c
     libavformat/flac_picture.c
     libavformat/flacdec.c
     libavformat/flvdec.c
     libavformat/format.c
     libavformat/h264dec.c
+    libavformat/hevc.c
     libavformat/iamf.c
     libavformat/iamf_parse.c
     libavformat/iamf_reader.c
+    libavformat/iamf_writer.c
     libavformat/id3v1.c
     libavformat/id3v2.c
     libavformat/img2.c
@@ -333,10 +359,15 @@ set(FFMPEG_SOURCE
     libavformat/m4vdec.c
     libavformat/matroska.c
     libavformat/matroskadec.c
+    libavformat/matroskaenc.c
     libavformat/metadata.c
     libavformat/mov.c
     libavformat/mov_chan.c
     libavformat/mov_esds.c
+    libavformat/movenc.c
+    libavformat/movenc_ttml.c
+    libavformat/movenccenc.c
+    libavformat/movenchint.c
     libavformat/mp3dec.c
     libavformat/mpeg.c
     libavformat/mpegts.c
@@ -361,10 +392,14 @@ set(FFMPEG_SOURCE
     libavformat/protocols.c
     libavformat/qtpalette.c
     libavformat/rawdec.c
+    libavformat/rawutils.c
     libavformat/replaygain.c
     libavformat/riff.c
     libavformat/riffdec.c
+    libavformat/riffenc.c
     libavformat/rmsipr.c
+    libavformat/rtp.c
+    libavformat/rtpenc_chain.c
     libavformat/sdp.c
     libavformat/seek.c
     libavformat/url.c
@@ -373,6 +408,7 @@ set(FFMPEG_SOURCE
     libavformat/version.c
     libavformat/vorbiscomment.c
     libavformat/vpcc.c
+    libavformat/vvc.c
     libavformat/w64.c
     libavformat/wavdec.c
     libavformat/wv.c
@@ -530,12 +566,14 @@ set(FFMPEG_SOURCE
     libswscale/x86/yuv2rgb.c
     libswscale/yuv2rgb.c)
 set(FFMPEG_NASM
+    libavcodec/x86/aacencdsp.asm
     libavcodec/x86/aacpsdsp.asm
     libavcodec/x86/ac3dsp.asm
     libavcodec/x86/ac3dsp_downmix.asm
     libavcodec/x86/alacdsp.asm
     libavcodec/x86/blockdsp.asm
     libavcodec/x86/bswapdsp.asm
+    libavcodec/x86/celt_pvq_search.asm
     libavcodec/x86/dct32.asm
     libavcodec/x86/flacdsp.asm
     libavcodec/x86/fpel.asm
@@ -554,6 +592,7 @@ set(FFMPEG_NASM
     libavcodec/x86/idctdsp.asm
     libavcodec/x86/imdct36.asm
     libavcodec/x86/lossless_audiodsp.asm
+    libavcodec/x86/lpc.asm
     libavcodec/x86/me_cmp.asm
     libavcodec/x86/opusdsp.asm
     libavcodec/x86/pngdsp.asm

@@ -4405,16 +4405,16 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             break;
         }
 
-#ifndef __REACTOS__
 #ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wswitch"
 #endif
-        case FileRenameInformationEx:
+        case FileRenameInformationEx: // PawOS: on, ReplaceFile needs it
             TRACE("FileRenameInformationEx\n");
             Status = set_rename_information(Vcb, Irp, IrpSp->FileObject, IrpSp->Parameters.SetFile.FileObject, true);
             break;
 
+#ifndef __REACTOS__
         case FileLinkInformationEx:
             TRACE("FileLinkInformationEx\n");
             Status = set_link_information(Vcb, Irp, IrpSp->FileObject, IrpSp->Parameters.SetFile.FileObject, true);
@@ -4436,9 +4436,9 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             WARN("unimplemented FileInformationClass FileStorageReserveIdInformation\n");
             break;
 
+#endif
 #ifndef _MSC_VER
 #pragma GCC diagnostic pop
-#endif
 #endif
 
         default:

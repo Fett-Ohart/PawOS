@@ -28,8 +28,18 @@ static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "firmware_class."
 module_param_string(path, fw_path, sizeof(fw_path), 0);
+/* Two files of 28 and 63 MB serve all newer NVIDIA chips. Linux links to them from every chip's folder, NT's drives have no such links */
+static const char *fw_other_name(const char *name, char *to, size_t n)
+{
+	const char *file = strstr(name, "/gsp/gsp-");
+	const char *home = !file || strncmp(name, "nvidia/", 7) ? NULL : !strncmp(name + 7, "tu", 2) ? "nvidia/tu102" : "nvidia/ga102";
+	if (!home || !strncmp(name, home, strlen(home)) || snprintf(to, n, "%s%s", home, file) >= n) return NULL;
+	return to;
+}
 int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
 {
+	const char *other;
+	char there[120];
 	struct firmware *f;
 	char path[200];
 	void *data;
@@ -44,6 +54,7 @@ int firmware_request_nowarn(const struct firmware **out, const char *name, struc
 		if (snprintf(own, sizeof(own), strchr(fw_path, ':') ? "/??/%s/%s" : "%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
 	}
 	if (e == -1) e = host_file_read(path, &data, &f->size);
+	if (e == -1 && (other = fw_other_name(name, there, sizeof(there)))) { kfree(f); return firmware_request_nowarn(out, other, d); }
 	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
 	f->data = f->priv = data;
 	*out = f;
@@ -140,13 +151,25 @@ int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n)
 	return r;
 }
 
-/* ---- Boxes around the card. They exist, so drivers are content; PawOS has nobody yet who looks inside. ---- */
+/* ---- Boxes around the card. kernel/door.c hands what is in them to programs such as Overpaw. ---- */
 
-static void box_release(struct device *d) { kfree(d); }
-struct device *hwmon_device_register_with_groups(struct device *p, const char *name, void *data, const struct attribute_group **g)
+void graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon);
+void graft_card_files_gone(struct device *d, const struct attribute *one);
+struct sensor { struct device_attribute da; const struct hwmon_ops *ops; enum hwmon_sensor_types type; u32 what; int channel; bool text; char name[36]; };
+struct box { struct device dev; struct sensor *sensors; struct attribute **list; struct attribute_group group; };
+static void box_release(struct device *d)
 {
-	struct device *d = kzalloc(sizeof(*d), GFP_KERNEL);
-	if (!d) return ERR_PTR(-ENOMEM);
+	struct box *b = container_of(d, struct box, dev);
+	kfree(b->sensors);
+	kfree(b->list);
+	kfree(b);
+}
+static struct device *box_new(struct device *p, const char *name, void *data)
+{
+	struct box *b = kzalloc(sizeof(*b), GFP_KERNEL);
+	struct device *d;
+	if (!b) return ERR_PTR(-ENOMEM);
+	d = &b->dev;
 	d->parent = p;
 	d->release = box_release;
 	dev_set_name(d, "%s", name);
@@ -154,11 +177,109 @@ struct device *hwmon_device_register_with_groups(struct device *p, const char *n
 	if (device_register(d)) { put_device(d); return ERR_PTR(-ENOMEM); }
 	return d;
 }
+struct device *hwmon_device_register_with_groups(struct device *p, const char *name, void *data, const struct attribute_group **g)
+{
+	struct device *d = box_new(p, name, data);
+	if (IS_ERR(d)) return d;
+	for (; g && *g; g++) graft_card_files(d, NULL, *g, true);
+	return d;
+}
+
+/* The newer way: a driver says which sensors it has as bits, and answers by number. Linux makes the same small files out of that, and so do we.
+ * The words stand in the order of the enums in linux/hwmon.h; "%d" is the sensor's number */
+#define WORDS(...) (const char *const []) { __VA_ARGS__, NULL }
+static const struct { int from; const char *const *word; } sensor_words[hwmon_max] = {
+	[hwmon_chip] = { 0, WORDS("temp_reset_history", "in_reset_history", "curr_reset_history", "power_reset_history", "", "update_interval", "update_interval_us", "alarms", "samples",
+		"curr_samples", "in_samples", "power_samples", "temp_samples", "beep_enable") },
+	[hwmon_temp] = { 1, WORDS("temp%d_enable", "temp%d_input", "temp%d_type", "temp%d_lcrit", "temp%d_lcrit_hyst", "temp%d_min", "temp%d_min_hyst", "temp%d_max", "temp%d_max_hyst",
+		"temp%d_crit", "temp%d_crit_hyst", "temp%d_emergency", "temp%d_emergency_hyst", "temp%d_alarm", "temp%d_lcrit_alarm", "temp%d_min_alarm", "temp%d_max_alarm",
+		"temp%d_crit_alarm", "temp%d_emergency_alarm", "temp%d_fault", "temp%d_offset", "temp%d_label", "temp%d_lowest", "temp%d_highest", "temp%d_reset_history",
+		"temp%d_rated_min", "temp%d_rated_max", "temp%d_beep") },
+	[hwmon_in] = { 0, WORDS("in%d_enable", "in%d_input", "in%d_min", "in%d_max", "in%d_lcrit", "in%d_crit", "in%d_lemergency", "in%d_emergency", "in%d_average", "in%d_lowest", "in%d_highest",
+		"in%d_reset_history", "in%d_label", "in%d_alarm", "in%d_min_alarm", "in%d_max_alarm", "in%d_lcrit_alarm", "in%d_crit_alarm", "in%d_lemergency_alarm",
+		"in%d_emergency_alarm", "in%d_rated_min", "in%d_rated_max", "in%d_beep", "in%d_fault") },
+	[hwmon_curr] = { 1, WORDS("curr%d_enable", "curr%d_input", "curr%d_min", "curr%d_max", "curr%d_lcrit", "curr%d_crit", "curr%d_emergency", "curr%d_average", "curr%d_lowest", "curr%d_highest",
+		"curr%d_reset_history", "curr%d_label", "curr%d_alarm", "curr%d_min_alarm", "curr%d_max_alarm", "curr%d_lcrit_alarm", "curr%d_crit_alarm", "curr%d_emergency_alarm",
+		"curr%d_rated_min", "curr%d_rated_max", "curr%d_beep") },
+	[hwmon_power] = { 1, WORDS("power%d_enable", "power%d_average", "power%d_average_interval", "power%d_average_interval_max", "power%d_average_interval_min", "power%d_average_highest",
+		"power%d_average_lowest", "power%d_average_max", "power%d_average_min", "power%d_input", "power%d_input_highest", "power%d_input_lowest", "power%d_reset_history",
+		"power%d_accuracy", "power%d_cap", "power%d_cap_hyst", "power%d_cap_max", "power%d_cap_min", "power%d_min", "power%d_max", "power%d_crit", "power%d_lcrit",
+		"power%d_label", "power%d_alarm", "power%d_cap_alarm", "power%d_min_alarm", "power%d_max_alarm", "power%d_lcrit_alarm", "power%d_crit_alarm", "power%d_rated_min",
+		"power%d_rated_max") },
+	[hwmon_energy] = { 1, WORDS("energy%d_enable", "energy%d_input", "energy%d_label") },
+	[hwmon_energy64] = { 1, WORDS("energy%d_enable", "energy%d_input", "energy%d_label") },
+	[hwmon_humidity] = { 1, WORDS("humidity%d_enable", "humidity%d_input", "humidity%d_label", "humidity%d_min", "humidity%d_min_hyst", "humidity%d_max", "humidity%d_max_hyst",
+		"humidity%d_alarm", "humidity%d_fault", "humidity%d_rated_min", "humidity%d_rated_max", "humidity%d_min_alarm", "humidity%d_max_alarm") },
+	[hwmon_fan] = { 1, WORDS("fan%d_enable", "fan%d_input", "fan%d_label", "fan%d_min", "fan%d_max", "fan%d_div", "fan%d_pulses", "fan%d_target", "fan%d_alarm", "fan%d_min_alarm",
+		"fan%d_max_alarm", "fan%d_fault", "fan%d_beep") },
+	[hwmon_pwm] = { 1, WORDS("pwm%d", "pwm%d_enable", "pwm%d_mode", "pwm%d_freq", "pwm%d_auto_channels_temp") },
+	[hwmon_intrusion] = { 0, WORDS("intrusion%d_alarm", "intrusion%d_beep") },
+};
+static ssize_t sensor_show(struct device *d, struct device_attribute *a, char *buf)
+{
+	struct sensor *s = container_of(a, struct sensor, da);
+	const char *text = NULL;
+	long val = 0;
+	int r;
+	if (s->text) {
+		r = s->ops->read_string ? s->ops->read_string(d, s->type, s->what, s->channel, &text) : -EOPNOTSUPP;
+		return r < 0 ? r : sysfs_emit(buf, "%s\n", text ? text : "");
+	}
+	r = s->ops->read ? s->ops->read(d, s->type, s->what, s->channel, &val) : -EOPNOTSUPP;
+	return r < 0 ? r : sysfs_emit(buf, "%ld\n", val);
+}
+static ssize_t sensor_store(struct device *d, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct sensor *s = container_of(a, struct sensor, da);
+	long val;
+	int r = kstrtol(buf, 10, &val);
+	if (!r) r = s->ops->write ? s->ops->write(d, s->type, s->what, s->channel, val) : -EOPNOTSUPP;
+	return r < 0 ? r : n;
+}
+/* s NULL: only count */
+static int sensors_of(const struct hwmon_chip_info *i, void *data, struct sensor *s, struct attribute **list)
+{
+	const struct hwmon_channel_info *const *c;
+	int n = 0, channel, bit;
+	for (c = i->info; *c; c++) {
+		const char *const *word = (*c)->type < hwmon_max ? sensor_words[(*c)->type].word : NULL;
+		for (channel = 0; word && (*c)->config[channel]; channel++)
+			for (bit = 0; word[bit]; bit++) {
+				umode_t mode;
+				if (!((*c)->config[channel] & BIT(bit)) || !word[bit][0]) continue;
+				mode = i->ops->visible ? i->ops->visible : i->ops->is_visible ? i->ops->is_visible(data, (*c)->type, bit, channel) : 0;
+				if (!mode) continue;
+				if (s) {
+					snprintf(s[n].name, sizeof(s[n].name), word[bit], channel + sensor_words[(*c)->type].from);
+					s[n].ops = i->ops; s[n].type = (*c)->type; s[n].what = bit; s[n].channel = channel;
+					s[n].text = strstr(word[bit], "_label") != NULL;
+					s[n].da.attr.name = s[n].name; s[n].da.attr.mode = mode;
+					s[n].da.show = sensor_show; s[n].da.store = sensor_store;
+					list[n] = &s[n].da.attr;
+				}
+				n++;
+			}
+	}
+	return n;
+}
 struct device *hwmon_device_register_with_info(struct device *p, const char *name, void *data, const struct hwmon_chip_info *i, const struct attribute_group **g)
 {
-	return hwmon_device_register_with_groups(p, name, data, g);
+	struct device *d = hwmon_device_register_with_groups(p, name, data, g);
+	struct box *b;
+	int n;
+	if (IS_ERR(d) || !i || !i->ops || !i->info) return d;
+	b = container_of(d, struct box, dev);
+	n = sensors_of(i, data, NULL, NULL);
+	if (!n) return d;
+	b->sensors = kcalloc(n, sizeof(*b->sensors), GFP_KERNEL);
+	b->list = kcalloc(n + 1, sizeof(*b->list), GFP_KERNEL);
+	if (!b->sensors || !b->list) { hwmon_device_unregister(d); return ERR_PTR(-ENOMEM); }
+	sensors_of(i, data, b->sensors, b->list);
+	b->group.attrs = b->list;
+	graft_card_files(d, NULL, &b->group, true);
+	return d;
 }
-void hwmon_device_unregister(struct device *d) { device_unregister(d); }
+void hwmon_device_unregister(struct device *d) { if (IS_ERR_OR_NULL(d)) return; graft_card_files_gone(d, NULL); device_unregister(d); }
 
 static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }
 struct backlight_device *backlight_device_register(const char *name, struct device *p, void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
@@ -237,10 +358,13 @@ struct platform_device *platform_device_alloc(const char *name, int id)
 int platform_device_add(struct platform_device *p) { int r = dev_set_name(&p->dev, p->id < 0 ? "%s" : "%s.%d", p->name, p->id); return r ? r : device_add(&p->dev); }
 void platform_device_put(struct platform_device *p) { if (!IS_ERR_OR_NULL(p)) put_device(&p->dev); }
 
-/* No sysfs: nobody reads these files, so not making them is fine */
-int device_create_file(struct device *d, const struct device_attribute *a) { return 0; }
-void device_remove_file(struct device *d, const struct device_attribute *a) { }
-int devm_device_add_group(struct device *d, const struct attribute_group *g) { return 0; }
+/* The little text files in which a driver describes its card. There is no sysfs; for graphics cards kernel/door.c keeps
+ * a list of them for Overpaw, for all others nobody reads them */
+void __weak graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon) { }
+void __weak graft_card_files_gone(struct device *d, const struct attribute *one) { }
+int device_create_file(struct device *d, const struct device_attribute *a) { if (a) graft_card_files(d, &a->attr, NULL, false); return 0; }
+void device_remove_file(struct device *d, const struct device_attribute *a) { if (a) graft_card_files_gone(d, &a->attr); }
+int devm_device_add_group(struct device *d, const struct attribute_group *g) { graft_card_files(d, NULL, g, false); return 0; }
 struct device_link *device_link_add(struct device *user, struct device *used, u32 flags) { return NULL; }
 void device_link_del(struct device_link *l) { }
 /* Counters for Linux's perf tool: taken, and never asked, because there is no such tool here. xe doesn't start without a yes */

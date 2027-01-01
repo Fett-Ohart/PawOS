@@ -30,6 +30,9 @@ static ULONG HalpRunningFraction;
 static BOOLEAN HalpSetClockRate;
 static UCHAR HalpNextClockRate;
 
+/* Time left until the other processors get their next clock interrupt */
+static LONG HalpClockIpiOffset;
+
 /*!
     \brief Converts the CMOS RTC rate into the time increment in 0.1ns intervals.
 
@@ -135,6 +138,7 @@ HalpInitializeClock(VOID)
 
     /* Notify the kernel about the maximum and minimum increment */
     KeSetTimeIncrement(HalpMaximumTimeIncrement, HalpMinimumTimeIncrement);
+    HalpClockIpiOffset = HalpMaximumTimeIncrement;
 
     /* Enable the timer interrupt */
     HalEnableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL, Latched);
@@ -204,8 +208,22 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
         HalpSetClockRate = FALSE;
     }
 
-    /* Send the clock IPI to all other CPUs */
-    HalpBroadcastClockIpi(CLOCK_IPI_VECTOR);
+    /*
+     * Send the clock IPI to all other CPUs, once per full tick.
+     *
+     * They call KeUpdateRunTime for it, which charges a whole tick of
+     * KeMaximumIncrement to the running thread. KeUpdateSystemTime does that
+     * once per full tick as well, however fast the clock runs. When a program
+     * asked for a resolution of 1 ms and every interrupt was passed on, the
+     * other processors counted time 16 times too fast: threads used up their
+     * quantum within 2 ms, and there was more idle time than time.
+     */
+    HalpClockIpiOffset -= LastIncrement;
+    if (HalpClockIpiOffset <= 0)
+    {
+        HalpClockIpiOffset += HalpMaximumTimeIncrement;
+        HalpBroadcastClockIpi(CLOCK_IPI_VECTOR);
+    }
 
     /* Update the system time -- on x86 the kernel will exit this trap  */
     KeUpdateSystemTime(TrapFrame, LastIncrement, Irql);

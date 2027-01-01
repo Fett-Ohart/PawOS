@@ -27,6 +27,7 @@ typedef struct FILES
 
 #define VENDOR_AMD 0x1002
 #define VENDOR_NVIDIA 0x10de
+#define VENDOR_INTEL 0x8086
 
 int card_vendor(const FILES *f);
 int card_text(const FILES *f, const char *name, char *buf, int size);

@@ -6,7 +6,7 @@
  *
  * pawkit.exe           starts it, quietly
  * Win+F the search box (the taskbar asks for it), Win+V clipboard history, Win+Shift+S a screenshot, Win+Z window layouts,
- * Win+Shift+Z packs of programs.
+ * Win+Shift+Z packs of programs, Win+Shift+R starts and stops a recording of the screen (pawsnap.exe does that one).
  *
  * pawkit.exe /find     opens the search box, and starts the kit first if it isn't running
  * pawkit.exe /pack X   opens the pack X the same way
@@ -35,6 +35,7 @@
 #define HOTKEY_SHOT     2
 #define HOTKEY_ZONES    3
 #define HOTKEY_PACKS    4
+#define HOTKEY_RECORD   5
 
 #define TIMER_UPDATE    1
 #define UPDATE_EVERY    (60 * 60 * 1000)
@@ -105,6 +106,15 @@ static void Phone_Arrived()
     ShellExecuteW(NULL, NULL, exe, L"/arrived", NULL, SW_SHOWNORMAL);
 }
 
+/* the screenshot and recording program. FALSE if this PawOS doesn't have it */
+BOOL Snap_Run(LPCWSTR params)
+{
+    WCHAR exe[MAX_PATH];
+    GetSystemDirectoryW(exe, _countof(exe));
+    PathAppendW(exe, L"pawsnap.exe");
+    return PathFileExistsW(exe) && (INT_PTR)ShellExecuteW(NULL, NULL, exe, params, NULL, SW_SHOWNORMAL) > 32;
+}
+
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
@@ -126,6 +136,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
                 Zones_Toggle();
             else if (wParam == HOTKEY_PACKS)
                 Pack_Window();
+            else if (wParam == HOTKEY_RECORD)
+                Snap_Run(L"/record");
             return 0;
 
         /* the old way of watching the clipboard: PawOS doesn't have AddClipboardFormatListener yet */
@@ -264,6 +276,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
     RegisterHotKey(hwnd, HOTKEY_ZONES, MOD_WIN, 'Z');
     RegisterHotKey(hwnd, HOTKEY_PACKS, MOD_WIN | MOD_SHIFT, 'Z');
+    RegisterHotKey(hwnd, HOTKEY_RECORD, MOD_WIN | MOD_SHIFT, 'R');    /* again while it records: then pawsnap.exe stops */
     Drives_Init(hwnd, WM_DRIVE_READ);
     SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY, NULL);
     DEV_BROADCAST_DEVICEINTERFACE_W phones = { sizeof(phones), DBT_DEVTYP_DEVICEINTERFACE };

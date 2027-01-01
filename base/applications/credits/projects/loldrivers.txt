@@ -1,0 +1,8 @@
+Name: LOLDrivers
+By: MagicSword and contributors
+For: The list of drivers that attackers like to use, for Paw Guard.
+Web: https://www.loldrivers.io
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+PawOS uses the fingerprints and names from this list and sorts them into two groups of its own.

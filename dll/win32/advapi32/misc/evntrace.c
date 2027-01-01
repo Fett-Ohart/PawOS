@@ -49,3 +49,30 @@ CloseTrace(IN TRACEHANDLE TraceHandle)
     TRACE("(%I64x)\n", TraceHandle);
     return ERROR_INVALID_HANDLE;
 }
+
+ULONG
+WINAPI
+EnableTraceEx2(TRACEHANDLE TraceHandle,
+               LPCGUID ProviderId,
+               ULONG ControlCode,
+               UCHAR Level,
+               ULONGLONG MatchAnyKeyword,
+               ULONGLONG MatchAllKeyword,
+               ULONG Timeout,
+               PENABLE_TRACE_PARAMETERS EnableParameters)
+{
+    /* Sessions start, but they don't record anything yet (see EtwStartTraceW) */
+    FIXME("(%I64x, %s, %lu) stub\n", TraceHandle, wine_dbgstr_guid(ProviderId), ControlCode);
+    return ERROR_SUCCESS;
+}
+
+ULONG
+WINAPI
+TraceSetInformation(TRACEHANDLE TraceHandle,
+                    TRACE_INFO_CLASS InformationClass,
+                    PVOID TraceInformation,
+                    ULONG InformationLength)
+{
+    FIXME("(%I64x, %d, %p, %lu) stub\n", TraceHandle, InformationClass, TraceInformation, InformationLength);
+    return ERROR_NOT_SUPPORTED;
+}

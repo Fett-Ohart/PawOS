@@ -1,7 +1,8 @@
 /*
  * PROJECT:     PawOS new hardware
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
- * PURPOSE:     Tells the user in one short tray message about a device without a driver
+ * PURPOSE:     Tells the user in one short tray message about a device without a driver,
+ *              or one where PawOS's own driver stepped in for the maker's
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
  * Installing runs hidden and one device at a time, so it must not wait for a message.
@@ -51,7 +52,10 @@ static const struct
     { L"USB\\CLASS_E0",     IDS_KIND_BLUETOOTH },
 };
 
-static WCHAR NoticeDevices[256];
+/* A name with this in front: our own driver stepped in */
+#define STEPIN_MARK     L'+'
+
+static WCHAR NoticeDevices[256], StepInDevices[256];
 static UINT NoticeTaskbarCreated;
 
 static BOOL
@@ -106,30 +110,35 @@ RememberDevice(
     WCHAR Command[512];
     DWORD Size = sizeof(Command);
 
-    if (SHGetValueW(HKEY_LOCAL_MACHINE, Key, NOTICE_CLASS, NULL, Command, &Size) != ERROR_SUCCESS)
+    PCWSTR Value = *Name == STEPIN_MARK ? NOTICE_CLASS L"2" : NOTICE_CLASS;
+
+    if (SHGetValueW(HKEY_LOCAL_MACHINE, Key, Value, NULL, Command, &Size) != ERROR_SUCCESS)
         StringCchPrintfW(Command, ARRAYSIZE(Command), L"%s%s", Start, Name);
-    else if (StrStrIW(Command, Name))
+    else if (StrStrIW(Command, *Name == STEPIN_MARK ? Name + 1 : Name))
         return;
     else if (FAILED(StringCchCatW(Command, ARRAYSIZE(Command), L", ")) ||
-             FAILED(StringCchCatW(Command, ARRAYSIZE(Command), Name)))
+             FAILED(StringCchCatW(Command, ARRAYSIZE(Command), *Name == STEPIN_MARK ? Name + 1 : Name)))
         return;
 
-    SHSetValueW(HKEY_LOCAL_MACHINE, Key, NOTICE_CLASS, REG_SZ,
+    SHSetValueW(HKEY_LOCAL_MACHINE, Key, Value, REG_SZ,
                 Command, (wcslen(Command) + 1) * sizeof(WCHAR));
 }
 
-VOID
-ShowDeviceNotice(
-    _In_ PDEVINSTDATA DevInstData)
+static VOID
+StartNotice(
+    _In_ PDEVINSTDATA DevInstData,
+    _In_ BOOL StepIn)
 {
     static const DWORD Properties[] = { SPDRP_COMPATIBLEIDS, SPDRP_HARDWAREID };
     static WCHAR Desktop[] = L"WinSta0\\Default";
-    WCHAR Ids[1024], Kind[64], Name[128], CommandLine[256], *p;
+    WCHAR Ids[1024], Kind[64], Text[130], CommandLine[256], *p;
+    PWSTR Name = Text + 1;
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInfo;
     UINT i, KindId = 0;
     BOOL Found = FALSE;
 
+    ZeroMemory(Text, sizeof(Text));
     for (i = 0; i < ARRAYSIZE(Properties) && !Found; i++)
     {
         ZeroMemory(Ids, sizeof(Ids));
@@ -153,10 +162,12 @@ ShowDeviceNotice(
 
     /* Prefer the word people use, else the name the device gives itself */
     if (KindId && LoadStringW(hDllInstance, KindId, Kind, ARRAYSIZE(Kind)))
-        StringCchCopyW(Name, ARRAYSIZE(Name), Kind);
+        StringCchCopyW(Name, ARRAYSIZE(Text) - 1, Kind);
     else if (DevInstData->buffer && *(PWSTR)DevInstData->buffer)
-        StringCchCopyW(Name, ARRAYSIZE(Name), (PWSTR)DevInstData->buffer);
-    else
+        StringCchCopyW(Name, ARRAYSIZE(Text) - 1, (PWSTR)DevInstData->buffer);
+    else if (!SetupDiGetDeviceRegistryPropertyW(DevInstData->hDevInfo, &DevInstData->devInfoData,
+                                                SPDRP_DEVICEDESC, NULL, (PBYTE)Name,
+                                                (ARRAYSIZE(Text) - 2) * sizeof(WCHAR), NULL))
         return;
 
     /* The name comes from the device: keep it from changing the command line */
@@ -165,6 +176,8 @@ ShowDeviceNotice(
         if (*p < L' ' || *p == L'"')
             *p = L' ';
     }
+    if (StepIn)
+        *--Name = STEPIN_MARK;
 
     if (SetupIsActive())
     {
@@ -186,22 +199,64 @@ ShowDeviceNotice(
     }
 }
 
+/* umpnpmgr notes this when it tries a device once more because other INF files are here */
+static BOOL
+ToldBefore(
+    _In_ PDEVINSTDATA DevInstData)
+{
+    WCHAR Key[MAX_PATH] = L"SYSTEM\\CurrentControlSet\\Enum\\";
+    DWORD Length = lstrlenW(Key);
+
+    return SetupDiGetDeviceInstanceIdW(DevInstData->hDevInfo, &DevInstData->devInfoData,
+                                       Key + Length, ARRAYSIZE(Key) - Length, NULL) &&
+           SHGetValueW(HKEY_LOCAL_MACHINE, Key, L"PawInfFilesSeen", NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+VOID
+ShowDeviceNotice(
+    _In_ PDEVINSTDATA DevInstData)
+{
+    /* Once is enough: not again after every update */
+    if (ToldBefore(DevInstData))
+        return;
+
+    StartNotice(DevInstData, FALSE);
+}
+
+VOID
+ShowStepInNotice(
+    _In_ PDEVINSTDATA DevInstData)
+{
+    StartNotice(DevInstData, TRUE);
+}
+
 static VOID
 AddDevice(
     _In_ PCWSTR Name)
 {
+    PWSTR List = NoticeDevices;
+
+    if (*Name == STEPIN_MARK)
+    {
+        List = StepInDevices;
+        Name++;
+    }
+
     /* Two of the same kind are one word */
-    if (StrStrIW(NoticeDevices, Name))
+    if (StrStrIW(List, Name))
         return;
 
-    if (*NoticeDevices)
-        StringCchCatW(NoticeDevices, ARRAYSIZE(NoticeDevices), L", ");
-    StringCchCatW(NoticeDevices, ARRAYSIZE(NoticeDevices), Name);
+    if (*List)
+        StringCchCatW(List, ARRAYSIZE(NoticeDevices), L", ");
+    StringCchCatW(List, ARRAYSIZE(NoticeDevices), Name);
 }
 
 static BOOL
 ShowNotice(
-    _In_ HWND hWnd)
+    _In_ HWND hWnd,
+    _In_ PCWSTR Devices,
+    _In_ UINT Title,
+    _In_ UINT Text)
 {
     NOTIFYICONDATAW Data;
     WCHAR Format[192];
@@ -213,16 +268,16 @@ ShowNotice(
     Data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     Data.uCallbackMessage = WM_NOTICE_ICON;
     Data.hIcon = LoadIconW(NULL, IDI_INFORMATION);
-    LoadStringW(hDllInstance, IDS_NOTICE_TITLE, Data.szTip, ARRAYSIZE(Data.szTip));
+    LoadStringW(hDllInstance, Title, Data.szTip, ARRAYSIZE(Data.szTip));
     if (!Shell_NotifyIconW(NIM_ADD, &Data) && !Shell_NotifyIconW(NIM_MODIFY, &Data))
         return FALSE;
 
     Data.uFlags = NIF_INFO;
     Data.uTimeout = SHOW_TIME;
     Data.dwInfoFlags = NIIF_INFO;
-    LoadStringW(hDllInstance, IDS_NOTICE_TITLE, Data.szInfoTitle, ARRAYSIZE(Data.szInfoTitle));
-    LoadStringW(hDllInstance, IDS_NOTICE_TEXT, Format, ARRAYSIZE(Format));
-    StringCchPrintfW(Data.szInfo, ARRAYSIZE(Data.szInfo), Format, NoticeDevices);
+    LoadStringW(hDllInstance, Title, Data.szInfoTitle, ARRAYSIZE(Data.szInfoTitle));
+    LoadStringW(hDllInstance, Text, Format, ARRAYSIZE(Format));
+    StringCchPrintfW(Data.szInfo, ARRAYSIZE(Data.szInfo), Format, Devices);
     Shell_NotifyIconW(NIM_MODIFY, &Data);
     return TRUE;
 }
@@ -252,13 +307,20 @@ NoticeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
         }
 
         case WM_TIMER:
-            if (Shown)
+            if (Shown || (!*StepInDevices && !*NoticeDevices))
             {
                 DestroyWindow(hWnd);
             }
-            else if (ShowNotice(hWnd))
+            else if (*StepInDevices
+                     ? ShowNotice(hWnd, StepInDevices, IDS_STEPIN_TITLE, IDS_STEPIN_TEXT)
+                     : ShowNotice(hWnd, NoticeDevices, IDS_NOTICE_TITLE, IDS_NOTICE_TEXT))
             {
-                Shown = TRUE;
+                /* Both kinds at once: one after the other */
+                if (*StepInDevices)
+                    *StepInDevices = UNICODE_NULL;
+                else
+                    *NoticeDevices = UNICODE_NULL;
+                Shown = !*NoticeDevices;
                 SetTimer(hWnd, NOTICE_TIMER, SHOW_TIME, NULL);
             }
             /* else the taskbar isn't there yet, the timer comes again */

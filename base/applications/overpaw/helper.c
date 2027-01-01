@@ -226,7 +226,6 @@ static BOOL app_wanted(int vendor)
 
 static void look(void)
 {
-    WCHAR path[32];
     int i, k;
 
     drivers_look();
@@ -234,8 +233,7 @@ static void look(void)
     {
         WARD *w = &Wards[WardCount];
         ZeroMemory(w, sizeof(*w));
-        wsprintfW(path, PAWCARD_DEVICE, i);
-        w->device = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        w->device = door_open(i, GENERIC_READ | GENERIC_WRITE);
         if (w->device == INVALID_HANDLE_VALUE)
             continue;
         w->files.read = file_read;

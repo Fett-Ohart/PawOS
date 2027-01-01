@@ -33,10 +33,18 @@
 #include <linux/timer.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
+#include <asm/cpuid/api.h>
+#include <asm/msr.h>
 #include <asm/tsc.h>
 #include <drm/intel/i915_drm.h>
 #include <drm/intel/pciids.h>
 #include <graft/host.h>
+
+/*
+ * Two power savers show an old copy of the picture until Linux says that it has drawn something new: the compressed copy (FBC) and the one inside
+ * a laptop's screen (PSR, Panel Replay). NT draws into the picture without telling anybody, so the screen would stand still.
+ */
+const char graft_family_options[] = "enable_fbc=0 enable_psr=0 enable_panel_replay=0";
 
 /* ---- Memory that the BIOS set aside for a graphics chip inside the processor ---- */
 
@@ -78,6 +86,16 @@ static int __init stolen_start(void)
 	return 0;
 }
 fs_initcall(stolen_start);
+
+/* The warmest place of the whole processor, in degrees. A graphics chip inside it has no sensor of its own that Linux would tell. -1: it doesn't say */
+int graft_processor_heat(void)
+{
+	u32 top, below;
+	if (cpuid_ebx(0) != 0x756e6547 || cpuid_eax(0) < 6 || !(cpuid_eax(6) & BIT(6)) || cpuid_ecx(1) & BIT(31)) return -1; /* "Genu", it has the sensor, and it isn't a virtual PC */
+	top = native_rdmsrq(MSR_IA32_TEMPERATURE_TARGET) >> 16 & 0xff;
+	below = native_rdmsrq(MSR_IA32_PACKAGE_THERM_STATUS) >> 16 & 0x7f;
+	return top > below ? top - below : -1;
+}
 
 /* ---- PCI ---- */
 

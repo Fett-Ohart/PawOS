@@ -476,7 +476,10 @@ void HandleNotifyIconMessage(HWND hWnd, WPARAM wParam, LPARAM lParam)
             break;
         case WM_RBUTTONUP:
             GetCursorPos(&pt);
+            /* Without this the menu stays open when something else is clicked */
+            SetForegroundWindow(hWnd);
             TrackPopupMenu(notifyMenu, 0, pt.x, pt.y, 0, hWnd, NULL);
+            PostMessage(hWnd, WM_NULL, 0, 0);
             break;
     }
 }

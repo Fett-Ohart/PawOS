@@ -756,3 +756,5 @@
 @ stdcall -version=0x600+ D3DKMTPresentMultiPlaneOverlay3(ptr) NtGdiDdDDIPresentMultiPlaneOverlay3
 @ stdcall -version=0x600+ D3DKMTGetPresentQueueEvent(long ptr) NtGdiDdDDIGetPresentQueueEvent
 @ stdcall -version=0x600+ D3DKMTShareObjects(long ptr ptr long ptr) NtGdiDdDDIShareObjects
+@ stdcall -version=0x600+ D3DKMTWaitForSynchronizationObjectFromGpu(ptr) NtGdiDdDDIWaitForSynchronizationObjectFromGpu
+@ stdcall -version=0x600+ D3DKMTSignalSynchronizationObjectFromGpu2(ptr) NtGdiDdDDISignalSynchronizationObjectFromGpu2

@@ -18,6 +18,7 @@
 #include <asm/video.h>
 #include <linux/fb.h>
 #include <linux/sysctl.h>
+#include <linux/sysfs.h>
 #include <linux/notifier.h>
 #include <linux/trace_events.h>
 #include <video/cmdline.h>
@@ -242,9 +243,11 @@ const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bi
 extern const struct kernel_param __param_start[], __param_end[];
 static char options[256];
 BORDER void kpi_options(const char *text) { strscpy(options, text, sizeof(options)); }
-static void set_options(void)
+/* What a family of drivers needs different from Linux's own default. The user's options come after it and win. */
+const char __weak graft_family_options[] = "";
+static void set_options_from(char *rest)
 {
-	char *rest = options, *one, *value;
+	char *one, *value;
 	while (rest) {
 		const struct kernel_param *p;
 		int e = -ENOENT;
@@ -263,6 +266,13 @@ static void set_options(void)
 		}
 		if (e) printk("graft: option %s doesn't work: %d\n", one, e); else printk("graft: option %s=%s\n", one, strstr(one, "password") ? "(not shown)" : value);
 	}
+}
+static void set_options(void)
+{
+	static char family[200];
+	strscpy(family, graft_family_options, sizeof(family));
+	set_options_from(family);
+	set_options_from(options);
 }
 
 BORDER int kpi_start(void)
@@ -298,4 +308,26 @@ BORDER void kpi_end(void)
 	graft_sched_end();
 	graft_mm_end();
 	started = 0;
+}
+
+/* ---- The text of Linux's small files, see include/linux/sysfs.h. A driver hands over one whole page ---- */
+
+int sysfs_emit(char *buf, const char *fmt, ...)
+{
+	va_list a;
+	int n;
+	va_start(a, fmt);
+	n = vscnprintf(buf, PAGE_SIZE, fmt, a);
+	va_end(a);
+	return n;
+}
+int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
+{
+	va_list a;
+	int n;
+	if (at < 0 || at >= PAGE_SIZE) return 0;
+	va_start(a, fmt);
+	n = vscnprintf(buf + at, PAGE_SIZE - at, fmt, a);
+	va_end(a);
+	return n;
 }

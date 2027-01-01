@@ -1,7 +1,7 @@
 # What RADV needs from the driver graft
 
 RADV is Mesa's Vulkan driver for AMD cards. DXVK and VKD3D-Proton sit on top of it, as on SteamOS. Read in the source of Mesa 26.3.2 and libdrm 2.4.131;
-**nothing here has run in PawOS yet**, and the table's order is a reading of the code, not a trace of a real run. The plan agreed with the graft: one device name, `DeviceIoControl` carrying Linux's ioctl numbers and structures unchanged,
+since then RADV has run in PawOS with pretend chips that answer but don't draw (last section), never with a real card. The plan agreed with the graft: one device name, `DeviceIoControl` carrying Linux's ioctl numbers and structures unchanged,
 and one extra call that maps memory. On our side comes a small stand-in for libdrm and a RADV that is changed as little as possible.
 
 ## 1. Finding the card
@@ -48,3 +48,16 @@ The changes would sit behind a new build option, so that they could be offered t
 ## Which card, which game version
 
 The graft proposes the Vega 8 (GFX9) first and an RX 6800 class card after it. RADV supports both. Aim for DirectX 11 first: it asks less of the driver than DirectX 12.
+
+## An RX 6800 (Navi 21, GFX10.3)
+
+Tried on December 31, 2026 in QEMU: `PAWDRM_CHIP=navi21` with the pretend chip in `pawdrm/`. RADV names it "RADV NAVI21"; the Vulkan cube and the DirectX 11 cube start, run (74 and 27 pictures)
+and close, with black windows. It asks for the same calls as the Vega 8, no new ones. So our side is ready to try; what a real card needs comes from the driver under it:
+
+- **Firmware:** the twelve files `sienna_cichlid_*.bin` of linux-firmware (`ce dmcub me mec mec2 pfp rlc sdma smc sos ta vcn`). The package for the Vega 8 only holds `raven`, `raven2` and `picasso`.
+- **Start:** the card finds out about its own parts from a table in its memory, and needs its security processor (PSP 11) and its power manager (SMU 11) before it draws. None of that has run in PawOS.
+- **Memory:** 16 GB of its own. How much of it the processor can see at once depends on the PC's setup ("Resizable BAR"); 256 MB has to be enough.
+- **Limits before heavy work:** let the driver set a lower power limit and switch GFXOFF off (`amdgpu` has a setting for each), because some cards of this class crash under sudden load.
+- **Screen:** not needed at first. Our pictures are copied into the window through GDI. A game needs AMD's own screen part (DCN 3.0) later, for speed and for steady frames.
+
+Not checked: DirectX 12 with the pretend Navi 21, and anything heavier than a cube. A pretend chip can't show whether a picture would be right.

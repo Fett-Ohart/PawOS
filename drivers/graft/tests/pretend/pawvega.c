@@ -1,11 +1,11 @@
 /*
  * pawvega: a pretend AMD "Picasso" (the Vega 8 inside a Ryzen 5 3550H) for QEMU, to rehearse Linux's amdgpu without a real chip.
- * Ours, GPL-2.0-or-later. It draws nothing. It answers what the driver asks while it starts: the memory set aside for the chip, page
+ * Ours, GPL-2.0-or-later. It doesn't paint 3D pictures. It answers what the driver asks while it starts: the memory set aside for the chip, page
  * tables, the security processor (PSP) that takes the firmware, the power processor (SMU), the interrupt ring, the command
  * processor's queues (graphics, KIQ, compute) and the copy engine (SDMA). How they answer was read in Linux's own driver.
- * Firmware isn't run, only read and summed up, so that a wrong copy shows. Video (VCN) and the screen part aren't here.
+ * Firmware isn't run, only read and summed up, so that a wrong copy shows. The screen part is in pawvega_screen.h. Video (VCN) isn't here.
  *
- *   -device pawvega[,vram=2048][,carve=0x3c0000000][,trace=FILE][,names=FILE][,lose=N]
+ *   -device pawvega[,vram=2048][,carve=0x3c0000000][,trace=FILE][,names=FILE][,lose=N][,screens=0..2]
  *
  * vram: MB set aside. carve: where that memory lies in the PC's own addresses. trace: every register read and written.
  * names: "hexnumber name" per line. lose: every so many interrupts one never comes.
@@ -22,7 +22,11 @@
 #include "exec/address-spaces.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
+#include "hw/display/edid.h"
+#include "ui/console.h"
 #include "pawvega_regs.h"
+#include "pawvega_dcn.h"
+#include "pawpanel.h"
 
 #define TYPE_PAWVEGA "pawvega"
 OBJECT_DECLARE_SIMPLE_TYPE(PawVega, PAWVEGA)
@@ -47,6 +51,14 @@ struct PawVega {
     char *trace, *names;
     char *name[REGS];
     FILE *log;
+    PawPanel panel[2];
+    QemuConsole *con[2];
+    QEMUTimer *beam;
+    uint32_t screens;
+    int64_t frame_start;
+    uint64_t flips, tiles;
+    uint8_t aux[2][32], aux_at[2];
+    bool flip[4], unplugged;
     uint32_t last_a, last_v, last_n; int last_w;
 };
 
@@ -68,6 +80,7 @@ static bool where(PawVega *c, int vmid, uint64_t a, bool write, uint8_t **ram, u
     uint32_t ctl = c->r[R_VM_CONTEXT0_CNTL + vmid];
     uint64_t start, end, base;
 
+    a &= 0xffffffffffffull; /* the page tables know 48 bits, the upper half of the addresses is written with ones in front */
     *left = 4096 - (a & 4095);
     if (vmid == 0 && a >= FB_BASE && a < FB_BASE + size) { *ram = v + (a - FB_BASE); return true; }
     start = ((uint64_t)c->r[R_VM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32 + 2 * vmid] << 32 | c->r[R_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32 + 2 * vmid]) << 12;
@@ -171,13 +184,15 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
         for (k = 0; k < 8; k++) w[k] = k < n ? qread(c, q, vmid, ib, i + 1 + k) : 0;
         switch (op) {
         case 0x10: case 0x11: case 0x12: case 0x13: case 0x28: case 0x42: case 0x43: case 0x46: case 0x4a: case 0x58: case 0x59: case 0x8b: case 0x90: case 0x98: case 0xa0: break;
-        case 0x22: break;
+        case 0x22: case 0x2f: break;
         case 0x15: case 0x16: case 0x2d: case 0x27: c->draws++; break;
         case 0x33: case 0x3f:
             a = (uint64_t)w[1] << 32 | (w[0] & ~3u);
             c->jobs++;
             say(c, "%s: job at %" PRIx64 ", %u words, vmid %u\n", q->name, a, w[2] & 0xfffff, (w[2] >> 24) & 15);
-            if (a && !pm4(c, q, (w[2] >> 24) & 15, a, 0, w[2] & 0xfffff)) return false;
+            /* a job that leads on to the next one: same program, and there is no way back */
+            if (a && !pm4(c, q, ib ? vmid : (w[2] >> 24) & 15, a, 0, w[2] & 0xfffff)) return false;
+            if (ib && w[2] & (1 << 20)) return true;
             break;
         case 0x37: {
             uint32_t sel = (w[0] >> 8) & 15, m = n - 3;
@@ -212,9 +227,10 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
             break; }
         case 0x50: {
             uint64_t s = (uint64_t)w[2] << 32 | w[1], d = (uint64_t)w[4] << 32 | w[3]; uint32_t len = w[5] & 0x3ffffff, ss = (w[0] >> 29) & 3;
+            if (((w[0] >> 20) & 3) == 2) { for (k = 0; k < len; k += 64) rd(c, vmid, s + k); break; } /* only reads ahead */
             for (k = 0; k < len; k += 4) wr(c, vmid, d + k, ss == 2 ? w[1] : rd(c, vmid, s + k));
             break; }
-        case 0x69: case 0x76: case 0x79: {
+        case 0x69: case 0x76: case 0x79: case 0x7a: {
             uint32_t base = op == 0x69 ? 0xa000 : op == 0x76 ? 0x2c00 : 0xc000;
             for (k = 1; k < n; k++) if (base + (w[0] & 0xffff) + k - 1 < REGS) c->r[base + (w[0] & 0xffff) + k - 1] = qread(c, q, vmid, ib, i + 1 + k);
             break; }
@@ -253,6 +269,7 @@ static bool sdma(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64
         case 1: {
             uint64_t s = (uint64_t)w[4] << 32 | w[3], d = (uint64_t)w[6] << 32 | w[5]; uint32_t len = (w[1] & 0x3fffff) + 1, j; static uint8_t b[4096];
             n = 7;
+            if (sub == 5) { n = 14; c->tiles++; break; } /* a piece of a picture stored in tiles: nothing is painted here anyway */
             if (sub) { odd(c, "copy of kind %u\n", sub); break; }
             say(c, "sdma: copy %" PRIx64 " to %" PRIx64 ", %u bytes, vmid %d\n", s, d, len, vmid);
             for (j = 0; j < len; j += 4096) { uint32_t m = MIN(4096, len - j); if (!mem(c, vmid, s + j, b, m, false) || !mem(c, vmid, d + j, b, m, true)) break; }
@@ -356,10 +373,15 @@ static void smu(PawVega *c, uint32_t m)
     c->r[R_MP1_SMN_C2PMSG_90] = 1;
 }
 
+#include "pawvega_screen.h"
+
 static uint32_t reg_read(PawVega *c, uint32_t a)
 {
+    uint32_t v;
     if (a >= REGS) return 0;
+    if (screen_read(c, a, &v)) return v;
     switch (a) {
+    case 0x16600: return (47 * 8) << 21; /* THM_TCON_CUR_TMP: 47 degrees */
     case R_PCIE_DATA2: { gpointer v; if (g_hash_table_lookup_extended(c->smn, GUINT_TO_POINTER(c->r[R_PCIE_INDEX2]), NULL, &v)) return GPOINTER_TO_UINT(v); return 0; }
     case 1: { uint64_t p = ((uint64_t)c->r[6] << 31) | (c->r[0] & 0x7fffffff); if (c->r[0] & 0x80000000 && p < (uint64_t)c->vram_mb * MiB) return ldl_le_p((uint8_t *)memory_region_get_ram_ptr(&c->vram) + p); return p / 4 > 1 && p / 4 < REGS ? c->r[p / 4] : 0; }
     case R_GPU_HDP_FLUSH_DONE: return c->r[R_GPU_HDP_FLUSH_REQ];
@@ -376,6 +398,7 @@ static uint32_t reg_read(PawVega *c, uint32_t a)
 static void reg_write(PawVega *c, uint32_t a, uint32_t v)
 {
     if (a >= REGS) { odd(c, "register %x\n", a); return; }
+    if (screen_write(c, a, v)) return;
     if (a >= R_VM_INVALIDATE_ENG0_REQ && a < R_VM_INVALIDATE_ENG0_REQ + 18) c->r[a - R_VM_INVALIDATE_ENG0_REQ + R_VM_INVALIDATE_ENG0_ACK] = v & 0xffff;
     if (a >= M_VM_INVALIDATE_ENG0_REQ && a < M_VM_INVALIDATE_ENG0_REQ + 18) c->r[a - M_VM_INVALIDATE_ENG0_REQ + M_VM_INVALIDATE_ENG0_ACK] = v & 0xffff;
     switch (a) {
@@ -386,6 +409,7 @@ static void reg_write(PawVega *c, uint32_t a, uint32_t v)
     case R_MP0_SMN_C2PMSG_64: say(c, "PSP: ring command %x\n", v); c->psp_done = 0; c->r[R_MP0_SMN_C2PMSG_67] = 0; v = 0x80000000; break;
     case R_MP0_SMN_C2PMSG_67: c->r[a] = v; psp(c, v); return;
     case R_MP1_SMN_C2PMSG_66: c->r[a] = v; smu(c, v); return;
+    case R_MP1_SMN_C2PMSG_66 + 1: say(c, "SMU for the screen: message %x (%u)\n", v, c->r[a + 16]); c->r[a] = v; c->r[a + 24] = 1; return;
     case R_IH_RB_CNTL: if (v & (1u << 31)) c->ih_w &= ~1u; break;
     case R_IH_RB_WPTR: c->ih_w = v; break;
     case R_IH_RB_RPTR: if (!msi_enabled(&c->pci)) pci_set_irq(&c->pci, 0); break;
@@ -461,6 +485,7 @@ static void hello(PCIDevice *p, Error **e)
     pcie_endpoint_cap_init(p, 0x64);
     msi_init(p, 0xa0, 2, true, false, e);
     c->clock = timer_new_ns(QEMU_CLOCK_VIRTUAL, busy, c);
+    screen_init(c);
 }
 
 static void fresh(DeviceState *d)
@@ -483,18 +508,20 @@ static void fresh(DeviceState *d)
     c->r[R_RLC_GPM_STAT] = 0x6;
     memset(&c->gfx, 0, sizeof(Queue)); memset(&c->kiq, 0, sizeof(Queue)); memset(&c->sdma, 0, sizeof(Queue)); memset(c->kcq, 0, sizeof(c->kcq));
     c->kcqs = 0; c->ih_w = 0; c->psp_done = 0;
+    screen_reset(c);
 }
 
 static Property settings[] = {
-    DEFINE_PROP_UINT32("vram", PawVega, vram_mb, 2048), DEFINE_PROP_UINT64("carve", PawVega, carve, 0x3c0000000ull), DEFINE_PROP_UINT32("lose", PawVega, lose, 0),
+    DEFINE_PROP_UINT32("vram", PawVega, vram_mb, 2048), DEFINE_PROP_UINT64("carve", PawVega, carve, 0x3c0000000ull), DEFINE_PROP_UINT32("lose", PawVega, lose, 0), DEFINE_PROP_UINT32("screens", PawVega, screens, 1),
     DEFINE_PROP_STRING("trace", PawVega, trace), DEFINE_PROP_STRING("names", PawVega, names), DEFINE_PROP_END_OF_LIST() };
 
 static void counters(Object *o)
 {
     PawVega *c = PAWVEGA(o);
+    object_property_add_bool(o, "unplugged", cable_get, cable_set);
     PCI_DEVICE(o)->cap_present |= QEMU_PCI_CAP_EXPRESS;
 #define SHOW(x) object_property_add_uint64_ptr(o, #x, &c->x, OBJ_PROP_FLAG_READ)
-    SHOW(rings); SHOW(lost_rings); SHOW(faults); SHOW(odds); SHOW(jobs); SHOW(copied); SHOW(filled); SHOW(fw_loads); SHOW(draws);
+    SHOW(rings); SHOW(lost_rings); SHOW(faults); SHOW(odds); SHOW(jobs); SHOW(copied); SHOW(filled); SHOW(fw_loads); SHOW(draws); SHOW(flips); SHOW(tiles);
 }
 
 /* Only the PCI part: a saved VM is one where no driver has touched the card yet. */

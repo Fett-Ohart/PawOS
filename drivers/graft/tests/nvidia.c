@@ -1,12 +1,14 @@
-/* nvidia [card number] [copy]: asks Nouveau what NVK (the Vulkan driver) asks first, through the door for programs.
+/* nvidia [card number] [copy [FILE]]: asks Nouveau what NVK (the Vulkan driver) asks first, through the door for programs.
  *   x86_64-w64-mingw32-gcc -O2 -s -static -I../include nvidia.c -o nvidia.exe
  * Plain: who are you, memory of both kinds, seen and filled, addresses on the card given and taken away. Works on the pretend card.
  * With "copy": also lets the card copy 1 MB by itself. That is the first real work, so only a real card can do it. On the
  * pretend one it shows what happens when the card never answers.
+ * With a FILE every line is also written there, onto the disk before the next step, in case the PC freezes.
  * The structures below are Linux's own, from include/uapi/drm and drivers/gpu/drm/nouveau/include/nvif/ioctl.h. */
 #include <windows.h>
 #include <winioctl.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <graft/pawdoor.h>
 typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long long u64;
 #define IO(dir, nr, type) ((u32)(dir) << 30 | (u32)sizeof(type) << 16 | 'd' << 8 | (nr))
@@ -39,6 +41,15 @@ struct wait { u64 handles; long long until; u32 count, flags, first, pad; u64 de
 enum { VRAM = 2, GART = 4, MAPPABLE = 8, COHERENT = 16 };
 
 static int good, bad;
+static HANDLE file = INVALID_HANDLE_VALUE;
+static void say(const char *f, ...)
+{
+    char t[600]; DWORD n; va_list a; va_start(a, f); n = _vsnprintf(t, sizeof(t) - 1, f, a); va_end(a);
+    if (n >= sizeof(t)) n = sizeof(t) - 1;
+    fwrite(t, 1, n, stdout); fflush(stdout);
+    if (file != INVALID_HANDLE_VALUE) { WriteFile(file, t, n, &n, NULL); FlushFileBuffers(file); }
+}
+#define printf say
 static HANDLE h;
 #define CHECK(what, yes) do { if (yes) good++; else { bad++; printf("WRONG: %s\n", what); } } while (0)
 static BOOL call(DWORD code, void *b, DWORD n)
@@ -124,9 +135,10 @@ static void copy(void)
 int main(int c, char **v)
 {
     char path[64], name[32] = ""; struct version ver = { 0 }; struct vm_init vm = { 1ull << 37, 1ull << 37 }; struct gem g, big; int i, round;
+    if (c > 3) { file = CreateFileA(v[3], FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL); printf("---- nvidia ----\n"); }
     sprintf(path, "\\\\.\\PawCard%d", c > 1 ? atoi(v[1]) : 0);
     h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) { printf("no %s (%lu)\nFAIL\n", path, GetLastError()); return 1; }
+    if (h == INVALID_HANDLE_VALUE) { printf(c > 3 ? "The driver did not take this chip (no %s, %lu). Nothing is broken.\nThe log says why.\n" : "no %s (%lu)\nFAIL\n", path, GetLastError()); return 1; }
     ver.name = name; ver.name_len = sizeof(name) - 1; drm("who are you", VERSION, &ver);
     if (strcmp(name, "nouveau")) { printf("%s is %s, not NVIDIA's\nFAIL\n", path, name); return 1; }
     printf("nouveau %d.%d.%d, chip %I64x, card %I64x:%I64x, bus %I64u\n", ver.major, ver.minor, ver.patch, ask(11), ask(3), ask(4), ask(5));
@@ -147,7 +159,7 @@ int main(int c, char **v)
         if (round) place("the other too", 1, 0, AT + 64 * MB, big.size); /* in round 0 it goes with the handle */
         close_it(g.handle); if (round) close_it(big.handle); else break;
     }
-    if (c > 2 && !strcmp(v[2], "copy")) copy();
+    if (c > 2 && !strcmp(v[2], "copy")) { printf("so far %d right, %d wrong. Now the card gets work.\n", good, bad); copy(); }
     CloseHandle(h); /* with things still in it, on purpose */
-    printf("%d right, %d wrong\n%s\n", good, bad, bad ? "FAIL" : "PASS"); return bad != 0;
+    printf("%d right, %d wrong\n%s\n", good, bad, bad ? "Not everything worked." : c > 2 ? "Everything right. The card did real work." : "PASS"); return bad != 0;
 }

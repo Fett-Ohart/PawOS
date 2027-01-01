@@ -27,6 +27,8 @@ static void Say(const char *Format, ...)
     host_log(Line);
 }
 
+void host_monitors_changed(void *kpi) { } /* NT isn't drawing here, so nobody has to know */
+
 static ULONG Pci(ULONG Bus, ULONG Devfn, ULONG At)
 {
     ULONG v = ~0u;
@@ -34,6 +36,28 @@ static ULONG Pci(ULONG Bus, ULONG Devfn, ULONG At)
     return v;
 }
 static void PciSet(ULONG Bus, ULONG Devfn, ULONG At, ULONG v) { host_pci_space(Bus, Devfn, At, &v, 4, 1); }
+
+/*
+ * A card nobody uses may be asleep (D3hot): it says its name, but its windows answer nothing. Laptops like that for
+ * their second graphics chip. Waking can wipe its addresses, so they are put back.
+ */
+static void WakeCard(ULONG Bus, ULONG Devfn)
+{
+    ULONG Keep[16], At, v, i, Steps = 0;
+    LARGE_INTEGER Wait = { .QuadPart = -20 * 10000LL };
+
+    if (!(Pci(Bus, Devfn, 4) & 0x100000)) return; /* no list of abilities */
+    for (At = Pci(Bus, Devfn, 0x34) & 0xFC; At >= 0x40 && Steps < 48 && (Pci(Bus, Devfn, At) & 0xFF) != 1; Steps++) At = Pci(Bus, Devfn, At) >> 8 & 0xFC;
+    if (At < 0x40 || Steps == 48) return;
+    v = Pci(Bus, Devfn, At + 4);
+    if (v == ~0u || !(v & 3)) return;
+    for (i = 0; i < 16; i++) Keep[i] = Pci(Bus, Devfn, i * 4);
+    PciSet(Bus, Devfn, At + 4, v & ~0x8003u); /* the upper bit would wipe a wake-up note of the card */
+    KeDelayExecutionThread(KernelMode, FALSE, &Wait);
+    for (i = 15; i > 0; i--)
+        if (i != 2 && i != 11 && i != 13 && Pci(Bus, Devfn, i * 4) != Keep[i]) PciSet(Bus, Devfn, i * 4, i == 1 ? Keep[i] & 0xFFFF : Keep[i]);
+    Say("graft: card %02x:%02x.%u was asleep (D%u), now D%u\n", Bus, Devfn >> 3, Devfn & 7, v & 3, Pci(Bus, Devfn, At + 4) & 3);
+}
 
 /* The BIOS or NT already gave out the addresses. How big each one is, the card says when asked. */
 static void ReadCard(ULONG Bus, ULONG Devfn, struct kpi_pci_info *Info)
@@ -71,6 +95,7 @@ static void ReadCard(ULONG Bus, ULONG Devfn, struct kpi_pci_info *Info)
             Info->bar[i].is_io = Low & 1;
             Say("graft: card %02x:%02x.%u window %u: %s %I64x, %I64x bytes\n", Bus, Devfn >> 3, Devfn & 7, i, Low & 1 ? "ports" : "memory", Start, Size);
         }
+        else if (Mask) Say("graft: card %02x:%02x.%u window %u has no address, nobody gave it one (%I64x bytes)\n", Bus, Devfn >> 3, Devfn & 7, i, Size);
         i += Wide;
     }
     PciSet(Bus, Devfn, 4, Command | 3);
@@ -129,7 +154,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
         Info.vendor = (h_u16)Id;
         Info.device = Id >> 16;
         Info.class_rev = Pci(Bus, Devfn, 8);
-        if (Count < MAX_CARDS && kpi_pci_knows(&Info)) { ReadCard(Bus, Devfn, &Info); Start(&Info); }
+        if (Count < MAX_CARDS && kpi_pci_knows(&Info)) { WakeCard(Bus, Devfn); ReadCard(Bus, Devfn, &Info); Start(&Info); }
         if (!(Devfn & 7) && !(Pci(Bus, Devfn, 0xC) & 0x800000)) Devfn |= 7;
     }
     Say("graft: %u PCI devices here, %u for this driver\n", Seen, Count);

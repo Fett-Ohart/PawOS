@@ -32,7 +32,7 @@ static struct {
 	u8 name[33], name_length;       /* 0: none wanted */
 	u8 pmk[32], us[6], nonce[32], tk_in_use[16];
 	struct wpa_ptk ptk;
-	bool have_ptk;
+	bool have_ptk, again;           /* again: the access point wants new keys while we are on the network */
 	u64 counter;
 	bool counted;
 	struct kpi_wifi_network best;
@@ -46,6 +46,10 @@ static struct {
 	int letter, tokens;             /* WPA3: the letter that is out, 1 or 2. 0: none */
 	bool can_protect;
 	int wpa3;                       /* GRAFT_WPA3_... */
+	int worth;                      /* of the best one, see worth() */
+	bool worked;                    /* this name and password have been on the network before */
+	unsigned long since;            /* on the network since */
+	struct kicked { u8 bssid[6]; int times; unsigned long until; } kicked[8]; /* access points that threw us out */
 } j;
 
 static void later(int ms) { mod_delayed_work(system_wq, &j.step, msecs_to_jiffies(ms)); }
@@ -75,6 +79,36 @@ static bool read_rsn(const u8 *e, int n, struct lock *l)
 	if (l->sae) l->psk = false;
 	return ccmp && (l->psk || l->sae) && (l->group == KPI_CIPHER_CCMP || l->group == KPI_CIPHER_TKIP);
 }
+/* Many routers have one name for two bands and want whoever can to use the fast one (5 GHz). They don't say so, they throw the guest out of the slow one,
+ * again and again (hostapd's "deauthenticate": reason 2), until it comes in through the other door. So the fast band goes first as long as it is good
+ * enough, and an access point that threw us out goes last for a while. If it's the only one, it gets its chance all the same. */
+static struct kicked *kicked(const u8 *bssid)
+{
+	int i;
+	for (i = 0; i < ARRAY_SIZE(j.kicked); i++) if (j.kicked[i].times && !memcmp(j.kicked[i].bssid, bssid, 6)) return &j.kicked[i];
+	return NULL;
+}
+static void got_kicked(void)
+{
+	struct kicked *k = kicked(j.best.bssid);
+	int i;
+	if (!k) {
+		for (k = j.kicked, i = 0; i < ARRAY_SIZE(j.kicked); i++) if (!j.kicked[i].times || (k->times && time_before(j.kicked[i].until, k->until))) k = &j.kicked[i];
+		memcpy(k->bssid, j.best.bssid, 6);
+		k->times = 0;
+	}
+	if (time_after(jiffies, j.since + 1800 * HZ)) k->times = 0; /* half an hour together: that was something else */
+	k->times = min(k->times + 1, 5);
+	k->until = jiffies + (60 << (k->times - 1)) * HZ; /* 1 minute to 16 */
+}
+static int worth(const struct kpi_wifi_network *n)
+{
+	struct kicked *k = kicked(n->bssid);
+	int w = n->signal_mbm;
+	if (n->mhz > 5000 && n->signal_mbm >= -7200) w += 6000;
+	if (k && time_before(jiffies, k->until)) w -= 20000;
+	return w;
+}
 static BORDER int look(void *ctx, const struct kpi_wifi_network *n)
 {
 	const struct element *rsn, *x;
@@ -88,9 +122,11 @@ static BORDER int look(void *ctx, const struct kpi_wifi_network *n)
 		j.why = KPI_WHY_CANT;
 		return 0;
 	}
+	printk("graft: %pM has the name, channel %d, %d dBm%s\n", n->bssid, n->channel, n->signal_mbm / 100, worth(n) < -15000 ? ", threw us out lately" : "");
 	/* WPA3 beats WPA2, whatever the signal: anybody can put up a WPA2 network with that name and collect guesses */
-	if (j.best.mhz && (l.sae < j.lock.sae || (l.sae == j.lock.sae && j.best.signal_mbm >= n->signal_mbm))) return 0;
+	if (j.best.mhz && (l.sae < j.lock.sae || (l.sae == j.lock.sae && j.worth >= worth(n)))) return 0;
 	j.best = *n;
+	j.worth = worth(n);
 	j.best.elements = NULL;
 	x = cfg80211_find_elem(WLAN_EID_RSNX, n->elements, n->elements_length);
 	l.h2e = l.sae && x && x->datalen && x->data[0] & WLAN_RSNX_CAPA_SAE_H2E;
@@ -134,7 +170,7 @@ static void join_best(void)
 		w.elements = j.ours;
 		w.elements_length = j.ours_length;
 	}
-	j.have_ptk = j.counted = false;
+	j.have_ptk = j.counted = j.again = false;
 	memset(j.tk_in_use, 0, 16);
 	j.state = JOINING;
 	j.wish = w;
@@ -235,6 +271,14 @@ static void answer(const struct eapol_key *q, u16 info, const u8 *nonce, const u
 	k->data_length = cpu_to_be16(n);
 	if (n) memcpy(k->data, data, n);
 	make_mic(k, all, k->mic);
+	/* The card sends from a queue of its own, and Linux looks for the key only when the frame leaves that queue. By then the new key may be in,
+	 * and the access point, which waits for exactly this frame before it uses the key, can't read it. So: never encrypt the first handshake */
+	if (info & EK_PAIRWISE && !j.again && !graft_wifi_say_plain(j.kpi, h->h_dest, k, all)) {
+		printk("graft: handshake: sent %d, plain\n", n ? 2 : 4);
+		consume_skb(s);
+		return;
+	}
+	printk("graft: handshake: sent %s\n", !(info & EK_PAIRWISE) ? "the group key's answer" : n ? "2" : "4");
 	graft_net_xmit(j.kpi, s);
 }
 static int group_key(const struct eapol_key *k, const u8 *d, int n)
@@ -277,12 +321,14 @@ static void eapol(const struct eapol_key *k, int n)
 
 	if (n < sizeof(*k) + data || k->type != 3 || k->kind != 2 || (info & EK_VERSION) != (j.lock.sae ? 0 : 2) || !(info & EK_ACK) || info & (EK_ERROR | EK_REQUEST)) return;
 	n = sizeof(*k) + data;
-	if (j.counted && be64_to_cpu(k->counter) <= j.counter) return; /* an old frame, sent once more by somebody */
+	if (j.counted && be64_to_cpu(k->counter) <= j.counter) { printk("graft: an old handshake frame came once more, dropped\n"); return; }
 
 	if (info & EK_PAIRWISE && !(info & EK_MIC)) { /* message 1. Nothing proves where it's from, so nothing is kept but a try */
 		get_random_bytes(j.nonce, 32);
 		make_ptk(k->nonce, &j.ptk);
 		j.have_ptk = true;
+		j.again = j.state == ON;
+		printk("graft: handshake: heard 1%s\n", j.again ? ", new keys wanted" : "");
 		answer(k, EK_PAIRWISE, j.nonce, j.ours, j.ours_length);
 		return;
 	}
@@ -304,9 +350,11 @@ static void eapol(const struct eapol_key *k, int n)
 			printk("graft: the handshake doesn't fit the network's beacon, leaving\n");
 			kpi_wifi_disconnect(j.kpi, WLAN_REASON_IE_DIFFERENT);
 		} else {
+			printk("graft: handshake: heard 3%s\n", memcmp(j.tk_in_use, j.ptk.tk, 16) ? "" : " once more");
 			answer(k, EK_PAIRWISE | EK_SECURE, NULL, NULL, 0);
 			err = 0;
 			if (memcmp(j.tk_in_use, j.ptk.tk, 16)) { /* never the same key twice, or its counters would start over */
+				msleep(50); /* with keys of its own or the old key, the answer should be out before the new key is in */
 				struct kpi_wifi_key p = { .pairwise = 1, .cipher = KPI_CIPHER_CCMP, .key = j.ptk.tk, .length = 16 };
 				memcpy(p.peer, j.best.bssid, 6);
 				err = kpi_wifi_set_key(j.kpi, &p);
@@ -317,12 +365,15 @@ static void eapol(const struct eapol_key *k, int n)
 			else if (j.state != ON) {
 				printk("graft: on the network, encrypted%s%s\n", j.lock.sae ? ", WPA3" : "", j.lock.protect ? ", management frames protected" : "");
 				j.state = ON;
+				j.worked = true;
+				j.since = jiffies;
 				j.why = j.code = 0;
 				j.open = true;
 				graft_net_link_again(j.kpi);
 			}
 		}
-	} else if (j.state == ON && !group_key(k, plain, data)) answer(k, EK_SECURE, NULL, NULL, 0); /* a new group key, every hour or so */
+	} else if (j.state == ON && !(err = group_key(k, plain, data))) answer(k, EK_SECURE, NULL, NULL, 0); /* a new group key, every hour or so */
+	else printk("graft: a new group key, but it didn't go in (%d)\n", j.state == ON ? err : 0);
 	memzero_explicit(plain, data);
 	kfree(plain);
 	memzero_explicit(&fresh, sizeof(fresh));
@@ -365,6 +416,8 @@ BORDER int kpi_wifi_join(void *kpi, const h_u8 *name, h_u32 n, const char *passw
 		memset(j.name, 0, sizeof(j.name));
 		memcpy(j.name, name, n);
 		j.name_length = n;
+		j.worked = false;
+		memset(j.kicked, 0, sizeof(j.kicked));
 		j.wpa = wpa;
 		memcpy(j.pmk, pmk, 32);
 		memset(j.password, 0, sizeof(j.password));
@@ -445,6 +498,7 @@ void graft_wifi_event(void *kpi, const struct host_wifi_event *e)
 		if (j.state != JOINING || j.letter) break;
 		done = !j.wpa || (j.lock.sae && j.wpa3 == GRAFT_WPA3_THEIRS); /* the card has shaken hands already */
 		j.state = done ? ON : SHAKING;
+		j.since = jiffies;
 		if (!done) { later(10000); break; }
 		j.why = j.code = 0;
 		cancel_delayed_work(&j.step);
@@ -458,10 +512,15 @@ void graft_wifi_event(void *kpi, const struct host_wifi_event *e)
 		if (j.state <= SEARCHING) break; /* the end of what we left ourselves */
 		j.code = e->status;
 		if (e->kind == HOST_WIFI_REFUSED) j.why = KPI_WHY_REFUSED;
-		else j.why = j.state == SHAKING ? KPI_WHY_WRONG_PASSWORD : KPI_WHY_LOST;
+		else j.why = j.state == SHAKING && !j.worked ? KPI_WHY_WRONG_PASSWORD : KPI_WHY_LOST;
+		if (j.state == ON) printk("graft: that was after %d seconds, channel %d\n", jiffies_to_msecs(jiffies - j.since) / 1000, j.best.channel);
+		if (e->kind == HOST_WIFI_REFUSED || e->by_peer) got_kicked();
 		j.open = j.have_ptk = false;
+		{
+			struct kicked *k = kicked(j.best.bssid);
+			later(j.state == ON && (!k || k->times < 2) ? 300 : 3000); /* the first time, look for another door right away */
+		}
 		j.state = RESTING;
-		later(3000);
 		graft_net_link_again(kpi);
 		break;
 	}

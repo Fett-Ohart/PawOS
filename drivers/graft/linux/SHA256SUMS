@@ -2834,6 +2834,7 @@ e768a8355242ccf2c18e629ff7cebd9cbeda19e7f6823e16f163efa02ce29d35  ./include/uapi
 51fb1105a52c2085e6bdf4d6a3be347dfe8097d2375d8720d63106cc59f3fb6b  ./include/uapi/drm/drm.h
 31d239f0226844cec3ff725afabc19bebeec012527cfe65c49e117aeac4f6d76  ./include/uapi/drm/drm_fourcc.h
 f6634bb9f9a16d36e502010c83d6140642a08b80d2a3856a08dea422c55df77b  ./include/uapi/drm/drm_mode.h
+6a6c165125a03132fc6f616cd0dc7938b7d8a81b01073e19f8b9fd4bcbc19e0e  ./include/uapi/drm/i915_drm.h
 548e963e52309e741c413a2d1918e6f8e31399a350f98b5fd46c38155546ba6e  ./include/uapi/drm/qxl_drm.h
 91e71d11375134aff8b981eea11bf7d3eca9d7f528fbdbd351ec5fb9cac076e3  ./include/uapi/drm/vgem_drm.h
 297d6ac774fdcd2c912c7c615f66cb643fcdeb804262eca0e68f20d508854a55  ./include/uapi/drm/virtgpu_drm.h

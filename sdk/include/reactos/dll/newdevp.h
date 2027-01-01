@@ -37,6 +37,19 @@ InstallDevInstEx(
     OUT LPDWORD lpReboot,
     IN DWORD Unknown);
 
+/* PawOS: whose driver a device uses, see pawdriver.h */
+DWORD
+WINAPI
+PawDriverState(
+    IN LPCWSTR InstanceId);
+
+BOOL
+WINAPI
+PawUseDriver(
+    IN LPCWSTR InstanceId,
+    IN BOOL Ours,
+    OUT PBOOL NeedReboot);
+
 /* PawOS: looks for new devices, and installs what there is for each one without a driver */
 BOOL WINAPI
 PawInstallMissingDrivers(

@@ -2,7 +2,7 @@
  * careful NAME FILE LOG [WATCH.SYS ["OPTIONS" ["TIMER OPTIONS" [PROGRAM]]]]: a careful first start of a driver on a real PC.
  *   1. The driver's messages go to the file LOG (on a disk that is really written, such as E:\graft.txt).
  *   2. The restart timer (lxwatch.sys) starts. From here on the PC restarts by itself, whatever freezes.
- *   3. The driver starts.
+ *   3. The driver starts. Every five seconds a line in LOG says that the PC is alive.
  *   4. PROGRAM, a test, runs while the timer still watches.
  *   5. Whoever sees this question on the screen presses Y, and the timer stops.
  * HERE/ in the options stands for this program's own folder. No timer chip: it says so, and goes on only after a G.
@@ -12,6 +12,28 @@
 #include <conio.h>
 
 static SC_HANDLE m;
+/* One line in the log for every step, on the disk at once. If only the picture stands still, the log goes on and says so */
+static const char *log_file;
+static void note(const char *what)
+{
+    char t[300]; DWORD n; SYSTEMTIME now; HANDLE f = CreateFileA(log_file, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    GetLocalTime(&now);
+    n = _snprintf(t, sizeof(t) - 1, "careful: %02d:%02d:%02d %s\r\n", now.wHour, now.wMinute, now.wSecond, what);
+    WriteFile(f, t, n, &n, NULL); CloseHandle(f);
+}
+static DWORD WINAPI alive(void *unused)
+{
+    char t[120]; POINT p = { 0, 0 }; int i;
+    for (i = 5; i <= 600; i += 5)
+    {
+        Sleep(5000);
+        GetCursorPos(&p);
+        sprintf(t, "the PC is alive, %d seconds after the start, mouse at %ld %ld", i, p.x, p.y);
+        note(t);
+    }
+    return 0;
+}
 /* Linux's options know neither backslashes nor a folder of ours */
 static const char *with_place(const char *options)
 {
@@ -29,7 +51,9 @@ static SC_HANDLE service(const char *name, const char *file, const char *log, co
     char path[300], key[300]; SC_HANDLE s; HKEY k;
     sprintf(path, file[1] == ':' ? "%s" : "system32\\drivers\\%s", file);
     s = CreateServiceA(m, name, name, SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
-    if (!s) s = OpenServiceA(m, name, SERVICE_ALL_ACCESS);
+    /* There from an earlier try: the folder may have moved since, so say again where the driver is */
+    if (!s && (s = OpenServiceA(m, name, SERVICE_ALL_ACCESS)))
+        ChangeServiceConfigA(s, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, path, NULL, NULL, NULL, NULL, NULL, NULL);
     if (!s) { printf("No service %s: %lu\n", name, GetLastError()); return NULL; }
     sprintf(key, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
     if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_SET_VALUE, &k))
@@ -55,11 +79,12 @@ static int log_has(const char *log, const char *words)
 }
 int main(int c, char **v)
 {
-    SC_HANDLE watch, s; SERVICE_STATUS st; int timer, key;
+    SC_HANDLE watch, s; SERVICE_STATUS st; DWORD why; int timer, key;
     const char *options = c > 5 ? with_place(v[5]) : "";
     if (!options) return 1;
     if (c < 4) { printf("careful NAME FILE LOG [WATCH.SYS [\"OPTIONS\"]]\n"); return 2; }
     m = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    log_file = v[3];
     watch = service("lxwatch", c > 4 ? v[4] : "lxwatch.sys", v[3], c > 6 ? v[6] : "");
     s = service(v[1], v[2], v[3], options);
     if (!m || !watch || !s) return 1;
@@ -75,14 +100,20 @@ int main(int c, char **v)
         printf("\n");
     }
     printf("Starting %s...\n", v[1]);
-    if (StartServiceA(s, 0, NULL))
-        printf(log_has(v[3], " 0 for this driver") ? "%s runs, but no chip works with it. The log says why.\n" : "%s runs.\n", v[1]); else printf("%s doesn't start: %lu\n", v[1], GetLastError());
+    note("starting the driver");
+    CloseHandle(CreateThread(NULL, 0, alive, NULL, 0, NULL));
+    key = StartServiceA(s, 0, NULL); why = GetLastError();
+    note(key ? "the driver is started, back in the window" : "the driver did not start");
+    if (key)
+        printf(log_has(v[3], " 0 for this driver") ? "%s runs, but no chip works with it. The log says why.\n" : "%s runs.\n", v[1]); else printf("%s doesn't start: %lu\n", v[1], why);
 
-    if (c > 7) { printf("\n"); fflush(stdout); system(v[7]); }
+    note("the window shows it");
+    if (c > 7) { printf("\n"); fflush(stdout); note("the test starts"); system(v[7]); note("the test is over"); }
 
-    printf("\nCan you read this? Then press Y. Without a Y the PC restarts by itself.\n");
-    while (toupper(key = _getch()) != 'Y') ;
-    if (!timer || ControlService(watch, SERVICE_CONTROL_STOP, &st)) printf("Good. The timer is off.\n");
+    printf(timer ? "\\nCan you read this? Then press Y. Without a Y the PC restarts by itself.\\n" : "\\nCan you read this? Then press Y.\\n");
+    while (toupper(key = _getch()) != 'Y') note("a key other than Y");
+    note("Y pressed, so somebody can read the window");
+    if (!timer || ControlService(watch, SERVICE_CONTROL_STOP, &st)) printf(timer ? "Good. The timer is off.\\n" : "Good.\\n");
     else printf("The timer can't be stopped (%lu), the PC will restart.\n", GetLastError());
     return 0;
 }

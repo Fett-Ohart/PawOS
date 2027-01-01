@@ -58,7 +58,13 @@ static LRESULT CALLBACK ToastProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
         }
         case WM_LBUTTONUP:
             if (s_ToastPath[0])
-                ShellExecuteW(NULL, NULL, s_ToastPath, NULL, NULL, SW_SHOWNORMAL);
+            {
+                /* a picture opens where it can be drawn on */
+                WCHAR params[MAX_PATH + 16];
+                StringCchPrintfW(params, _countof(params), L"/draw \"%s\"", s_ToastPath);
+                if (lstrcmpiW(PathFindExtensionW(s_ToastPath), L".png") || !Snap_Run(params))
+                    ShellExecuteW(NULL, NULL, s_ToastPath, NULL, NULL, SW_SHOWNORMAL);
+            }
             /* fall through */
         case WM_TIMER:
             KillTimer(hwnd, TIMER_TOAST);
