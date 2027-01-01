@@ -2838,6 +2838,39 @@ Cleanup:
     return Status;
 }
 
+/*
+ * DxgkEnsureDesktopSurfaces
+ *
+ * The primary (what the screen shows) and the shadow (where the CPU draws the
+ * desktop, Adapter->ShadowFb) for full drivers. Both stay where they are.
+ */
+NTSTATUS
+DxgkEnsureDesktopSurfaces(
+    _In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKVMM_ALLOCATION Allocation;
+    HANDLE OldPrimary = Adapter->SharedPrimaryAllocationHandle;
+    HANDLE OldShadow = Adapter->SharedShadowAllocationHandle;
+    NTSTATUS Status;
+
+    Status = DxgkpEnsureSharedPrimary(Adapter, 0);
+    if (NT_SUCCESS(Status))
+        Status = DxgkpEnsureSharedShadowSurface(Adapter, 0);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Adapter->Sched != NULL)
+    {
+        Allocation = DxgkVidMmHandleToAllocation(Adapter->SharedPrimaryAllocationHandle);
+        if (Allocation != NULL && Adapter->SharedPrimaryAllocationHandle != OldPrimary)
+            InterlockedIncrement(&Allocation->Pins);
+        Allocation = DxgkVidMmHandleToAllocation(Adapter->SharedShadowAllocationHandle);
+        if (Allocation != NULL && Adapter->SharedShadowAllocationHandle != OldShadow)
+            InterlockedIncrement(&Allocation->Pins);
+    }
+    return Status;
+}
+
 VOID
 DxgkDestroySharedPrimary(
     _In_ PDXGKRNL_ADAPTER Adapter)
