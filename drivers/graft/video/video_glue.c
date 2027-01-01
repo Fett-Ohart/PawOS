@@ -83,6 +83,19 @@ static void AskModes(CARD *Card)
     }
 }
 
+static CARD *Cards[8]; /* the first screen of each card */
+
+/* A cable came or went. NT then asks for every monitor again (GetChild) */
+void host_monitors_changed(void *kpi)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (Cards[i] && Cards[i]->Kpi == kpi)
+    {
+        host_log("graft: telling NT that the monitors changed\n");
+        VideoPortEnumerateChildren(Cards[i], NULL);
+    }
+}
+
 /* NT gives every monitor a \Device\VideoN of its own, so it can show its own part of the desktop */
 static void MoreScreens(CARD *First)
 {
@@ -161,6 +174,7 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
     AskModes(Card);
     if (!Card->ModeCount) return ERROR_DEV_NOT_EXIST;
     MoreScreens(Card);
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (!Cards[i]) { Cards[i] = Card; break; }
     return NO_ERROR;
 }
 

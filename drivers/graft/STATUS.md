@@ -82,7 +82,7 @@ but no test has forced it to run.
 | `mmap` | enough | seen, card memory (TTM) too | All pages at once. Memory that could move is held in place while a program sees it |
 | `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
 | File descriptors for sharing memory and fences (PRIME, `syncobj`, `sync_file`) | real | seen | They are ordinary NT handles, so `DuplicateHandle` and `CloseHandle` work. No `eventfd` yet |
-| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except two that `door.c` translates |
+| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except three that `door.c` translates (the third is i915's GETPARAM) |
 | More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far

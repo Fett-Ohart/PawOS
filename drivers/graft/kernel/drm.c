@@ -43,6 +43,7 @@ struct screen {
 	bool idle;                             /* NT doesn't use it at the moment */
 	bool lit;                              /* the card sends a picture */
 	bool cold;                             /* its cable was out while it was lit */
+	u64 told;                              /* which monitor NT heard of last, 0: none */
 };
 struct card {
 	struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client;
@@ -233,7 +234,7 @@ static int cable(struct drm_client_dev *client)
 {
 	struct card *c = container_of(client, struct card, client);
 	struct screen *s;
-	bool any = false;
+	bool any = false, changed = false;
 	int err, n;
 
 	mutex_lock(&c->lock);
@@ -257,7 +258,13 @@ static int cable(struct drm_client_dev *client)
 	if (err) printk("graft: the driver refused the screens that are there now: %d\n", err);
 	else for_each_screen(s, c) if (s->here) printk("graft: screen %d is %s, %s\n", (int)(s - c->screen) + 1, s->con->name, s->lit ? "on" : "off");
 out:
+	if (n >= 0) for_each_screen(s, c) { /* Linux counts up when a monitor comes, goes or is another one */
+		u64 now = s->here ? (u64)s->con->base.id << 32 | (u32)s->con->epoch_counter : 0;
+		changed |= now != s->told;
+		s->told = now;
+	}
 	mutex_unlock(&c->lock);
+	if (changed) host_monitors_changed(c->screen); /* NT asks back, so without the lock */
 	return 0; /* an error would mean: never call again */
 }
 static const struct drm_client_funcs client_funcs = { .owner = THIS_MODULE, .hotplug = cable };

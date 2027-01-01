@@ -20,6 +20,7 @@ int pawdrm_munmap(void *address, size_t length);
 #ifdef __cplusplus
 }
 #endif
-#define mmap pawdrm_mmap
-#define mmap64 pawdrm_mmap
-#define munmap pawdrm_munmap
+/* with brackets, because Mesa also has members of that name */
+#define mmap(...) pawdrm_mmap(__VA_ARGS__)
+#define mmap64(...) pawdrm_mmap(__VA_ARGS__)
+#define munmap(...) pawdrm_munmap(__VA_ARGS__)

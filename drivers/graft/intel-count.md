@@ -34,6 +34,7 @@ What the older one showed on December 31, 2026, four processors:
   The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
 - **PawOS's whole desktop runs on it**, with `lxi915v.sys`, the same driver in the frame for NT's screens: 1920x1080 on the built-in screen with four
   processors, 1680x1050 over HDMI with one. Plain picture. 3D: Mesa's Vulkan driver runs, but these pretend chips can't draw (`modules/pawos3d-intel`).
+  32-bit programs reach it too (Vulkan, DirectX 9 and 11). When a cable comes or goes, the driver tells NT (`VideoPortEnumerateChildren`); win32k doesn't act on it yet.
 - **A laptop's built-in screen lights up:** the driver finds the BIOS's table (VBT), powers the panel up in the right order and agrees on a speed with it.
   Four starts and stops, four processors.
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.

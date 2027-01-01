@@ -196,6 +196,7 @@ BORDER void host_panic(const char *why);
 struct kpi_mode { h_u32 width, height, hz, pitch; };
 struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; void *virt; }; /* virt: the picture isn't in one piece of real memory, but it is here */
 BORDER int kpi_start(void);                                          /* once, before anything else here */
+BORDER void host_monitors_changed(void *kpi);                        /* a cable came or went at the card with this first screen. PASSIVE_LEVEL, no locks held */
 BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* the first screen. *dev: as for kpi_pci_probe */
 BORDER void *kpi_drm_screen(void *kpi, int nr);                       /* the same card's others: 1, 2, ... NULL: no more */
 BORDER int kpi_drm_monitor(void *kpi, unsigned char *edid, int size); /* 1: one is plugged in. edid stays as it is if the monitor doesn't say what it is */

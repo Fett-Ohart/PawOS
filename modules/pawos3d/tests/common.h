@@ -9,7 +9,11 @@ static void say(const char *f, ...){char b[600];va_list a;va_start(a,f);vsnprint
 static void where(void*a){HMODULE m=0;char n[MAX_PATH]="?";if(GetModuleHandleExA(6,(char*)a,&m)&&m)GetModuleFileNameA(m,n,sizeof n);say("   %s +%llx",strrchr(n,'\\')?strrchr(n,'\\')+1:n,(unsigned long long)((char*)a-(char*)m));}
 static LONG CALLBACK crash(EXCEPTION_POINTERS*e){DWORD c=e->ExceptionRecord->ExceptionCode;CONTEXT x=*e->ContextRecord;int i;static LONG once;if((c>>28)!=0xC||c==0xC0000008||InterlockedIncrement(&once)>3)return EXCEPTION_CONTINUE_SEARCH;
  say("CRASH %08lx at %p, address %llx, thread %lu",c,e->ExceptionRecord->ExceptionAddress,(unsigned long long)e->ExceptionRecord->ExceptionInformation[1],GetCurrentThreadId());
+#ifdef _WIN64
  if(!x.Rip){x.Rip=*(DWORD64*)x.Rsp;x.Rsp+=8;}for(i=0;i<14&&x.Rip;i++){DWORD64 b,f;void*h;where((void*)x.Rip);PRUNTIME_FUNCTION r=RtlLookupFunctionEntry(x.Rip,&b,0);if(r)RtlVirtualUnwind(0,b,x.Rip,r,&x,&h,&f,0);else{if(IsBadReadPtr((void*)x.Rsp,8))break;x.Rip=*(DWORD64*)x.Rsp;x.Rsp+=8;}}
+#else /* no tables in 32-bit programs: follow the saved frame pointers, good enough as a hint */
+ where((void*)x.Eip);for(i=0;i<14&&!IsBadReadPtr((void*)x.Ebp,8);i++){where(((void**)x.Ebp)[1]);x.Ebp=*(DWORD*)x.Ebp;}
+#endif
  return EXCEPTION_CONTINUE_SEARCH;}
 static void bye(void){say("exit() called");}
 static int quit;

@@ -201,7 +201,10 @@ static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, 
                 }
                 if (c & 1 << 8) happened(g, GT_IRQ(j->e->group), 1u << (j->e->shift + 4));
                 break;
-            case 0x31: if (deep < 3) orders(j, W(1) | (uint64_t)W(2) << 32, 0, 0, (c & 1 << 8) && j->pml4, deep + 1); break;
+            case 0x31: /* another list. From a list it is a jump that never comes back, except when bit 22 asks for a visit */
+                if (deep && !(c & 1 << 22)) { at = W(1) | (uint64_t)W(2) << 32; own = (c & 1 << 8) && j->pml4; continue; }
+                if (deep < 3) orders(j, W(1) | (uint64_t)W(2) << 32, 0, 0, (c & 1 << 8) && j->pml4, deep + 1);
+                break;
             }
         } else if (c >> 29 == 3 && (c & 0xffff0000) == 0x7a000000) { /* the 3D engine's flush */
             uint32_t f = W(1);
@@ -412,7 +415,7 @@ static uint64_t pawintel_read(void *o, hwaddr a, unsigned size)
     if (a >= GGTT) return ldn_le_p(g->r + a, size);
     if (size == 8) v = reg_read(g, a) | (uint64_t)reg_read(g, a + 4) << 32;
     else v = reg_read(g, a & ~3u) >> (a & 3) * 8 & MAKE_64BIT_MASK(0, size * 8);
-    if (g->log && g->lines++ < 4000000) fprintf(g->log, "R %06x %08x\n", (unsigned)a, (unsigned)v);
+    if (g->log && g->lines++ < 4000000) fprintf(g->log, "%.2f R %06x %08x\n", qemu_clock_get_ns(QEMU_CLOCK_REALTIME) / 1e6, (unsigned)a, (unsigned)v);
     return v;
 }
 static void pawintel_write(void *o, hwaddr a, uint64_t v, unsigned size)
@@ -420,7 +423,7 @@ static void pawintel_write(void *o, hwaddr a, uint64_t v, unsigned size)
     PawIntel *g = o;
 
     if (a >= GGTT) { stn_le_p(g->r + a, size, v); return; }
-    if (g->log && g->lines++ < 4000000) fprintf(g->log, "W %06x %08x\n", (unsigned)a, (unsigned)v);
+    if (g->log && g->lines++ < 4000000) fprintf(g->log, "%.2f W %06x %08x\n", qemu_clock_get_ns(QEMU_CLOCK_REALTIME) / 1e6, (unsigned)a, (unsigned)v);
     if (size == 8) { reg_write(g, a, v); reg_write(g, a + 4, v >> 32); }
     else if (size == 4) reg_write(g, a, v);
     else reg_write(g, a & ~3u, deposit32(get(g, a & ~3u), (a & 3) * 8, size * 8, v));
