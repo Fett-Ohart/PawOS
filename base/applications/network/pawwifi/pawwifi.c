@@ -512,6 +512,8 @@ Act(INT Hit)
     Arrange();
 }
 
+static BOOL g_BySign;   /* opened from the sign beside the clock: a click elsewhere closes it */
+
 static VOID
 Look(VOID)
 {
@@ -561,6 +563,24 @@ WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
                 g_Tried = FALSE;
             }
             Arrange();
+            return 0;
+        }
+
+        case WM_ACTIVATE:
+        {
+            DWORD Other = 0;
+
+            if (LOWORD(wParam) != WA_INACTIVE || !g_BySign)
+                break;
+            if (lParam)
+                GetWindowThreadProcessId((HWND)lParam, &Other);
+            if (Other != GetCurrentProcessId())
+            {
+                /* Something else was clicked. The driver goes on by itself if it was just joining */
+                SetPropW(FindWindowW(L"Shell_TrayWnd", NULL), PAWWIFI_CLOSED_AT, ULongToHandle(GetTickCount() | 1));
+                g_BySign = FALSE;
+                PostMessageW(hWnd, WM_CLOSE, 0, 0);
+            }
             return 0;
         }
 
@@ -722,6 +742,9 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCm
         return 0;
     }
     g_Instance = hInstance;
+    g_BySign = wcsstr(lpCmdLine, PAWWIFI_BY_SIGN) != NULL;
+    if (g_BySign)
+        Style &= ~WS_MINIMIZEBOX;
     Class.style = CS_DBLCLKS;
     Class.lpfnWndProc = WndProc;
     Class.hInstance = hInstance;

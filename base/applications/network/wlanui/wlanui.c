@@ -13,6 +13,8 @@
 #include <commctrl.h>
 #include <wlanapi.h>
 #include <wchar.h>
+#include <winioctl.h>
+#include <reactos/pawwifi.h>
 #include "resource.h"
 
 static HINSTANCE g_hInst;
@@ -20,6 +22,8 @@ static HANDLE    g_hClient  = NULL;
 static GUID      g_Iface;
 static BOOL      g_HaveIface = FALSE;
 static PWLAN_AVAILABLE_NETWORK_LIST g_pNetList = NULL;  /* cached for connect */
+
+static BOOL g_BySign; /* opened from the sign beside the clock: a click elsewhere closes it */
 
 #define WM_WLAN_NOTIFY  (WM_APP + 1)
 #define SCAN_TIMER_ID   1
@@ -402,6 +406,23 @@ MainDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
             return TRUE;
         }
 
+        case WM_ACTIVATE:
+        {
+            DWORD dwOther = 0;
+
+            if (LOWORD(wParam) != WA_INACTIVE || !g_BySign)
+                break;
+            if (lParam)
+                GetWindowThreadProcessId((HWND)lParam, &dwOther);
+            if (dwOther != GetCurrentProcessId()) /* not our own question for the password */
+            {
+                SetPropW(FindWindowW(L"Shell_TrayWnd", NULL), PAWWIFI_CLOSED_AT, ULongToHandle(GetTickCount() | 1));
+                g_BySign = FALSE;
+                PostMessageW(hDlg, WM_COMMAND, IDCANCEL, 0);
+            }
+            return TRUE;
+        }
+
         case WM_TIMER:
             if (wParam == SCAN_TIMER_ID)
             {
@@ -480,10 +501,10 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPWSTR lpCmdLine, int nShow)
     DWORD dwVersion = 0;
 
     UNREFERENCED_PARAMETER(hPrev);
-    UNREFERENCED_PARAMETER(lpCmdLine);
     UNREFERENCED_PARAMETER(nShow);
 
     g_hInst = hInstance;
+    g_BySign = wcsstr(lpCmdLine, PAWWIFI_BY_SIGN) != NULL;
 
     icc.dwSize = sizeof(icc);
     icc.dwICC  = ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES;

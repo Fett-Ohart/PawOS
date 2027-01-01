@@ -33,6 +33,8 @@ Nothing here has run on a real laptop yet (2026-12-31).
   `HKLM\SYSTEM\CurrentControlSet\Control\PawWifi`, which only SYSTEM and Administrators may open. The passwords are
   not encrypted there.
 - `pawwifi.exe` is the window. The sign beside the clock opens it when the door is there, else the older `wlanui.exe`.
+  Opened by the sign (`/sign`), either one closes at a click anywhere outside, a second click on the sign, or Esc.
+  Started in any other way, such as by Setup, it stays like an ordinary window.
 - Missing: WPA3-only networks, company networks with a user name, several radios at once, wlansvc for programs.
 
 ## Firmware that names missing parts

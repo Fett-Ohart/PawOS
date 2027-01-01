@@ -11,6 +11,13 @@
 #define _PAWWIFI_H_
 
 #define PAWWIFI_DEVICE  L"\\\\.\\PawWifi0"
+
+/* The sign beside the clock starts the Wi-Fi windows with this. Then they close as soon as something else is clicked,
+ * and leave the time (GetTickCount) at the taskbar's window under this name, so that the sign doesn't open them again
+ * when the click was on the sign itself. */
+#define PAWWIFI_BY_SIGN     L"/sign"
+#define PAWWIFI_CLOSED_AT   L"PawWifiClosedAt"
+
 #define PAWWIFI_CTL(n)  CTL_CODE(FILE_DEVICE_NETWORK, 0xB00 + (n), METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
 #define IOCTL_PAWWIFI_STATE     PAWWIFI_CTL(0)  /* out: PAWWIFI_STATE */

@@ -30,6 +30,7 @@ static HANDLE g_hWlan = NULL;
 static int g_nLevel = -1;             /* Level currently displayed, -1 = none */
 static BOOL g_bVisible = FALSE;
 static CString g_strWirelessTooltip;
+static DWORD g_dwClickedAt = 0;       /* When the icon was clicked last */
 static BOOL g_bPawWifi = FALSE;       /* The card has a driver of PawOS's own kind, with its own window */
 
 /* Signal quality (0-100) to the number of bars we light up */
@@ -273,7 +274,23 @@ QueryWirelessState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
 static VOID
 _RunWirelessUI(_In_ CSysTray * pSysTray)
 {
-    ShellExecuteW(pSysTray->GetHWnd(), L"open", g_bPawWifi ? L"pawwifi.exe" : L"wlanui.exe", NULL, NULL, SW_SHOWNORMAL);
+    ShellExecuteW(pSysTray->GetHWnd(), L"open", g_bPawWifi ? L"pawwifi.exe" : L"wlanui.exe", PAWWIFI_BY_SIGN, NULL, SW_SHOWNORMAL);
+}
+
+/*++
+* @name _ClickClosedUI
+*
+* Any click outside closes the chooser, one on the icon as well. That one was
+* meant to close it, so it must not open it again.
+*
+*--*/
+static BOOL
+_ClickClosedUI(VOID)
+{
+    DWORD dwClosed = HandleToULong(GetPropW(FindWindowW(L"Shell_TrayWnd", NULL), PAWWIFI_CLOSED_AT));
+    LONG lApart = (LONG)(dwClosed - g_dwClickedAt);
+
+    return dwClosed != 0 && lApart > -400 && lApart < 400;
 }
 
 static VOID
@@ -499,7 +516,8 @@ HRESULT STDMETHODCALLTYPE Wireless_Message(_In_ CSysTray * pSysTray, UINT uMsg, 
                  * for, matching the volume icon's single-click slider.
                  */
                 KillTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID);
-                _RunWirelessUI(pSysTray);
+                if (!_ClickClosedUI())
+                    _RunWirelessUI(pSysTray);
             }
             break;
 
@@ -507,12 +525,14 @@ HRESULT STDMETHODCALLTYPE Wireless_Message(_In_ CSysTray * pSysTray, UINT uMsg, 
             switch (lParam)
             {
                 case WM_LBUTTONDOWN:
+                    g_dwClickedAt = GetTickCount();
                     SetTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID, GetDoubleClickTime(), NULL);
                     break;
 
                 case WM_LBUTTONDBLCLK:
                     KillTimer(pSysTray->GetHWnd(), WIRELESS_TIMER_ID);
-                    _RunWirelessUI(pSysTray);
+                    if (!_ClickClosedUI())
+                        _RunWirelessUI(pSysTray);
                     break;
 
                 case WM_RBUTTONUP:
