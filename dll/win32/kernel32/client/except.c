@@ -768,7 +768,20 @@ RaiseException(
     {
         DPRINT1("Delphi Exception at address: %p\n", ExceptionRecord.ExceptionInformation[0]);
         DPRINT1("Exception-Object: %p\n", ExceptionRecord.ExceptionInformation[1]);
-        DPRINT1("Exception text: %lx\n", ExceptionRecord.ExceptionInformation[2]);
+        /* The object is a pointer to its class, then the message, a Delphi string */
+        _SEH2_TRY
+        {
+            PVOID Text = ((PVOID*)ExceptionRecord.ExceptionInformation[1])[1];
+            if (Text && ((PUSHORT)Text)[-5] == sizeof(WCHAR) && ((PUSHORT)Text)[-6] == 1200)
+                DPRINT1("Exception text: %.200S\n", Text);
+            else if (Text)
+                DPRINT1("Exception text: %.200s\n", Text);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* A text we cannot read is only a missing debug line */
+        }
+        _SEH2_END;
     }
 
     /* Raise the exception */
