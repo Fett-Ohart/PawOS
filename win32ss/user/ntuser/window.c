@@ -573,7 +573,9 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 
     if (!Wnd) return;
 
-    if (ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
+    /* A thread that is already on its way out has no client side any more */
+    if (PsGetCurrentThreadWin32Thread() != NULL &&
+        ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
     {
         ClientInfo->CallbackWnd.hWnd = NULL;
         ClientInfo->CallbackWnd.pWnd = NULL;
@@ -610,7 +612,6 @@ LRESULT co_UserFreeWindow(PWND Window,
    PWND Child;
    PMENU Menu;
    BOOLEAN BelongsToThreadData;
-   USER_REFERENCE_ENTRY Ref;
 
    ASSERT(Window);
 
@@ -668,7 +669,8 @@ LRESULT co_UserFreeWindow(PWND Window,
          co_IntSendMessage(UserHMGetHandle(Window), WM_NCDESTROY, 0, 0);
    }
 
-   UserClipboardFreeWindow(Window);
+   if (PsGetCurrentProcessWin32Process() != NULL)
+      UserClipboardFreeWindow(Window);
 
    DestroyTimersForWindow(Window);
 
@@ -776,7 +778,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    WndSetChild(Window, NULL);
    WndSetLastActive(Window, NULL);
 
-   UserRefObjectCo(Window, &Ref);
+   UserReferenceObject(Window);
    UserMarkObjectDestroy(Window);
 
    IntDestroyScrollBars(Window);
@@ -805,7 +807,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 //   ASSERT(Window != NULL);
    UserFreeWindowInfo(Window->head.pti, Window);
 
-   UserDerefObjectCo(Window);
+   UserDereferenceObject(Window);
    UserDeleteObject(UserHMGetHandle(Window), TYPE_WINDOW);
 
    return 0;
