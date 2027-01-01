@@ -725,6 +725,10 @@ BaseInitializeContext(IN PCONTEXT Context,
     else if (ContextType == 2) /* For Fibers */
     {
         Context->Rip = (ULONG_PTR)BaseFiberStartup;
+        /* As if it was called: room for the arguments and a return address of 0 */
+        Context->Rsp -= 5 * sizeof(ULONG_PTR);
+        *(PULONG_PTR)Context->Rsp = 0;
+        Context->FltSave.ControlWord = INITIAL_FPCSR;
     }
     else                       /* For first thread in a Process */
     {
