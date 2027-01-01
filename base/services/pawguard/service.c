@@ -332,6 +332,10 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
             Reply->Error = PgForgetNotes(Call->Path);
             break;
 
+        case PawGuardNotesFile:
+            Reply->Error = PgNotesFile(Reply->Item.Path, _countof(Reply->Item.Path));
+            break;
+
         case PawGuardNextBark:
             Reply->Error = PgNextBark(&Reply->Item);
             break;

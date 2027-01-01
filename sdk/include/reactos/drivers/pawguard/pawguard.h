@@ -142,6 +142,7 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardSetDriver,      /* Request.Id, Value: 1 = allow, 0 = keep out. Counts for all drivers of its package.
                                Reply.Value: 1 = only after a restart, 2 = it stays in, the PC may need it to start */
     PawGuardSetDriverCheck, /* Request.Value: 0 = let every driver in, 1 = ask. Kept for the next start. */
+    PawGuardNotesFile,      /* Reply.Item.Path: the file with everything the dog knows, as of now, for people to read */
 } PAWGUARD_COMMAND;
 
 typedef struct _PAWGUARD_CALL
