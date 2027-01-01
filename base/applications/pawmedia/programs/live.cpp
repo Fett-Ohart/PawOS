@@ -31,7 +31,7 @@ HINSTANCE g_hInstance;
 #define BEST_RATE   30.0
 #define LEAST_RATE  8.0
 
-enum LiveResult { LIVE_OK, LIVE_BROKEN, LIVE_NEEDS_H264, LIVE_NO_DECODER };
+enum LiveResult { LIVE_OK, LIVE_BROKEN, LIVE_NEEDS_H264, LIVE_NO_DECODER, LIVE_NOT_SAVED };
 
 /***** pictures in memory *****/
 
@@ -809,7 +809,7 @@ static LiveResult SaveStill(LPCWSTR video, LPCWSTR picture)
     double zoom = min(1.0, 1920.0 / max(1, from.Width()));
     if (!to.Make(max(1, (INT)(from.Width() * zoom)), max(1, (INT)(from.Height() * zoom))) || !from.Show(to))
         return LIVE_BROKEN;
-    return to.Save(picture) ? LIVE_OK : LIVE_BROKEN;
+    return to.Save(picture) ? LIVE_OK : LIVE_NOT_SAVED;
 }
 
 static LiveResult SaveFrames(LPWSTR *argv)

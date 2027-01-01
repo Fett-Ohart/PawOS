@@ -233,7 +233,7 @@ SetDesktopSettings(PDESKTOP_DATA pData);
 BOOL ConvertWallpaper(PCWSTR Source, PCWSTR Target);
 
 /* live.c: live wallpapers. The numbers are pawlive.exe's exit codes */
-typedef enum { LIVE_OK, LIVE_BROKEN, LIVE_NEEDS_H264, LIVE_NO_DECODER } LIVE_RESULT;
+typedef enum { LIVE_OK, LIVE_BROKEN, LIVE_NEEDS_H264, LIVE_NO_DECODER, LIVE_NOT_SAVED } LIVE_RESULT;
 
 BOOL Live_IsThere(VOID);
 PCWSTR Live_GetVideoTypes(VOID);

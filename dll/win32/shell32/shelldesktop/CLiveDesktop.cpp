@@ -83,11 +83,11 @@ void CLiveDesktop::Spawn()
     hwndAbove = ::GetWindow(m_hwndProgman, GW_HWNDPREV);
     while (hwndAbove && (hwndAbove == m_hwndIcons || hwndAbove == m_hwndBack))
         hwndAbove = ::GetWindow(hwndAbove, GW_HWNDPREV);
-    ::SetWindowPos(m_hwndIcons, hwndAbove ? hwndAbove : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    ::SetWindowPos(m_hwndBack, m_hwndIcons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ::SetWindowPos(m_hwndIcons, hwndAbove ? hwndAbove : HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     ::SetParent(m_hwndView, m_hwndIcons);
-    ::ShowWindow(m_hwndIcons, SW_SHOWNA);
-    ::ShowWindow(m_hwndBack, SW_SHOWNA);
+    /* ShowWindow would bring it to the front */
+    ::SetWindowPos(m_hwndBack, m_hwndIcons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     m_Placing = FALSE;
     if (hwndFocus && ::IsChild(m_hwndIcons, hwndFocus))
         ::SetFocus(hwndFocus);

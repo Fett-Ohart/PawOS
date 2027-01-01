@@ -70,10 +70,14 @@ Live_GetScene(UINT Index, PWSTR Source, PWSTR Name, UINT cchName, PWSTR Picture)
 static BOOL
 Live_GetFile(PCWSTR Name, PWSTR Path)
 {
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, Path)) || !PathAppendW(Path, L"PawOS"))
-        return FALSE;
-    CreateDirectoryW(Path, NULL);
-    return PathAppendW(Path, Name);
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, Path)) &&
+        PathAppendW(Path, L"PawOS") && (CreateDirectoryW(Path, NULL) || PathIsDirectoryW(Path)))
+    {
+        return PathAppendW(Path, Name);
+    }
+
+    /* PawOS runs from a disc: only the temporary folder can be written to */
+    return GetTempPathW(MAX_PATH, Path) && PathAppendW(Path, Name);
 }
 
 static BOOL
@@ -122,7 +126,7 @@ Live_MakeStill(PCWSTR Video, PCWSTR Picture)
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return dwCode <= LIVE_NO_DECODER ? (LIVE_RESULT)dwCode : LIVE_BROKEN;
+    return dwCode <= LIVE_NOT_SAVED ? (LIVE_RESULT)dwCode : LIVE_BROKEN;
 }
 
 /* A picture of the video for the little monitor */
@@ -138,7 +142,8 @@ Live_ShowProblem(HWND hwndOwner, LIVE_RESULT Result)
 {
     WCHAR szText[512], szTitle[128];
     UINT id = Result == LIVE_NEEDS_H264 ? IDS_LIVE_NEEDS_H264 :
-              Result == LIVE_NO_DECODER ? IDS_LIVE_NO_DECODER : IDS_LIVE_BROKEN;
+              Result == LIVE_NO_DECODER ? IDS_LIVE_NO_DECODER :
+              Result == LIVE_NOT_SAVED ? IDS_LIVE_NOT_SAVED : IDS_LIVE_BROKEN;
 
     LoadStringW(hApplet, id, szText, _countof(szText));
     LoadStringW(hApplet, IDS_LIVE_TITLE, szTitle, _countof(szTitle));
@@ -177,11 +182,11 @@ Live_Set(PCWSTR Source, PCWSTR Picture)
     }
 
     if (!Live_GetFile(L"LiveWallpaper.bmp", szStill))
-        return LIVE_BROKEN;
+        return LIVE_NOT_SAVED;
     if (_wcsnicmp(Source, L"scene:", 6))
         Result = Live_MakeStill(Source, szStill);
     else if (!ConvertWallpaper(Picture, szStill))
-        Result = LIVE_BROKEN;
+        Result = LIVE_NOT_SAVED;
     if (Result != LIVE_OK)
         return Result;
 
