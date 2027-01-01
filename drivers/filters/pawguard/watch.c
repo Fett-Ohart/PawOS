@@ -536,9 +536,15 @@ PwStrike(
     PwAddProcess(&Program->ProcessCount, Program->Processes);
     if (Now >= Program->MineUntil && !PwFindHeld(Hash))
     {
-        /* The same one twice counts once */
-        for (i = 0; i < MAX_STRIKES && Program->Strikes[i].Document != Document &&
-             (!bWeak || Program->Weak[i].Document != Document); i++);
+        /* The same one twice counts once, unless the first time was long ago */
+        for (i = 0; i < MAX_STRIKES; i++)
+        {
+            if ((Program->Strikes[i].Document == Document && Now - Program->Strikes[i].Time < SLOW_SECONDS * SECOND) ||
+                (bWeak && Program->Weak[i].Document == Document && Now - Program->Weak[i].Time < SLOW_SECONDS * SECOND))
+            {
+                break;
+            }
+        }
         if (i == MAX_STRIKES && !bWeak)
         {
             i = Program->Next++ % MAX_STRIKES;
