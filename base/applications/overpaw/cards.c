@@ -115,10 +115,8 @@ void cards_start(BOOL pretend)
     {
         CARD *c = &Cards[CardCount];
         struct pawdoor_info info;
-        WCHAR path[32];
-        wsprintfW(path, PAWCARD_DEVICE, i);
         ZeroMemory(c, sizeof(*c));
-        c->device = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        c->device = door_open(i, GENERIC_READ);
         if (c->device == INVALID_HANDLE_VALUE)
             continue;
         c->files.read = real_read;

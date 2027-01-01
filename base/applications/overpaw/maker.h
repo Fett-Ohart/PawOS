@@ -34,6 +34,7 @@ const char *maker_name(int vendor);    /* "AMD", "NVIDIA", "Intel" */
 /* The name people know, and whether it sits in the processor. Never empty. */
 const char *card_title(int vendor, int device, int revision, int bus, BOOL *inside);
 struct pawdoor_info;
+HANDLE door_open(int number, DWORD access); /* INVALID_HANDLE_VALUE: no such card */
 BOOL door_info(HANDLE door, struct pawdoor_info *d); /* which card an open driver runs (pawcard.h) */
 HMODULE maker_library(const WCHAR *name, int vendor); /* a file that the maker's driver brought, or NULL */
 void card_section(WCHAR *section, const FILES *f, int number);

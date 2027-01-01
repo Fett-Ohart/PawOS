@@ -37,6 +37,19 @@ const char *card_title(int vendor, int device, int revision, int bus, BOOL *insi
     return vendor == VENDOR_AMD ? "AMD graphics card" : vendor == VENDOR_NVIDIA ? "NVIDIA graphics card" : vendor == VENDOR_INTEL ? "Intel Graphics" : "Graphics card";
 }
 
+HANDLE door_open(int number, DWORD access)
+{
+    WCHAR path[40];
+    HANDLE h;
+    wsprintfW(path, PAWCARD_DEVICE L"\\files", number);
+    h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE)
+        return h;
+    /* A graft without that entrance: the one for games at least says which card it is. */
+    path[lstrlenW(path) - 6] = 0;
+    return CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+}
+
 BOOL door_info(HANDLE door, struct pawdoor_info *d)
 {
     DWORD n;
@@ -70,8 +83,7 @@ static void doors_look(void)
         ZeroMemory(&Doors[i], sizeof(Doors[i]));
         if (!(seen & 1 << i))
             continue;
-        wsprintfW(name, PAWCARD_DEVICE, i);
-        door = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        door = door_open(i, GENERIC_READ);
         if (door == INVALID_HANDLE_VALUE)
             continue;
         if (!door_info(door, &Doors[i]))
