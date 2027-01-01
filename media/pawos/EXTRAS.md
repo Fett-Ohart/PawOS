@@ -34,8 +34,8 @@ the PC needs one restart afterwards, and the window says so. `make_list.py --wif
 own (`drivers/graft/tools/wifi-firmware.py`).
 
 **A PC that has only Wi-Fi** can't download the file that its Wi-Fi needs. For that there's the folder below: put `PawOS Extras`
-with the Wi-Fi files on the install stick. Setup runs `pawextra.exe /stick` before it installs the devices, so the chip has them
-from the first start. That works with the box off as well: who puts the files on a stick wants them.
+with the Wi-Fi files on the install stick. Setup runs `pawextra.exe /stick` before it installs the devices and again after that,
+because USB Wi-Fi shows up only then. So the chip has its files at the first start of the finished PawOS, at the latest. That works with the box off as well: who puts the files on a stick wants them.
 
 ## Rules
 
