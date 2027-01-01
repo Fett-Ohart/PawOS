@@ -614,21 +614,22 @@ KiReleaseTimerLock(IN PKSPIN_LOCK_QUEUE LockQueue)
 #endif
 
 /*
- * Per-thread APC-queue lock chokepoint.
+ * Per-thread APC queue lock.
  *
- * Microsoft consolidated the pre-Win8 KTHREAD::ApcQueueLock into the
- * always-present KTHREAD::ThreadLock at NTDDI_WIN8 - see KTHREAD layout
- * gates in <ndk/ketypes.h>. Stay faithful to the genuine Microsoft
- * NTDDI surface: name the field Microsoft names at each NTDDI level,
- * don't paper over the layout flip.
+ * It ranks above the dispatcher lock: KeInsertQueueApc, KeUnstackDetachProcess
+ * and others take the APC lock first, then the dispatcher lock. The ThreadLock
+ * ranks below it: KeSetPriorityThread, KeBoostPriorityThread and
+ * ExpBoostOwnerThread hold the dispatcher lock when they take it. Windows 8
+ * dropped ApcQueueLock and uses the ThreadLock for both, but it has no
+ * dispatcher lock any more. With ours, one field for both makes two
+ * processors wait for each other forever. So from Windows 10 on the lock lives
+ * in KTHREAD::AffinityVersion, which we don't use.
+ * The order is: APC lock, dispatcher lock, thread lock, gate, PRCB lock.
  *
- * Cross-validated with the libntos-user APC-sync stress harness
- * (reactos-ntfs-test, libntos-user/ke/apc.c +
- * tests/libntos-user/test_apc_stress.c): 2048 APCs across 8 producer
- * threads deliver exactly once at both ApcQueueLock and ThreadLock
- * branches without losses or double-deliveries.
+ * Only the Windows 8 and 8.1 layouts, without a free field, still share it.
  */
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) && (NTDDI_VERSION < NTDDI_WIN10)
+#define KI_APC_LOCK_IS_THREAD_LOCK
 #define KiApcLockOf(Thread) (&(Thread)->ThreadLock)
 #else
 #define KiApcLockOf(Thread) (&(Thread)->ApcQueueLock)
