@@ -56,6 +56,7 @@
 #define IDI_SETUPAPI_NETDRIVE       52
 #define IDI_SETUPAPI_HARDDRIVE      53
 #define IDI_SETUPAPI_NEEDSNAME3     54
+#define IDI_SETUPAPI_CAMERA         60
 
 #define IDI_SETUPAPI_314FLOP        105
 #define IDI_SETUPAPI_CHIP           159

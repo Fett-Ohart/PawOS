@@ -32,7 +32,7 @@ AddReg = CameraClass.AddReg
 
 [CameraClass.AddReg]
 HKR, , , 0, %ClassName%
-HKR, , Icon, 0, "-5"
+HKR, , Icon, 0, "-60"
 
 [Manufacturer]
 %PawOS% = Cameras
