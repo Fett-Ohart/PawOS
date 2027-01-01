@@ -836,6 +836,21 @@ CmpRepairSubKeyCounts(
 {
     PAGED_CODE();
 
+#ifdef _BLDR_
+    /*
+     * In the boot loader the other choice is a PC that never starts again.
+     * The list was checked to be sane, and each key in it is validated after
+     * this, so go by the list. Only in memory: the flat hive has no dirty
+     * vector, and the kernel writes the key whenever it changes next.
+     */
+    UNREFERENCED_PARAMETER(Hive);
+    UNREFERENCED_PARAMETER(CurrentCell);
+    UNREFERENCED_PARAMETER(FixHive);
+    DPRINT1("Subkeys count %u doesn't match its list, going by the list (%u)\n",
+            CellData->u.KeyNode.SubKeyCounts[Stable], Count);
+    CellData->u.KeyNode.SubKeyCounts[Stable] = Count;
+    return TRUE;
+#else
     /* Is self healing possible? */
     if (!CmIsSelfHealEnabled(FixHive))
     {
@@ -854,6 +869,7 @@ CmpRepairSubKeyCounts(
     /* Mark the hive as in self healing mode since we repaired it */
     Hive->BaseBlock->BootType |= HBOOT_TYPE_SELF_HEAL;
     return TRUE;
+#endif
 }
 
 /**
