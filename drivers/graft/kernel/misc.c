@@ -242,9 +242,11 @@ const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bi
 extern const struct kernel_param __param_start[], __param_end[];
 static char options[256];
 BORDER void kpi_options(const char *text) { strscpy(options, text, sizeof(options)); }
-static void set_options(void)
+/* What a family of drivers needs different from Linux's own default. The user's options come after it and win. */
+const char __weak graft_family_options[] = "";
+static void set_options_from(char *rest)
 {
-	char *rest = options, *one, *value;
+	char *one, *value;
 	while (rest) {
 		const struct kernel_param *p;
 		int e = -ENOENT;
@@ -263,6 +265,13 @@ static void set_options(void)
 		}
 		if (e) printk("graft: option %s doesn't work: %d\n", one, e); else printk("graft: option %s=%s\n", one, strstr(one, "password") ? "(not shown)" : value);
 	}
+}
+static void set_options(void)
+{
+	static char family[200];
+	strscpy(family, graft_family_options, sizeof(family));
+	set_options_from(family);
+	set_options_from(options);
 }
 
 BORDER int kpi_start(void)
