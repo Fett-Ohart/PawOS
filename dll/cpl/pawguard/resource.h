@@ -191,3 +191,35 @@
 #define IDS_CLOUD_PRINT     1252
 #define IDS_CLOUD_AGAIN     1253
 #define IDS_CLOUD_DONE      1254
+
+#define IDS_DRIVERS_LINK    1290
+#define IDS_DRIVERS         1291
+#define IDS_DRIVERS_SUB     1292
+#define IDS_DRIVERS_ASK     1293
+#define IDS_DRIVERS_OFF     1294
+#define IDS_DRIVERS_NONE    1295
+#define IDS_DRV_IS          1296    /* + PAWGUARD_DRIVER_ */
+#define IDS_DRV_IS_ALLOWED  1297
+#define IDS_DRV_IS_WAITING  1298
+#define IDS_DRV_IS_REFUSED  1299
+#define IDS_DRV_IS_BAD      1300
+#define IDS_DRV_CARD        1301
+#define IDS_DRV_CARD_BY     1302
+#define IDS_DRV_CARD_ANON   1303
+#define IDS_DRV_CARD_DONE   1304
+#define IDS_DRV_ALLOW       1305
+#define IDS_DRV_KEEP        1306
+#define IDS_EV_DRIVER       1307
+#define IDS_EV_DRIVER_SUB   1308
+#define IDS_DRV_RESTART     1309
+#define IDS_DRV_CARD_EARLY  1310
+#define IDS_DRV_CARD_LATER  1311
+#define IDS_DRV_CARD_STAYS  1312
+#define IDS_DRV_IS_EARLY    1313
+#define IDS_DRV_IS_STILL    1314
+#define IDS_SIGNED          1315
+#define IDS_SIGNED_SUB      1316
+#define IDS_EV_SIGNED       1317
+#define IDS_EV_SIGNED_SUB   1318
+#define IDS_DRV_CARD_MISUSED 1319
+#define IDS_DRV_IS_MISUSED  1320

@@ -11,6 +11,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
 | The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
+| The drivers: knows which may load, asks about new ones | `base/services/pawguard/drivers.c` | Drivers are checked like programs |
 | The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
 | Fresh lists, once a day | `base/services/pawguard/fresh.c`, `engines/clam/pawfresh.c` | The lists get old |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
@@ -18,15 +19,17 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 
 | Data | Place |
 | --- | --- |
-| Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe, 4 misused driver), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| The same for drivers, comes with PawOS, made by `lists/makedrivers.py` | `%SystemRoot%\PawGuard\known-drivers.txt` |
 | Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
 | Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
 | Locker | `%SystemRoot%\PawGuard\Locker` |
+| Known drivers, one a line: SHA-256, state (0 part of PawOS, 1 allowed, 2 waiting, 3 kept out, 4 bad), `+` if it came with the one before, time, path | `%SystemRoot%\PawGuard\Drivers\drivers.txt` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
 | How many folders are shared with the home network, for the firewall's text in the window | `HKLM\SYSTEM\CurrentControlSet\Services\pawshare\Parameters\Shares`, written by the Sharing tab |
 
-PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
+PawOS comes without a wanted list for programs so far. Out of the box the checker only knows EICAR, the harmless file that everybody
 tests virus scanners with. The two engines are built separately and only
 get onto the disc if CMake is told where they are: `-DPAWGUARD_ENGINES=<folder>`. Whoever hands out such a disc
 must hand out the source of the engines and their libraries beside it. Their signatures are never on the disc.
@@ -130,6 +133,76 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 - Files under the Windows folder are stopped but never moved, so a mistake can't break the PC.
 - "Give it back" also trusts exactly that file from then on. Changed files are checked again.
 - Only the system and administrators can talk to the door and the checker.
+
+## Makers we know
+
+Scanners are wrong now and then, and nobody wants to lose Steam to that. So when an engine doesn't like a program, the checker
+looks at its signature before it does anything:
+
+- **A rule that only looks for patterns, and a genuine signature of a maker we know:** the program runs, and a card asks. "It's
+  fine" counts for this rule and this maker, so also for the next update. "Lock it up" beats the signature from then on.
+- **The file itself is on a list** (ours or an engine's): it is locked up, signed or not. Makers' keys have been stolen before.
+  The checker notices the difference by asking the engine again with one more byte at the end.
+- **No signature, a broken one, or a name we don't know:** as before.
+
+A signature is genuine if it speaks of exactly this file, leads to an authority in `signer/roots.h` (not to the system's list,
+where anybody with administrator rights can add one), and the certificate was valid when the file was signed. That time
+needs a time stamp that is just as genuine. Without one, the certificate has to be valid today.
+Programs from 2012 to 2017 mostly carry Symantec's old time stamp, which is too weak to be believed by our rules. The one
+certificate that made them counts by its own fingerprint (`IsOldStamper`). Still older ones aren't recognized.
+
+`signature.c` only works out the fingerprints. Reading the signature is left to `signer/pawsign.exe`, which runs without rights like
+the engines. The worst that a trick against it can achieve is a question instead of a locked up file.
+The names are in `signer/sign.h`, each one read off a real file. Programs signed by Microsoft aren't recognized, because their
+authority isn't built in. Installers of the kind .msi aren't either, they have their signature in another place.
+
+`signer/tests/run.sh` tries all this on Linux, with forged signatures, and with real programs if you name some.
+
+## Drivers
+
+A driver has full power over the PC, the guard included. So a new one waits until somebody says yes, signed or not.
+
+- **When a driver loads**, only its fingerprint is compared. `MmLoadSystemImage` asks through `MiAskDriverGate`. If a driver
+  needs another one, the kernel holds its load lock meanwhile, so nobody may wait for a person there. An unknown driver
+  is turned away with `STATUS_DRIVER_BLOCKED` (1275), looked at by the engines, and then a card asks.
+- **When a driver is installed**, the installer should ask first: `PawGuardAskAboutDriver` in
+  `sdk/include/reactos/drivers/pawguard/askdriver.h`. One question for a whole package. setupapi and newdev don't call it yet.
+- **"Allow it"** starts a driver without a device right away. One for a device starts with the next restart, and the card says so.
+- **Every answer** can be changed under "New drivers" in the window. That counts from the next restart.
+- **Some drivers start before the guard**, such as those for drives, and are never asked. At its own start the guard looks
+  through what is running. A card names an unknown one and says that it is running already. "Keep it out" makes it start
+  on demand only, so that it is turned away from the next restart on (the old value is kept as `PawGuardStart` in the
+  service's key). A device's driver, a file system or one that the loader starts stays in: the PC may need it to start.
+- **New virus lists** make the engines look again at all drivers that didn't come with PawOS. A find turns the driver away from
+  then on, even if it was allowed.
+
+PawOS's own drivers are known without a list on the disc: at the first start, everything in the system folder, in the list of
+services and in memory is taken as it is. The same happens when PawOS itself has changed, seen by the kernel's date and the
+date of the last update. What somebody has kept out stays out. Until that is done (a minute or two in an emulated PC), nobody
+is turned away.
+
+If the scanner or "Ask me about new drivers" is turned off, drivers come in without a question and count as allowed later.
+That way, turning it on again can't take away the driver that makes the picture. `DriverCheck` = 0 under the service's
+`Parameters` does the same.
+
+**For testers:** a driver of PawOS that you copied into a PC by hand is unknown there, and is turned away until you allow it.
+Copy the kernel too, or set `DriverCheck` to 0.
+
+Gaps: drivers that start before the checker (disk, file system, screen) aren't compared, only what is installed later. The name on
+the card is what the file says about itself; signatures aren't looked at yet. And an administrator's program can change the list.
+
+### Drivers that attackers like
+
+A signature says who made a driver, not that it has no holes. `lists/known-drivers.txt` holds the fingerprints from the public
+LOLDrivers list (Apache License 2.0), sorted into two kinds:
+
+- **Made to do harm** (3): locked up like any other bad file.
+- **A real product's driver that attackers bring along, because it lets them take over a PC** (4): MSI Afterburner's, CPU-Z's
+  and HWiNFO's are on the list. Locking these up would be a silly false alarm, so the card only warns. LOLDrivers also calls
+  some real products malicious (Internet Download Manager, WinDivert, GMER). `makedrivers.py` puts them here.
+
+To renew it, get https://www.loldrivers.io/api/drivers.json and run `python3 -I lists/makedrivers.py drivers.json >
+lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so the daily lists can correct it.
 
 ## What it does not do yet
 

@@ -1497,6 +1497,12 @@ __int32 WINAPI _CorExeMain(void)
 
     if (SUCCEEDED(hr))
     {
+#ifdef __REACTOS__
+        WCHAR mono_path[MAX_PATH];
+
+        if (!get_mono_path(mono_path, FALSE))
+            offer_wine_mono();
+#endif
         hr = ICLRRuntimeInfo_GetRuntimeHost(info, &host);
 
         if (SUCCEEDED(hr))

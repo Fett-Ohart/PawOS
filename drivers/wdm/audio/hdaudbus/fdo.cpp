@@ -205,6 +205,38 @@ Fdo_Initialize(
     return STATUS_SUCCESS;
 }
 
+//Our PCI bus driver doesn't switch a device on that the firmware left asleep
+static void
+WakeController(
+    PBUS_INTERFACE_STANDARD Pci
+)
+{
+    UINT32 val;
+    BYTE cap;
+
+    pci_read_cfg_dword(Pci, FIELD_OFFSET(PCI_COMMON_HEADER, Command), &val);
+    if (!((val >> 16) & PCI_STATUS_CAPABILITIES_LIST))
+        return;
+
+    pci_read_cfg_byte(Pci, FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.CapabilitiesPtr), &cap);
+    for (int i = 0; i < 48 && (cap &= 0xfc) >= 0x40; i++) {
+        pci_read_cfg_dword(Pci, cap, &val);
+        if ((val & 0xff) == PCI_CAPABILITY_ID_POWER_MANAGEMENT) {
+            pci_read_cfg_dword(Pci, cap + 4, &val);
+            if (val & 3) {
+                LARGE_INTEGER delay;
+                DbgPrint("HDAUDBUS: controller was asleep (D%u), waking it up\n", val & 3);
+                //Not 1 into the event bit, that would clear it
+                pci_write_cfg_dword(Pci, cap + 4, val & ~(3u | 0x8000u));
+                delay.QuadPart = -20 * 10000;
+                KeDelayExecutionThread(KernelMode, FALSE, &delay);
+            }
+            return;
+        }
+        cap = (BYTE)(val >> 8);
+    }
+}
+
 NTSTATUS
 NTAPI
 Fdo_EvtDevicePrepareHardware(
@@ -231,6 +263,8 @@ Fdo_EvtDevicePrepareHardware(
     if (!NT_SUCCESS(status)) {
         return status;
     }
+
+    WakeController(&fdoCtx->BusInterface);
 
     for (ULONG i = 0; i < resourceCount; i++)
     {
@@ -452,10 +486,8 @@ Fdo_EvtDevicePrepareHardware(
 
                 if (nhltAddr != 0 && nhltSz != 0) {
                     fdoCtx->nhlt = MmMapIoSpace(nhltBaseAddr, nhltSz, MmCached);
-                    if (!fdoCtx->nhlt) {
-                        return STATUS_NO_MEMORY;
-                    }
-                    fdoCtx->nhltSz = nhltSz;
+                    if (fdoCtx->nhlt) //Only for the sound processor, we play without it
+                        fdoCtx->nhltSz = nhltSz;
                 }
             }
         }
@@ -571,7 +603,7 @@ Fdo_EvtDeviceD0Entry(
 
     status = STATUS_SUCCESS;
 
-    if (fdoCtx->venId == VEN_INTEL) {
+    if (fdoCtx->venId == VEN_INTEL && fdoCtx->mlcap) { //Skylake and newer, others keep something else there
         UINT32 val;
         pci_read_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, &val);
         val = val & ~INTEL_HDA_CGCTL_MISCBDCGE;
@@ -594,7 +626,7 @@ Fdo_EvtDeviceD0Entry(
 
     status = StartHDAController(fdoCtx);
 
-    if (fdoCtx->venId == VEN_INTEL) {
+    if (fdoCtx->venId == VEN_INTEL && fdoCtx->mlcap) { //Skylake and newer, others keep something else there
         UINT32 val;
         pci_read_cfg_dword(&fdoCtx->BusInterface, INTEL_HDA_CGCTL, &val);
         val = val | INTEL_HDA_CGCTL_MISCBDCGE;
@@ -602,6 +634,13 @@ Fdo_EvtDeviceD0Entry(
 
         hda_update32(fdoCtx, VS_EM2, HDA_VS_EM2_DUM, HDA_VS_EM2_DUM);
     }
+
+    //The last system may have left the streams to the sound processor. We play without it.
+    if (fdoCtx->ppcap)
+        write32(fdoCtx->ppcap + HDA_REG_PP_PPCTL, 0);
+
+    DbgPrint("HDAUDBUS: controller %04x:%04x, codecs 0x%x, status 0x%x\n",
+        fdoCtx->venId, fdoCtx->devId, (UINT32)fdoCtx->codecMask, status);
 
     if (!NT_SUCCESS(status)) {
         return status;
@@ -810,39 +849,8 @@ Fdo_EvtDeviceSelfManagedIoInit(
 #endif
 
     fdoCtx->dspInterruptCallback = NULL;
-    if (fdoCtx->m_BAR4.Base.Base) { //Populate ADSP if present
-        PDO_IDENTIFICATION_DESCRIPTION description;
-        //
-        // Initialize the description with the information about the detected codec.
-        //
-        WDF_CHILD_IDENTIFICATION_DESCRIPTION_HEADER_INIT(
-            &description.Header,
-            sizeof(description)
-        );
-
-        description.FdoContext = fdoCtx;
-
-        description.CodecIds.CtlrDevId = fdoCtx->devId;
-        description.CodecIds.CtlrVenId = fdoCtx->venId;
-
-        description.CodecIds.CodecAddress = 0x10000000;
-        description.CodecIds.IsDSP = TRUE;
-
-        //
-        // Call the framework to add this child to the childlist. This call
-        // will internaly call our DescriptionCompare callback to check
-        // whether this device is a new device or existing device. If
-        // it's a new device, the framework will call DescriptionDuplicate to create
-        // a copy of this description in nonpaged pool.
-        // The actual creation of the child device will happen when the framework
-        // receives QUERY_DEVICE_RELATION request from the PNP manager in
-        // response to InvalidateDeviceRelations call made as part of adding
-        // a new child.
-        //
-        status = WdfChildListAddOrUpdateChildDescriptionAsPresent(
-            WdfFdoGetDefaultChildList(Device), &description.Header,
-            NULL); // AddressDescription
-    }
+    //The original also offers the sound processor as a device of its own (CSAUDIO\ADSP), for
+    //drivers of its author. PawOS has none, so it would only be an unknown device.
 
     WdfChildListEndScan(WdfFdoGetDefaultChildList(Device));
 

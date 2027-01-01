@@ -383,7 +383,53 @@ static void register_nscontainer_class(void)
     nscontainer_class = RegisterClassExW(&wndclass);
 }
 
-#ifndef __REACTOS__
+#ifdef __REACTOS__
+/* A program wants to show an HTML page and there is no Gecko: ask the person whether to fetch it.
+ * Not for programs that nobody can see, such as services, and not while PawOS is being installed. */
+static BOOL install_wine_gecko(void)
+{
+    static const WCHAR args[] = L"\\rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl,,install_gecko";
+    DWORD in_setup = 0, size = sizeof(in_setup);
+    WCHAR cmd[MAX_PATH + ARRAY_SIZE(args)];
+    PROCESS_INFORMATION pi;
+    USEROBJECTFLAGS flags;
+    STARTUPINFOW si;
+    HANDLE mutex;
+    BOOL ret;
+
+    if(!GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), NULL)
+       || !(flags.dwFlags & WSF_VISIBLE))
+        return FALSE;
+
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", L"SystemSetupInProgress", RRF_RT_REG_DWORD, NULL, &in_setup, &size);
+    if(in_setup)
+        return FALSE;
+
+    if(!GetSystemDirectoryW(cmd, MAX_PATH))
+        return FALSE;
+    lstrcatW(cmd, args);
+
+    /* One question at a time, also when several programs start together */
+    mutex = CreateMutexW(NULL, FALSE, L"PawOSOfferGecko");
+    if(mutex)
+        WaitForSingleObject(mutex, INFINITE);
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    ret = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    if(ret) {
+        CloseHandle(pi.hThread);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hProcess);
+    }
+
+    if(mutex) {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+    return ret;
+}
+#else
 static BOOL install_wine_gecko(void)
 {
     PROCESS_INFORMATION pi;
@@ -757,12 +803,8 @@ BOOL load_gecko(void)
     if(!loading_thread) {
         loading_thread = GetCurrentThreadId();
 
-#ifdef __REACTOS__
-        if(load_wine_gecko(gre_path))
-#else
         if(load_wine_gecko(gre_path)
            || (install_wine_gecko() && load_wine_gecko(gre_path)))
-#endif
             ret = init_xpcom(gre_path);
         else
            MESSAGE("Could not load wine-gecko. HTML rendering will be disabled.\n");

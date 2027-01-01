@@ -2022,6 +2022,26 @@ static BOOL InstallOneService(
             Dependencies,
             StartName,
             NULL);
+        if (hService == NULL && GetLastError() == ERROR_DUPLICATE_SERVICE_NAME)
+        {
+            /* Another service already shows this name (makers reuse it for sister drivers).
+             * It's only a label: show the service's own name instead of losing the driver. */
+            WARN("display name %s is taken, %s goes without\n", debugstr_w(DisplayName), debugstr_w(ServiceName));
+            hService = CreateServiceW(
+                hSCManager,
+                ServiceName,
+                NULL,
+                WRITE_DAC,
+                ServiceType,
+                StartType,
+                ErrorControl,
+                ServiceBinary,
+                LoadOrderGroup,
+                useTag ? &tagId : NULL,
+                Dependencies,
+                StartName,
+                NULL);
+        }
         if (hService == NULL)
             goto cleanup;
     }
@@ -2057,6 +2077,21 @@ static BOOL InstallOneService(
             StartName,
             NULL,
             (ServiceFlags & SPSVCINST_NOCLOBBER_DISPLAYNAME && ServiceConfig->lpDisplayName) ? NULL : DisplayName);
+        if (!ret && GetLastError() == ERROR_DUPLICATE_SERVICE_NAME)
+        {
+            ret = ChangeServiceConfigW(
+                hService,
+                ServiceType,
+                (ServiceFlags & SPSVCINST_NOCLOBBER_STARTTYPE) ? SERVICE_NO_CHANGE : StartType,
+                (ServiceFlags & SPSVCINST_NOCLOBBER_ERRORCONTROL) ? SERVICE_NO_CHANGE : ErrorControl,
+                ServiceBinary,
+                (ServiceFlags & SPSVCINST_NOCLOBBER_LOADORDERGROUP && ServiceConfig->lpLoadOrderGroup) ? NULL : LoadOrderGroup,
+                useTag ? &tagId : NULL,
+                (ServiceFlags & SPSVCINST_NOCLOBBER_DEPENDENCIES && ServiceConfig->lpDependencies) ? NULL : Dependencies,
+                StartName,
+                NULL,
+                NULL);
+        }
         if (!ret)
             goto cleanup;
     }

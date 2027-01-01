@@ -13,13 +13,15 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | --- | --- | --- | --- |
 | Intel network, e1q63x64 (PRO/1000 pack) | not used, `pnputil` | yes | works: address and pings on a 82574L. On a 82576 it gets an address, but pings stay unanswered |
 | Intel network 31.3 | runs, says rightly that there is no card for it | | |
-| NVIDIA graphics 621.47 | finishes (its progress page needs the 32-bit Wine Gecko) | yes | not running, see below |
+| NVIDIA graphics 621.47 | finishes (its progress page needs Wine Gecko, PawOS offers to fetch it) | yes | not running, see below |
 | AMD chipset software, from a common ASUS board's page | finishes, "installed successfully" | yes, 7 drivers | the security chip's driver loads; GPIO needs GPIOClx, a part of Windows we don't have |
 | ASUS FX505DT network cable (Realtek) | finishes | yes | loads, says there is no real chip, quits cleanly |
 | ASUS FX505DT Wi-Fi (Realtek) | finishes | yes | loads and registers, says there is no real chip, quits cleanly |
 | Red Hat's display-only driver viogpudo (virtio-win) | not used | yes | works: draws the desktop at the monitor's own size |
 | ASUS FX505DT touchpad, Bluetooth | finish | yes | not seen, there is no such device in the virtual machine |
-| ASUS FX505DT sound, radio switch | quit without a word | no | they need .NET and the laptop's own model number |
+| ASUS FX505DT sound, radio switch | finish | yes | not seen, there is no such device in the virtual machine |
+| Common ASUS board's sound (Realtek) | finishes, its own log says result 0 | yes | not seen, there is no such device in the virtual machine |
+| Common ASUS board's network cable (Realtek) | says it isn't for this system, rightly: that download holds only Windows 11 files, PawOS counts as Windows 10 | | |
 
 ## What can't work yet
 
@@ -43,6 +45,14 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 - **Packages in packages** (embedded chainers), unpacking with `/a`, features at level 0.
 - **`C:\Windows`.** Packages call `C:\Windows\System32\pnputil.exe` by name. Fresh installs have a hidden
   junction there that leads to the system folder.
+- **.NET and web pages.** When a program needs .NET (`mscoree`) or shows a web page in its window
+  (`mshtml`) and the part isn't there, PawOS asks whether to fetch Wine Mono or Wine Gecko from winehq.org,
+  checks it (SHA-256) and installs it: `rundll32 shell32.dll,Control_RunDLL appwiz.cpl,,install_mono` or
+  `install_gecko`. Programs nobody can see are not asked. Mono reports itself as .NET 4.8.1.
+- **Where a function lives.** New programs ask for `api-ms-win-...` instead of a DLL. The table in
+  `sdk/lib/apisets` must name a DLL that has every function asked for, else the program doesn't start.
+- **Two services with one display name.** Two of AMD's drivers have the same. Windows takes the second
+  one in anyway, and so does `setupapi`: it leaves the display name out then.
 - **WMI, VBScript, power plans**: is this an AMD processor, 64-bit, which devices are there, and so on.
 
 ## Tools

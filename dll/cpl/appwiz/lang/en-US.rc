@@ -55,10 +55,22 @@ END
 
 ID_DWL_GECKO_DIALOG DIALOGEX  0, 0, 260, 95
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
-CAPTION "Wine Gecko Installer"
+CAPTION "Web pages for PawOS"
 FONT 8, "MS Shell Dlg"
 BEGIN
-    CONTROL "PawOS could not find a Wine Gecko package which is needed for applications embedding HTML to work correctly. PawOS can automatically download and install it for you.",
+    CONTROL "This program shows a web page in its window, and the part for that isn't on this PC yet. PawOS can download the free, open source one (Wine Gecko, about 30 MB) from winehq.org and install it for you.",
+          ID_DWL_STATUS, "SysLink", 0, 10, 10, 240, 65
+    CONTROL "", ID_DWL_PROGRESS, PROGRESS_CLASSA, WS_BORDER | PBS_SMOOTH, 10, 40, 240, 12
+    DEFPUSHBUTTON "&Install", ID_DWL_INSTALL, 144, 76, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 200, 76, 50, 14
+END
+
+ID_DWL_MONO_DIALOG DIALOGEX  0, 0, 260, 95
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+CAPTION ".NET for PawOS"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CONTROL "This program needs .NET, which isn't on this PC yet. PawOS can download the free, open source version (Wine Mono, about 80 MB) from winehq.org and install it for you.",
           ID_DWL_STATUS, "SysLink", 0, 10, 10, 240, 65
     CONTROL "", ID_DWL_PROGRESS, PROGRESS_CLASSA, WS_BORDER | PBS_SMOOTH, 10, 40, 240, 12
     DEFPUSHBUTTON "&Install", ID_DWL_INSTALL, 144, 76, 50, 14

@@ -5,6 +5,7 @@
  */
 
 #include "guard.h"
+#include <winver.h>
 
 #define EVENT_KEY   L"Software\\PawOS\\Paw Guard"
 
@@ -116,6 +117,40 @@ FileName(PCWSTR Path)
 {
     PCWSTR Slash = wcsrchr(Path, L'\\');
     return Slash ? Slash + 1 : Path;
+}
+
+VOID
+AboutFile(PCWSTR Path, PCWSTR Field, PWSTR Out, SIZE_T cchOut)
+{
+    struct { WORD Language, CodePage; } *Translation;
+    WCHAR szQuery[80];
+    DWORD cb, dwUnused;
+    PVOID pInfo;
+    PWSTR Text;
+    UINT cch;
+    SIZE_T i;
+
+    Out[0] = 0;
+    cb = GetFileVersionInfoSizeW(Path, &dwUnused);
+    pInfo = cb && cb < 1024 * 1024 ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb) : NULL;
+    if (!pInfo)
+        return;
+    if (GetFileVersionInfoW(Path, 0, cb, pInfo) &&
+        VerQueryValueW(pInfo, L"\\VarFileInfo\\Translation", (PVOID*)&Translation, &cch) && cch >= sizeof(*Translation))
+    {
+        StringCchPrintfW(szQuery, _countof(szQuery), L"\\StringFileInfo\\%04x%04x\\%s",
+                         Translation->Language, Translation->CodePage, Field);
+        if (VerQueryValueW(pInfo, szQuery, (PVOID*)&Text, &cch) && cch)
+        {
+            /* It is a stranger's text on our card: one short line, nothing else */
+            for (i = 0; i < cch && Text[i] && i + 1 < min(cchOut, 60); i++)
+                Out[i] = Text[i] < L' ' || (Text[i] >= 0x2000 && Text[i] <= 0x206F) ? L' ' : Text[i];
+            while (i && Out[i - 1] == L' ')
+                i--;
+            Out[i] = 0;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, pInfo);
 }
 
 PCWSTR

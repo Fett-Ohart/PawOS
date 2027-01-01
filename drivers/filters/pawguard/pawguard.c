@@ -47,6 +47,7 @@ typedef struct _PG_WAITING
     ULONGLONG Id;
     PFILE_OBJECT FileObject;
     HANDLE ProcessId;
+    BOOLEAN Driver;
     POBJECT_NAME_INFORMATION Name;
     BOOLEAN HandedOut;
     ULONG Verdict;
@@ -100,7 +101,8 @@ static
 NTSTATUS
 NTAPI
 PgImageGate(
-    _In_ PFILE_OBJECT FileObject)
+    _In_ PFILE_OBJECT FileObject,
+    _In_ BOOLEAN Driver)
 {
     PG_WAITING Waiting;
     LARGE_INTEGER Timeout;
@@ -115,6 +117,7 @@ PgImageGate(
     RtlZeroMemory(&Waiting, sizeof(Waiting));
     Waiting.FileObject = FileObject;
     Waiting.ProcessId = PsGetCurrentProcessId();
+    Waiting.Driver = Driver;
     Waiting.Name = PgGetName(FileObject);
     KeInitializeEvent(&Waiting.Answered, NotificationEvent, FALSE);
 
@@ -145,6 +148,12 @@ PgImageGate(
         PgCounts.Checked++;
         PgCounts.Stopped++;
         Status = STATUS_VIRUS_INFECTED;
+    }
+    else if (Waiting.Verdict == PAWGUARD_VERDICT_UNKNOWN)
+    {
+        /* Nobody has allowed this driver */
+        PgCounts.Checked++;
+        Status = STATUS_DRIVER_BLOCKED;
     }
     else if (Waiting.Verdict == PAWGUARD_VERDICT_LOCKED)
     {
@@ -252,6 +261,7 @@ PgWait(
         Found = TRUE;
         Request->Id = Waiting->Id;
         Request->ProcessId = HandleToUlong(Waiting->ProcessId);
+        Request->Driver = Waiting->Driver;
         if (Waiting->Name != NULL && Waiting->Name->Name.Length < sizeof(Request->Path))
             RtlCopyMemory(Request->Path, Waiting->Name->Name.Buffer, Waiting->Name->Name.Length);
         break;

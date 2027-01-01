@@ -11,6 +11,7 @@
 
 #include <ntdll.h>
 
+#include <ndk/sefuncs.h>
 #include <evntprov.h>
 
 static LONG EtwpLastRegistration;
@@ -121,4 +122,78 @@ EtwEventSetInformation(
     UNREFERENCED_PARAMETER(Information);
     UNREFERENCED_PARAMETER(InformationLength);
     return RegHandle ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+}
+
+ULONG
+NTAPI
+EtwEventWriteEx(
+    _In_ REGHANDLE RegHandle,
+    _In_ PCEVENT_DESCRIPTOR EventDescriptor,
+    _In_ ULONG64 Filter,
+    _In_ ULONG Flags,
+    _In_opt_ LPCGUID ActivityId,
+    _In_opt_ LPCGUID RelatedActivityId,
+    _In_ ULONG UserDataCount,
+    _In_reads_opt_(UserDataCount) PEVENT_DATA_DESCRIPTOR UserData)
+{
+    UNREFERENCED_PARAMETER(Filter);
+    UNREFERENCED_PARAMETER(Flags);
+    return EtwEventWriteTransfer(RegHandle, EventDescriptor, ActivityId, RelatedActivityId, UserDataCount, UserData);
+}
+
+/* Each thread carries the ID of the activity it works for */
+ULONG
+NTAPI
+EtwEventActivityIdControl(
+    _In_ ULONG ControlCode,
+    _Inout_ LPGUID ActivityId)
+{
+    LPGUID Current = (LPGUID)&NtCurrentTeb()->ActivityId;
+    GUID Old = *Current;
+    GUID New;
+
+    if (!ActivityId)
+        return ERROR_INVALID_PARAMETER;
+
+    switch (ControlCode)
+    {
+        case 1: /* EVENT_ACTIVITY_CTRL_GET_ID */
+            *ActivityId = Old;
+            return ERROR_SUCCESS;
+
+        case 2: /* EVENT_ACTIVITY_CTRL_SET_ID */
+            *Current = *ActivityId;
+            return ERROR_SUCCESS;
+
+        case 4: /* EVENT_ACTIVITY_CTRL_GET_SET_ID */
+            *Current = *ActivityId;
+            *ActivityId = Old;
+            return ERROR_SUCCESS;
+
+        case 3: /* EVENT_ACTIVITY_CTRL_CREATE_ID */
+        case 5: /* EVENT_ACTIVITY_CTRL_CREATE_SET_ID */
+        {
+            LARGE_INTEGER Time;
+            LUID Luid;
+            NTSTATUS Status = NtAllocateLocallyUniqueId(&Luid);
+
+            if (!NT_SUCCESS(Status))
+                return RtlNtStatusToDosError(Status);
+            NtQuerySystemTime(&Time);
+            RtlCopyMemory(&New, &Luid, sizeof(Luid));
+            RtlCopyMemory(New.Data4, &Time, sizeof(Time));
+            if (ControlCode == 5)
+            {
+                *Current = New;
+                *ActivityId = Old;
+            }
+            else
+            {
+                *ActivityId = New;
+            }
+            return ERROR_SUCCESS;
+        }
+    }
+
+    return ERROR_INVALID_PARAMETER;
 }

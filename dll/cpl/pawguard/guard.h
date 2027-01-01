@@ -114,6 +114,8 @@ DWORD GuardCall(ULONG Command, ULONG Value, ULONGLONG Id, PCWSTR Path, PPAWGUARD
 
 VOID FriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut);
 PCWSTR FileName(PCWSTR Path);
+/* What a file says about itself, which anybody can write into it. Empty if it says nothing. */
+VOID AboutFile(PCWSTR Path, PCWSTR Field, PWSTR Out, SIZE_T cchOut);
 /* The text with this number, with %1 and %2 filled in. Good until eight calls later. */
 PCWSTR Words(UINT idString, PCWSTR psz1, PCWSTR psz2);
 
@@ -123,6 +125,7 @@ typedef enum _EVENT_KIND
     EventLocked,
     EventStopped,
     EventBark,
+    EventDriver,
 } EVENT_KIND;
 
 typedef struct _GUARD_EVENT

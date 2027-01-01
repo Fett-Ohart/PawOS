@@ -60,12 +60,8 @@ KeWaitForGate(IN PKGATE Gate,
             Queue = Thread->Queue;
             if (Queue) KiAcquireDispatcherLockAtSynchLevel();
 
-            /* Lock the thread.
-             * On NTDDI_WIN8+, KTHREAD::ApcQueueLock has been consolidated into
-             * KTHREAD::ThreadLock - the queued ApcLock acquired above already
-             * holds the only per-thread lock, so a second acquire would
-             * self-deadlock against itself. See KiApcLockOf() in ke_x.h. */
-#if (NTDDI_VERSION < NTDDI_WIN8)
+            /* Lock the thread, unless the APC lock above is the same lock */
+#ifndef KI_APC_LOCK_IS_THREAD_LOCK
             KiAcquireThreadLock(Thread);
 #endif
 
@@ -80,7 +76,7 @@ KeWaitForGate(IN PKGATE Gate,
 
                 /* Release the gate and thread locks */
                 KiReleaseDispatcherObject(&Gate->Header);
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#ifndef KI_APC_LOCK_IS_THREAD_LOCK
                 KiReleaseThreadLock(Thread);
 #endif
 
@@ -119,8 +115,8 @@ KeWaitForGate(IN PKGATE Gate,
             /* Set swap busy */
             KiSetThreadSwapBusy(Thread);
 
-            /* Release the thread lock (only acquired pre-Win8 - see above). */
-#if (NTDDI_VERSION < NTDDI_WIN8)
+            /* Release the thread lock. */
+#ifndef KI_APC_LOCK_IS_THREAD_LOCK
             KiReleaseThreadLock(Thread);
 #endif
 

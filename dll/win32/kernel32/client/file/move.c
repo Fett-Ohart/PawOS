@@ -1260,8 +1260,8 @@ ReplaceFileW(
     if (!NT_SUCCESS(Status) && !(dwReplaceFlags & (REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS)))
         goto NtError;
 
-    RenameLength = FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + OriginalName.Length;
-    Rename = RtlAllocateHeap(RtlGetProcessHeap(), 0, RenameLength);
+    RenameLength = max(sizeof(*Rename), FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + OriginalName.Length);
+    Rename = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, RenameLength);
     if (!Rename)
     {
         Error = ERROR_NOT_ENOUGH_MEMORY;
@@ -1272,6 +1272,17 @@ ReplaceFileW(
     Rename->FileNameLength = OriginalName.Length;
     RtlCopyMemory(Rename->FileName, OriginalName.Buffer, OriginalName.Length);
     Status = NtSetInformationFile(Replacement, &IoStatus, Rename, RenameLength, FileRenameInformationEx);
+    if (Status == STATUS_INVALID_DEVICE_REQUEST || Status == STATUS_INVALID_PARAMETER ||
+        Status == STATUS_INVALID_INFO_CLASS || Status == STATUS_NOT_IMPLEMENTED ||
+        Status == STATUS_NOT_SUPPORTED)
+    {
+        /* FAT and others only know the older kind, and that one wants the old file closed */
+        NtClose(Original);
+        Original = NULL;
+        Rename->Flags = 0;
+        Rename->ReplaceIfExists = TRUE;
+        Status = NtSetInformationFile(Replacement, &IoStatus, Rename, RenameLength, FileRenameInformation);
+    }
     if (!NT_SUCCESS(Status))
         goto NtError;
     Ret = TRUE;

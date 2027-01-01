@@ -25,22 +25,28 @@
 #endif
 
 #include <msi.h>
+#include <wincrypt.h>
 
 #define GECKO_VERSION "2.40"
 
 #ifdef __i386__
 #define ARCH_STRING "x86"
-#define GECKO_SHA "8a3adedf3707973d1ed4ac3b2e791486abf814bd"
-#define GECKO_URL L"http://dl.winehq.org/wine/wine-gecko/2.40/wine_gecko-2.40-x86.msi"
+#define GECKO_SHA "1a29d17435a52b7663cea6f30a0771f74097962b07031947719bb7b46057d302"
+#define GECKO_URL L"https://dl.winehq.org/wine/wine-gecko/2.40/wine_gecko-2.40-x86.msi"
 #elif defined(__x86_64__)
 #define ARCH_STRING "x86_64"
-#define GECKO_SHA "356c414527b08b015b6dc53dbbf78d752320ae90"
-#define GECKO_URL L"http://dl.winehq.org/wine/wine-gecko/2.40/wine_gecko-2.40-x86_64.msi"
+#define GECKO_SHA "c3e28988e7d92221596fc4c569d10eb4dd2ca64b9f4970bf77e791f5dd8c9230"
+#define GECKO_URL L"https://dl.winehq.org/wine/wine-gecko/2.40/wine_gecko-2.40-x86_64.msi"
 #else
 #define ARCH_STRING ""
 #define GECKO_SHA "???"
 #define GECKO_URL L""
 #endif
+
+/* mscoree asks for exactly this version (WINE_MONO_VERSION). One package serves 32-bit and 64-bit programs. */
+#define MONO_VERSION "9.4.0"
+#define MONO_SHA "cf6173ae94b79e9de13d9a74cdb2560a886fc3d271f9489acb1cfdbd961cacb2"
+#define MONO_URL L"https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi"
 
 typedef struct {
     const char *version;
@@ -49,6 +55,7 @@ typedef struct {
     const char *config_key;
     const char *dir_config_key;
     LPCWSTR dialog_template;
+    LPCWSTR url;
 } addon_info_t;
 
 static const addon_info_t addons_info[] = {
@@ -58,7 +65,17 @@ static const addon_info_t addons_info[] = {
         GECKO_SHA,
         "MSHTML",
         "GeckoCabDir",
-        MAKEINTRESOURCEW(ID_DWL_GECKO_DIALOG)
+        MAKEINTRESOURCEW(ID_DWL_GECKO_DIALOG),
+        GECKO_URL
+    },
+    {
+        MONO_VERSION,
+        "wine-mono-" MONO_VERSION "-x86.msi",
+        MONO_SHA,
+        "Mono",
+        "MonoCabDir",
+        MAKEINTRESOURCEW(ID_DWL_MONO_DIALOG),
+        MONO_URL
     }
 };
 
@@ -68,54 +85,45 @@ static HWND install_dialog = NULL;
 static CRITICAL_SECTION csLock;
 static IBinding *download_binding = NULL;
 
-static WCHAR GeckoUrl[] = GECKO_URL;
-
-/* SHA definitions are copied from advapi32. They aren't available in headers. */
-
-typedef struct {
-   ULONG Unknown[6];
-   ULONG State[5];
-   ULONG Count[2];
-   UCHAR Buffer[64];
-} SHA_CTX, *PSHA_CTX;
-
-void WINAPI A_SHAInit(PSHA_CTX);
-void WINAPI A_SHAUpdate(PSHA_CTX,const unsigned char*,UINT);
-void WINAPI A_SHAFinal(PSHA_CTX,PULONG);
-
+/* SHA-256 of the downloaded file against the one we know */
 static BOOL sha_check(const WCHAR *file_name)
 {
-    const unsigned char *file_map;
-    HANDLE file, map;
-    ULONG sha[5];
+    HCRYPTPROV prov;
+    HCRYPTHASH hash;
+    HANDLE file;
+    BYTE sha[32], *data;
     char buf[2*sizeof(sha)+1];
-    SHA_CTX ctx;
     DWORD size, i;
+    BOOL ret = FALSE;
 
-    file = CreateFileW(file_name, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_READONLY, NULL);
+    file = CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if(file == INVALID_HANDLE_VALUE)
         return FALSE;
 
-    size = GetFileSize(file, NULL);
+    data = heap_alloc(0x10000);
+    if(data && CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+        if(CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+            while((ret = ReadFile(file, data, 0x10000, &size, NULL)) && size) {
+                if(!(ret = CryptHashData(hash, data, size, 0)))
+                    break;
+            }
 
-    map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+            size = sizeof(sha);
+            ret = ret && CryptGetHashParam(hash, HP_HASHVAL, sha, &size, 0);
+            CryptDestroyHash(hash);
+        }
+        CryptReleaseContext(prov, 0);
+    }
+    heap_free(data);
     CloseHandle(file);
-    if(!map)
+
+    if(!ret) {
+        ERR("Could not check %s: %u\n", debugstr_w(file_name), GetLastError());
         return FALSE;
-
-    file_map = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if(!file_map)
-        return FALSE;
-
-    A_SHAInit(&ctx);
-    A_SHAUpdate(&ctx, file_map, size);
-    A_SHAFinal(&ctx, sha);
-
-    UnmapViewOfFile(file_map);
+    }
 
     for(i=0; i < sizeof(sha); i++)
-        sprintf(buf + i*2, "%02x", *((unsigned char*)sha+i));
+        sprintf(buf + i*2, "%02x", sha[i]);
 
     if(strcmp(buf, addon->sha)) {
         WARN("Got %s, expected %s\n", buf, addon->sha);
@@ -124,6 +132,9 @@ static BOOL sha_check(const WCHAR *file_name)
 
     return TRUE;
 }
+
+/* Set while the package is being installed: closing the window then would stop it halfway */
+static LONG installing;
 
 static void set_status(DWORD id)
 {
@@ -198,28 +209,25 @@ static enum install_res install_from_unix_file(const char *dir, const char *subd
     return ret;
 }
 
-static const CHAR mshtml_keyA[] =
-    {'S','o','f','t','w','a','r','e',
-    '\\','W','i','n','e',
-    '\\','M','S','H','T','M','L',0};
-
 static enum install_res install_from_registered_dir(void)
 {
-    char *package_dir;
+    char *package_dir, key[64];
     DWORD res, type, size = MAX_PATH;
     enum install_res ret;
 
-    package_dir = heap_alloc(size + sizeof(addon->file_name));
+    sprintf(key, "Software\\Wine\\%s", addon->config_key);
+    package_dir = heap_alloc(size);
 
-    res = RegGetValueA(HKEY_CURRENT_USER, mshtml_keyA, "GeckoCabDir", RRF_RT_ANY, &type, (PBYTE)package_dir, &size);
+    res = RegGetValueA(HKEY_CURRENT_USER, key, addon->dir_config_key, RRF_RT_ANY, &type, (PBYTE)package_dir, &size);
     if(res == ERROR_MORE_DATA) {
-        package_dir = heap_realloc(package_dir, size + sizeof(addon->file_name));
-        res = RegGetValueA(HKEY_CURRENT_USER, mshtml_keyA, "GeckoCabDir", RRF_RT_ANY, &type, (PBYTE)package_dir, &size);
+        package_dir = heap_realloc(package_dir, size);
+        res = RegGetValueA(HKEY_CURRENT_USER, key, addon->dir_config_key, RRF_RT_ANY, &type, (PBYTE)package_dir, &size);
     }
 
     if(res != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        /* No folder given: download it */
         heap_free(package_dir);
-        return INSTALL_FAILED;
+        return INSTALL_NEXT;
     }
 
     if (type == REG_EXPAND_SZ)
@@ -227,7 +235,7 @@ static enum install_res install_from_registered_dir(void)
         size = ExpandEnvironmentStringsA(package_dir, NULL, 0);
         if (size)
         {
-            char* buf = heap_alloc(size + sizeof(addon->file_name));
+            char* buf = heap_alloc(size);
             ExpandEnvironmentStringsA(package_dir, buf, size);
             heap_free(package_dir);
             package_dir = buf;
@@ -305,6 +313,8 @@ static HRESULT WINAPI InstallCallback_OnProgress(IBindStatusCallback *iface, ULO
 static HRESULT WINAPI InstallCallback_OnStopBinding(IBindStatusCallback *iface,
         HRESULT hresult, LPCWSTR szError)
 {
+    HWND progress;
+
     EnterCriticalSection(&csLock);
     if(download_binding) {
         IBinding_Release(download_binding);
@@ -321,6 +331,11 @@ static HRESULT WINAPI InstallCallback_OnStopBinding(IBindStatusCallback *iface,
     }
 
     set_status(IDS_INSTALLING);
+
+    /* Nobody knows how long this takes, so the bar just keeps moving */
+    progress = GetDlgItem(install_dialog, ID_DWL_PROGRESS);
+    SetWindowLongPtrW(progress, GWL_STYLE, GetWindowLongPtrW(progress, GWL_STYLE) | PBS_MARQUEE);
+    SendMessageW(progress, PBM_SETMARQUEE, TRUE, 50);
     return S_OK;
 }
 
@@ -373,12 +388,12 @@ static DWORD WINAPI download_proc(PVOID arg)
 
     TRACE("using temp file %s\n", debugstr_w(tmp_file));
 
-    hres = URLDownloadToFileW(NULL, GeckoUrl, tmp_file, 0, &InstallCallback);
+    hres = URLDownloadToFileW(NULL, addon->url, tmp_file, 0, &InstallCallback);
     if(FAILED(hres)) {
         if (LoadStringW(hApplet, IDS_DWL_FAILED, message, sizeof(message) / sizeof(WCHAR))) {
             /* If the user aborted the download, DO NOT display the message box */
             if (hres == E_ABORT) {
-                TRACE("Downloading of Gecko package aborted!\n");
+                TRACE("Downloading of the package aborted!\n");
             } else {
                 MessageBoxW(NULL, message, NULL, MB_ICONERROR);
             }
@@ -386,7 +401,10 @@ static DWORD WINAPI download_proc(PVOID arg)
         ERR("URLDownloadToFile failed: %08x\n", hres);
     } else {
         if(sha_check(tmp_file)) {
+            InterlockedExchange(&installing, TRUE);
+            EnableWindow(GetDlgItem(install_dialog, IDCANCEL), FALSE);
             install_file(tmp_file);
+            InterlockedExchange(&installing, FALSE);
         }else {
             if(LoadStringW(hApplet, IDS_INVALID_SHA, message, sizeof(message)/sizeof(WCHAR))) {
                 MessageBoxW(NULL, message, NULL, MB_ICONERROR);
@@ -405,7 +423,8 @@ static DWORD WINAPI download_proc(PVOID arg)
 
 static INT_PTR CALLBACK installer_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    HWND hwndProgress, hwndInstallButton;
+    HWND hwndProgress, hwndInstallButton, hwndStatus;
+    RECT rcStatus, rcProgress;
     switch(msg) {
     case WM_INITDIALOG:
         hwndProgress = GetDlgItem(hwnd, ID_DWL_PROGRESS);
@@ -424,6 +443,9 @@ static INT_PTR CALLBACK installer_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
     case WM_COMMAND:
         switch(wParam) {
         case IDCANCEL:
+            if (installing)
+                return FALSE;
+
             EnterCriticalSection(&csLock);
             if(download_binding) {
                 IBinding_Abort(download_binding);
@@ -435,7 +457,14 @@ static INT_PTR CALLBACK installer_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return FALSE;
 
         case ID_DWL_INSTALL:
-            ShowWindow(GetDlgItem(hwnd, ID_DWL_PROGRESS), SW_SHOW);
+            /* The long text above reaches over the bar and would paint on it */
+            hwndStatus = GetDlgItem(hwnd, ID_DWL_STATUS);
+            hwndProgress = GetDlgItem(hwnd, ID_DWL_PROGRESS);
+            GetWindowRect(hwndStatus, &rcStatus);
+            GetWindowRect(hwndProgress, &rcProgress);
+            SetWindowPos(hwndStatus, NULL, 0, 0, rcStatus.right - rcStatus.left,
+                         rcProgress.top - rcStatus.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ShowWindow(hwndProgress, SW_SHOW);
 
             /* CORE-17550: Never leave focus on a disabled control (Old/New/Thing p.228) */
             hwndInstallButton = GetDlgItem(hwnd, ID_DWL_INSTALL);

@@ -14,10 +14,22 @@ import json
 REDIRECT_APISETS = {
     'api-ms-win-core-path-l1-1-0.dll': 'kernelbase.dll',
     'api-ms-win-core-realtime-l1-1-2.dll': 'kernelbase.dll',
+    # The host has to hold every function of the set, or the program doesn't start
+    'api-ms-win-core-registry-l1-1-2.dll': 'advapi32.dll',
+    'api-ms-win-core-string-l2-1-0.dll': 'user32.dll',
+    'api-ms-win-core-string-l2-1-1.dll': 'user32.dll',
+    'api-ms-win-core-stringansi-l1-1-0.dll': 'user32.dll',
+    'api-ms-win-eventing-classicprovider-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-eventing-consumer-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-eventing-controller-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-eventing-obsolete-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-eventing-provider-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-mm-time-l1-1-0.dll': 'winmm.dll',
 }
 
 REDIRECT_HOSTS = {
     'kernelbase.dll': 'kernel32.dll',
+    'sechost.dll': 'advapi32.dll',
     'kernel.appcore.dll': 'kernel32.dll',
     'winmmbase.dll': 'winmm.dll',
     'gdi32full.dll': 'gdi32.dll'
