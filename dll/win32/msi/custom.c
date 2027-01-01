@@ -1021,7 +1021,7 @@ UINT msi_run_embedded_chainer( MSIPACKAGE *package )
         len = (cmdline ? lstrlenW( cmdline ) : 0) + 12;
         if ((arg = malloc( len * sizeof(WCHAR) )))
         {
-            swprintf( arg, len, L"%lx %s", msi_create_transaction_id( package->ui_level ), cmdline ? cmdline : L"" );
+            swprintf( arg, len, L"%lu %s", msi_create_transaction_id( package->ui_level ), cmdline ? cmdline : L"" );
             TRACE( "exe %s arg %s\n", debugstr_w(exe), debugstr_w(arg) );
             handle = execute_command( exe, arg, L"C:\\" );
             free( arg );

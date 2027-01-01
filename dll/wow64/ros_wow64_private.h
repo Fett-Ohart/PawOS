@@ -408,12 +408,19 @@ static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
         L"\\catroot", L"\\catroot2", L"\\driverstore",
         L"\\drivers\\etc", L"\\logfiles", L"\\spool"
     };
-    static const WOW64_PATH_REDIRECTION Sysnative =
+    /* C:\Windows is a junction to the system folder, see syssetup, or that folder itself */
+    static const WOW64_PATH_REDIRECTION Sysnative[] =
     {
-        RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\Sysnative"),
-        RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\System32")
+        { RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\Sysnative"),
+          RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\System32") },
+        { RTL_CONSTANT_STRING(L"\\??\\%SystemDrive%\\Windows\\Sysnative"),
+          RTL_CONSTANT_STRING(L"\\??\\%SystemDrive%\\Windows\\System32") }
     };
-    static const UNICODE_STRING System32 = RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\system32");
+    static const UNICODE_STRING System32[] =
+    {
+        RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\system32"),
+        RTL_CONSTANT_STRING(L"\\??\\%SystemDrive%\\Windows\\system32")
+    };
 
     if (!attr || !attr->ObjectName || !attr->ObjectName->Buffer)
     {
@@ -421,9 +428,10 @@ static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
     }
 
     /* Sysnative names the real System32 to a 32-bit process */
-    if (RedirectPath(&Sysnative, attr))
+    for (size_t n = 0; n < sizeof(Sysnative) / sizeof(*Sysnative); n++)
     {
-        return TRUE;
+        if (RedirectPath(&Sysnative[n], attr))
+            return TRUE;
     }
 
     /* The guest's Wow64DisableWow64FsRedirection stores non-zero here */
@@ -432,13 +440,14 @@ static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
         return FALSE;
     }
 
+    for (size_t n = 0; n < sizeof(System32) / sizeof(*System32); n++)
     {
         WCHAR Buffer[MAX_PATH];
         UNICODE_STRING Expanded, Rest;
         size_t i;
 
         RtlInitEmptyUnicodeString(&Expanded, Buffer, sizeof(Buffer));
-        if (NT_SUCCESS(RtlExpandEnvironmentStrings_U(NULL, (PUNICODE_STRING)&System32, &Expanded, NULL)) &&
+        if (NT_SUCCESS(RtlExpandEnvironmentStrings_U(NULL, (PUNICODE_STRING)&System32[n], &Expanded, NULL)) &&
             PathHasPrefix(attr->ObjectName, &Expanded))
         {
             Rest.Buffer = attr->ObjectName->Buffer + Expanded.Length / sizeof(WCHAR);
@@ -463,6 +472,7 @@ static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
 #else
         REDIRECTION(L"\\??\\%SystemRoot%\\system32", L"\\??\\%SystemRoot%\\SysWOW64"),
 #endif
+        REDIRECTION(L"\\??\\%SystemDrive%\\Windows\\system32", L"\\??\\%SystemDrive%\\Windows\\SysWOW64"),
         REDIRECTION(L"\\KnownDlls", L"\\KnownDlls32")
 #undef  REDIRECTION
     };
