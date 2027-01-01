@@ -69,7 +69,7 @@ struct PawGpu {
     bitbang_i2c_interface bits;
     int wire, question;
     uint32_t lists[80], got[80], asks, changed, head_says[7], place[8], pointer[4], layer[8][0x400 / 4], layer_changes;
-    bool answered;
+    bool answered, asleep;
     int64_t frame_at;
     FILE *log;
 };
@@ -83,6 +83,42 @@ static uint8_t *place(PawGpu *g, hwaddr a)
     return g->regs + a;
 }
 
+/*
+ * asleep=on: a card that can sleep, as in a laptop. The PC's BIOS wakes it at the start; "qom-set PATH nap on" puts it
+ * to sleep again. Waking wipes its addresses, as real cards may do.
+ */
+static bool sleeps(PawGpu *g)
+{
+    return g->asleep && pci_get_word(g->pci.config + 0x60 + PCI_PM_CTRL) & PCI_PM_CTRL_STATE_MASK;
+}
+
+static void pawgpu_config(PCIDevice *pci, uint32_t at, uint32_t v, int n)
+{
+    PawGpu *g = PAWGPU(pci);
+    bool was = sleeps(g);
+    int i;
+
+    pci_default_write_config(pci, at, v, n);
+    if (was && !sleeps(g)) {
+        pci_default_write_config(pci, PCI_COMMAND, 0, 2);
+        for (i = 0; i < 6; i++) {
+            pci_default_write_config(pci, PCI_BASE_ADDRESS_0 + i * 4, 0, 4);
+        }
+    }
+}
+
+static bool nap_get(Object *o, Error **e)
+{
+    return sleeps(PAWGPU(o));
+}
+static void nap_set(Object *o, bool on, Error **e)
+{
+    PawGpu *g = PAWGPU(o);
+    if (g->asleep && on) {
+        pci_word_test_and_set_mask(g->pci.config + 0x60 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
+    }
+}
+
 static uint32_t screen_says(PawGpu *g);
 #include "pawgpu_work.h"
 #include "pawgpu_screen.h"
@@ -92,7 +128,7 @@ static uint64_t pawgpu_read(void *o, hwaddr a, unsigned size)
     PawGpu *g = o;
     uint64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), v;
 
-    if (g->dies && ++g->count > g->dies) {
+    if (sleeps(g) || (g->dies && ++g->count > g->dies)) {
         v = ~0ull >> (64 - size * 8);
     } else if (screen_read(g, a, &v) || (g->work && work_read(g, a, &v))) {
         /* answered */
@@ -132,7 +168,7 @@ static void pawgpu_write(void *o, hwaddr a, uint64_t v, unsigned size)
     if (g->log && g->lines++ < 2000000) {
         fprintf(g->log, "W %06x %08x\n", (unsigned)a, (unsigned)v);
     }
-    if (g->dies && ++g->count > g->dies) {
+    if (sleeps(g) || (g->dies && ++g->count > g->dies)) {
         return;
     }
     if (a == 0xb830b0) {
@@ -189,6 +225,14 @@ static void pawgpu_realize(PCIDevice *pci, Error **errp)
     if (msi_init(pci, 0x68, 1, true, false, errp)) {
         return;
     }
+    if (g->asleep) {
+        if (pci_add_capability(pci, PCI_CAP_ID_PM, 0x60, PCI_PM_SIZEOF, errp) < 0) {
+            return;
+        }
+        pci_set_word(pci->config + 0x60 + PCI_PM_PMC, 3);
+        pci_set_word(pci->config + 0x60 + PCI_PM_CTRL, 3);
+        pci_set_word(pci->wmask + 0x60 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
+    }
     if (g->rom) {
         g_autofree char *data = NULL;
         gsize n;
@@ -230,6 +274,7 @@ static Property pawgpu_properties[] = {
     DEFINE_PROP_UINT32("chip", PawGpu, chip, 0x167000a1), /* TU117, a GTX 1650 */
     DEFINE_PROP_UINT16("id", PawGpu, id, 0x1f91),
     DEFINE_PROP_UINT32("dies", PawGpu, dies, 0),
+    DEFINE_PROP_BOOL("asleep", PawGpu, asleep, false),
     DEFINE_PROP_BOOL("work", PawGpu, work, false),
     DEFINE_PROP_BOOL("screen", PawGpu, screen, false),
     DEFINE_PROP_STRING("rom", PawGpu, rom),
@@ -243,6 +288,7 @@ static void pawgpu_class_init(ObjectClass *c, void *data)
     PCIDeviceClass *k = PCI_DEVICE_CLASS(c);
 
     k->realize = pawgpu_realize;
+    k->config_write = pawgpu_config;
     k->exit = pawgpu_exit;
     k->vendor_id = 0x10de;
     k->device_id = 0x1f91;
@@ -251,6 +297,7 @@ static void pawgpu_class_init(ObjectClass *c, void *data)
     d->vmsd = &pawgpu_state;
     device_class_set_props(d, pawgpu_properties);
     object_class_property_add_bool(c, "cable", cable_get, cable_set);
+    object_class_property_add_bool(c, "nap", nap_get, nap_set);
     set_bit(DEVICE_CATEGORY_MISC, d->categories);
 }
 
