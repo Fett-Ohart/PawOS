@@ -147,6 +147,30 @@ PgItsFine(PCWSTR Path)
     }
 }
 
+static
+DWORD
+ForgetWhatsFine(VOID)
+{
+    LONG lError = RegDeleteKeyW(HKEY_LOCAL_MACHINE, PG_KEY L"\\Fine");
+    return lError == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : lError;
+}
+
+static
+ULONG
+CountWhatsFine(VOID)
+{
+    DWORD Count = 0;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PG_KEY L"\\Fine", 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryInfoKeyW(hKey, NULL, NULL, NULL, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            Count = 0;
+        RegCloseKey(hKey);
+    }
+    return Count;
+}
+
 /* NOTES **********************************************************************/
 
 /* The file is plain text, so that anybody can read what the dog knows. "123 456 C:\..." is a
@@ -259,6 +283,33 @@ SaveNotes(VOID)
     else
         DeleteFileW(szNewNotes);
     return dwError;
+}
+
+/* Zeros over the old text first, so that it doesn't stay readable on the drive. A file system that
+   always writes to a new place (Btrfs) and an SSD may keep the old blocks until they are needed. */
+static
+DWORD
+ScrubFile(PCWSTR Path)
+{
+    static const BYTE Zeros[4096];
+    DWORD cbLeft, cb, dwError = ERROR_SUCCESS;
+    HANDLE hFile;
+
+    hFile = CreateFileW(Path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        cbLeft = GetFileSize(hFile, NULL);
+        while (cbLeft && cbLeft != INVALID_FILE_SIZE &&
+               WriteFile(hFile, Zeros, min(cbLeft, sizeof(Zeros)), &cb, NULL) && cb)
+        {
+            cbLeft -= cb;
+        }
+        FlushFileBuffers(hFile);
+        CloseHandle(hFile);
+    }
+    if (!DeleteFileW(Path))
+        dwError = GetLastError();
+    return dwError == ERROR_FILE_NOT_FOUND || dwError == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : dwError;
 }
 
 static
@@ -755,16 +806,28 @@ PgGetNote(ULONG Index, PPAWGUARD_ITEM Item)
 DWORD
 PgForgetNotes(PCWSTR Path)
 {
-    DWORD dwError;
+    DWORD dwError, dwFine;
     PNOTE Note;
     ULONG i;
 
     EnterCriticalSection(&DogLock);
     if (!Path[0])
     {
-        /* Learning starts over, so that it doesn't bark at everything */
+        /* A whole scrub: from memory, from the disk, and what the user said is fine. Learning
+           starts over, so that it doesn't bark at everything. */
+        if (Notes)
+            SecureZeroMemory(Notes, NoteCount * sizeof(*Notes));
+        if (Pairs)
+            SecureZeroMemory(Pairs, PairCount * sizeof(*Pairs));
         NoteCount = PairCount = 0;
+        bChanged = FALSE;
         PgWriteValue(L"LearnSince", Today());
+        dwError = szNotes[0] ? ScrubFile(szNotes) : ERROR_SUCCESS;
+        if (szNewNotes[0])
+            ScrubFile(szNewNotes);
+        dwFine = ForgetWhatsFine();
+        LeaveCriticalSection(&DogLock);
+        return dwError != ERROR_SUCCESS ? dwError : dwFine;
     }
     else
     {
@@ -877,6 +940,7 @@ PgDogStatus(PPAWGUARD_REPLY Reply)
     Reply->Status.Dog = hDog != NULL;
     Reply->Status.Learn = bLearn;
     Reply->Status.LearnDays = bLearn ? LearnDaysLeft() : 0;
+    Reply->Status.Learned = NoteCount + PairCount + CountWhatsFine();
 }
 
 VOID
