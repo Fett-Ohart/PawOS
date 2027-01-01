@@ -124,6 +124,7 @@ extern "C" {
 /* PawOS, see base/system/winlogon/seats.c */
 #define LN_SWITCH_USER        0x20
 #define LN_SEAT_SHELL_EXITED  0x21
+#define LN_MONITORS_CHANGED   0xE /* PawOS: a monitor was plugged in or pulled out */
 #define LN_ACCESSNOTIFY       0xF /* PawOS: something about the accessibility features, see below */
 
 /* lParam of LN_ACCESSNOTIFY: what to do, and with what */
@@ -142,6 +143,9 @@ extern "C" {
 #define ACCESS_SOUND_CLICK    4
 #define ACCESS_SOUND_ON       5
 #define ACCESS_SOUND_OFF      6
+
+/* PawOS, ChangeDisplaySettingsEx without a mode: only do something if other monitors are there now */
+#define CDS_MONITORS_CHANGED 0x08000000
 
 //
 // Undocumented flags for ExitWindowsEx
