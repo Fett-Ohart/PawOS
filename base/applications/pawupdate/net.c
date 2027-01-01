@@ -118,7 +118,11 @@ PE_ERROR Net_Get(LPCWSTR url, ULONGLONG offset, ULONGLONG length, NET_WRITE writ
             error = PE_OFFLINE;
     }
     else
+    {
         Log(L"%s: status %lu, error %lu", url, status, GetLastError());
+        if (status == 404)
+            error = PE_NO_FILE;
+    }
     if (file)
         InternetCloseHandle(file);
     InternetCloseHandle(net);

@@ -44,8 +44,12 @@
 
 #include "resource.h"
 
-#define LIGHT_BLUE RGB(214, 239, 247)
-#define DARK_BLUE  RGB(107, 123, 140)
+/* PawOS: fixed dark colors, so that the letters stay readable in every look, and on Windows */
+#define LIGHT_BLUE RGB(44, 30, 92)      /* Left side */
+#define DARK_BLUE  RGB(94, 234, 212)    /* Lines and headings */
+#define PANEL_COLOR RGB(25, 15, 62)     /* Right side and the chosen topic */
+#define TEXT_COLOR RGB(240, 236, 255)
+#define GRAY_COLOR RGB(150, 140, 185)
 
 #define TITLE_WIDTH  480
 #define TITLE_HEIGHT  93
@@ -112,6 +116,7 @@ HFONT hFontCheckButton;
 
 HBRUSH hbrLightBlue;
 HBRUSH hbrDarkBlue;
+HBRUSH hbrPanel;
 
 RECT rcTitlePanel;
 RECT rcLeftPanel;
@@ -1059,6 +1064,7 @@ OnCreate(HWND hWnd, WPARAM wParam, LPARAM lParam)
 
     hbrLightBlue = CreateSolidBrush(LIGHT_BLUE);
     hbrDarkBlue  = CreateSolidBrush(DARK_BLUE);
+    hbrPanel     = CreateSolidBrush(PANEL_COLOR);
 
     ZeroMemory(&lf, sizeof(lf));
 
@@ -1291,7 +1297,7 @@ OnPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
     SelectObject(hdc, hOldBrush);
 
     /* Right panel */
-    hOldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+    hOldBrush = (HBRUSH)SelectObject(hdc, hbrPanel);
     PatBlt(hdc,
            rcRightPanel.left,
            rcRightPanel.top,
@@ -1372,7 +1378,7 @@ OnPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
 
     hOldFont = (HFONT)SelectObject(hdc, hFontTopicDescription);
     DrawText(hdc, szVersion, -1, &rcTitle, DT_BOTTOM | DT_CALCRECT | DT_SINGLELINE);
-    SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+    SetTextColor(hdc, TEXT_COLOR);
     DrawText(hdc, szVersion, -1, &rcTitle, DT_BOTTOM | DT_SINGLELINE);
     SelectObject(hdc, hOldFont);
 
@@ -1393,7 +1399,7 @@ OnPaint(HWND hWnd, WPARAM wParam, LPARAM lParam)
     rcDescription.top = rcTitle.bottom + 8;
     rcDescription.bottom = rcRightPanel.bottom - 20;
     hOldFont = (HFONT)SelectObject(hdc, hFontTopicDescription);
-    SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+    SetTextColor(hdc, TEXT_COLOR);
     DrawText(hdc, lpDesc, -1, &rcDescription, DT_TOP | DT_WORDBREAK);
     SelectObject(hdc, hOldFont);
 
@@ -1435,7 +1441,7 @@ OnDrawItem(HWND hWnd, WPARAM wParam, LPARAM lParam)
 #endif
 
     if (lpDis->CtlID == (ULONG)(TOPIC_BTN_ID_BASE + nTopic))
-        hOldBrush = (HBRUSH)SelectObject(lpDis->hDC, GetStockObject(WHITE_BRUSH));
+        hOldBrush = (HBRUSH)SelectObject(lpDis->hDC, hbrPanel);
     else
         hOldBrush = (HBRUSH)SelectObject(lpDis->hDC, hbrLightBlue);
 
@@ -1457,8 +1463,7 @@ OnDrawItem(HWND hWnd, WPARAM wParam, LPARAM lParam)
     InflateRect(&lpDis->rcItem, -10, -4);
     OffsetRect(&lpDis->rcItem, 0, 1);
     GetWindowText(lpDis->hwndItem, szText, ARRAYSIZE(szText));
-    SetTextColor(lpDis->hDC, GetSysColor(IsWindowEnabled(lpDis->hwndItem) ?
-                                         COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+    SetTextColor(lpDis->hDC, IsWindowEnabled(lpDis->hwndItem) ? TEXT_COLOR : GRAY_COLOR);
     iBkMode = SetBkMode(lpDis->hDC, TRANSPARENT);
     DrawText(lpDis->hDC, szText, -1, &lpDis->rcItem, DT_TOP | DT_LEFT | DT_WORDBREAK);
     SetBkMode(lpDis->hDC, iBkMode);
@@ -1590,6 +1595,7 @@ OnDestroy(HWND hWnd, WPARAM wParam, LPARAM lParam)
 
     DeleteObject(hbrLightBlue);
     DeleteObject(hbrDarkBlue);
+    DeleteObject(hbrPanel);
 
     return 0;
 }

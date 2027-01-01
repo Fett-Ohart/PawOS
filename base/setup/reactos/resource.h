@@ -59,8 +59,10 @@
 #define IDD_BESIDEPAGE       2110
 #define IDC_BESIDE           2111
 #define IDC_ERASEDRIVE       2112
-#define IDC_CHOOSEMYSELF     2117   // The last one, see CheckRadioButton()
+#define IDC_CHOOSEMYSELF     2121   // The last one, see CheckRadioButton()
 #define IDC_ERASETEXT        2118
+#define IDC_USBSTICK         2119
+#define IDC_STICKTEXT        2120
 #define IDC_BESIDELABELS     2113
 #define IDC_BESIDEFACTS      2114
 #define IDC_BESIDETEXT       2115

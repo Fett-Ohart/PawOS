@@ -1,0 +1,43 @@
+#pragma once
+
+#define IDI_MAIN            1
+#define IDR_EXTRAS          10
+#define IDR_WIFI            11
+#define IDR_LICENCES        12
+
+#define IDS_NAME            100
+#define IDS_TITLE           101
+#define IDS_WHY             102
+#define IDS_SWITCH          103
+#define IDS_OFF             104
+#define IDS_ALL_HERE        105
+#define IDS_SOME_MISSING    106
+#define IDS_WORKING         107
+#define IDS_OFFLINE         108
+#define IDS_BROKEN          109
+#define IDS_DISK            110
+#define IDS_NOT_ADMIN       111
+#define IDS_RESTART         112
+#define IDS_WHAT            113
+#define IDS_PICTURES        114
+#define IDS_PICTURES_TEXT   115
+#define IDS_VIDEO           116
+#define IDS_VIDEO_TEXT      117
+#define IDS_WIFI            118
+#define IDS_WIFI_TEXT       119
+#define IDS_READY           120
+#define IDS_MISSING         121
+#define IDS_NOT_NEEDED      122
+#define IDS_GET             123
+#define IDS_FOLDER          124
+#define IDS_DETAILS         125
+#define IDS_BACK            126
+#define IDS_PICK_FOLDER     127
+#define IDS_NOTHING_THERE   132
+#define IDS_TAKEN           129
+#define IDS_DETAIL_FILE     130
+#define IDS_WEBVIDEO        131
+#define IDS_TIP             128
+#define IDS_CLOSE           133
+#define IDS_WEBVIDEO_TEXT   134
+#define IDS_LIVE            135

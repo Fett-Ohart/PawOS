@@ -1,0 +1,18 @@
+#include <windef.h>
+#include <winuser.h>
+#include "resource.h"
+
+#define REACTOS_STR_FILE_DESCRIPTION  "PawOS Optional Extras"
+#define REACTOS_STR_INTERNAL_NAME     "pawextra"
+#define REACTOS_STR_ORIGINAL_FILENAME "pawextra.exe"
+#include <reactos/version.rc>
+#include <reactos/manifest_exe.rc>
+
+IDI_MAIN ICON "../pawkit/pack.ico"
+
+IDR_EXTRAS RCDATA "extras.lst"
+IDR_WIFI RCDATA "wifi.lst"
+IDR_LICENCES RCDATA "../pawmedia/programs/cisco-licence.txt"
+13 RCDATA "../pawmedia/programs/3rdparty/dav1d/COPYING" /* IDR_LICENCES + 1, and so on: all are shown */
+
+#include "lang/en-US.rc"

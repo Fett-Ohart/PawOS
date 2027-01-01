@@ -11,6 +11,7 @@
 
 #include "precomp.h"
 #include "engine.h"
+#include "extras.h"
 
 #define RATE            48000
 #define BLOCK           1440        /* 30 ms */
@@ -49,6 +50,8 @@ struct CBuiltIn : CVideoDecoder
 
 static AVCodecContext *OpenCodec(AVStream *stream, int threads)
 {
+    if (stream->codecpar->codec_id == AV_CODEC_ID_AV1 && !Av1_Load())
+        return NULL;
     const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
     AVCodecContext *context = codec ? avcodec_alloc_context3(codec) : NULL;
     if (!context)
@@ -66,7 +69,7 @@ CMedia::CMedia(HWND hwnd, INT id) : m_hwnd(hwnd), m_cThreads(0), m_Quit(FALSE), 
     m_Video(NULL), m_AudioIndex(-1), m_VideoIndex(-1), m_Bytes(0), m_Serial(0), m_SeekTo(NO_TIME), m_Target(0), m_Eof(FALSE),
     m_VideoDone(TRUE), m_ShowNext(TRUE), m_EndSent(FALSE), m_cxWanted(0), m_cyWanted(0), m_hwo(NULL), m_AudioDone(TRUE),
     m_HasBase(FALSE), m_AudioBase(0), m_AudioSerial(0), m_Paused(FALSE), m_Volume(256), m_WallBase(0), m_WallTick(0),
-    Id(id), HasVideo(FALSE), HasAudio(FALSE), Duration(0), cxVideo(0), cyVideo(0), Turn(0), PixelShape(1), Cover(NULL)
+    Id(id), HasVideo(FALSE), HasAudio(FALSE), Duration(0), cxVideo(0), cyVideo(0), Turn(0), PixelShape(1), Cover(NULL), NeedsExtras(FALSE)
 {
     ZeroMemory(&m_Shown, sizeof(m_Shown));
     InitializeCriticalSection(&m_Lock);
@@ -149,6 +152,11 @@ MediaResult CMedia::Open(LPCWSTR path)
     if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, name + 5, sizeof(name) - 5, NULL, NULL) ||
         avformat_open_input(&m_Format, name, NULL, NULL) < 0)
         return MEDIA_BROKEN;
+    for (unsigned i = 0; i < m_Format->nb_streams; i++)
+    {
+        if (m_Format->streams[i]->codecpar->codec_id == AV_CODEC_ID_AV1)
+            Av1_Load();
+    }
     if (avformat_find_stream_info(m_Format, NULL) < 0)
         return MEDIA_BROKEN;
 
@@ -219,6 +227,7 @@ MediaResult CMedia::Open(LPCWSTR path)
         {
             const AVCodecDescriptor *about = avcodec_descriptor_get(par->codec_id);
             Missing = about ? Wide(about->long_name) : L"?";
+            NeedsExtras = par->codec_id == AV_CODEC_ID_AV1 && !Av1_Load();
         }
     }
     if (audio >= 0)
