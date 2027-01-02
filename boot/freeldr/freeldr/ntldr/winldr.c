@@ -22,6 +22,9 @@ ULONG ArcGetDiskCount(VOID);
 PARC_DISK_SIGNATURE_EX ArcGetDiskInfo(ULONG Index);
 
 BOOLEAN IsAcpiPresent(VOID);
+#ifdef UEFIBOOT
+PVOID GetSmbiosEntryPoint(VOID);
+#endif
 
 extern HEADLESS_LOADER_BLOCK LoaderRedirectionInformation;
 extern BOOLEAN WinLdrTerminalConnected;
@@ -275,6 +278,19 @@ WinLdrInitializePhase1(
         Extension->AcpiTable = (PVOID)1;
         // FIXME: Extension->AcpiTableSize;
     }
+
+#ifdef UEFIBOOT
+    /* Where the firmware keeps the maker, the model and the numbers of this PC */
+    if (GetSmbiosEntryPoint())
+    {
+        PVOID EntryPoint = FrLdrHeapAlloc(32, 'bmSW');
+        if (EntryPoint)
+        {
+            RtlCopyMemory(EntryPoint, GetSmbiosEntryPoint(), 32);
+            Extension->SMBiosEPSHeader = PaToVa(EntryPoint);
+        }
+    }
+#endif
 
     if (OperatingSystemVersion >= _WIN32_WINNT_VISTA)
     {

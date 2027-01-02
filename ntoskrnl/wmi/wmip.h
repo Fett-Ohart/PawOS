@@ -64,6 +64,12 @@ NTAPI
 WmipIsDataBlockServed(
     _In_ LPCGUID Guid);
 
+CODE_SEG("INIT")
+VOID
+NTAPI
+WmipInitializeSMBios(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+
 NTSTATUS
 NTAPI
 WmipQueryRawSMBiosTables(

@@ -14,9 +14,7 @@
 #if defined(_M_IX86) || defined(_M_AMD64)
 #include <arch/pc/pcbios.h>
 #endif
-#if defined(_M_ARM) || defined(_M_ARM64) || defined(_ARM64_) || defined(__aarch64__) || defined(__arm64__)
 #include <reactos/arc/loaderblk.h>
-#endif
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(HWDETECT);
@@ -302,6 +300,52 @@ UefiHwIdle(VOID)
         Status = BootServices->WaitForEvent(1, &IdleTimerEvent, &Index);
     if (EFI_ERROR(Status))
         StallExecutionProcessor(10000); /* 10 ms fallback */
+}
+
+/* A copy of what the firmware says about its SMBIOS table, for the kernel. The kernel can't search for it:
+   only old BIOSes keep it at a fixed place */
+static UCHAR SmbiosEntryPoint[32];
+
+static
+VOID
+DetectSmbios(VOID)
+{
+    EFI_GUID Smbios3Guid = SMBIOS3_TABLE_GUID;
+    EFI_GUID SmbiosGuid = SMBIOS_TABLE_GUID;
+    UINTN Index;
+
+    for (Index = 0; Index < GlobalSystemTable->NumberOfTableEntries; ++Index)
+    {
+        const EFI_CONFIGURATION_TABLE *Entry = &GlobalSystemTable->ConfigurationTable[Index];
+        const UCHAR *Table = Entry->VendorTable;
+        ULONG Length;
+
+        if (!Table)
+            continue;
+
+        if (!memcmp(&Entry->VendorGuid, &SmbiosGuid, sizeof(EFI_GUID)) && !memcmp(Table, "_SM_", 4))
+            Length = ((const SMBIOS_ENTRY_POINT *)Table)->Length;
+        else if (!memcmp(&Entry->VendorGuid, &Smbios3Guid, sizeof(EFI_GUID)) && !memcmp(Table, "_SM3_", 5))
+            Length = ((const SMBIOS3_ENTRY_POINT *)Table)->Length;
+        else
+            continue;
+
+        if (Length > sizeof(SmbiosEntryPoint))
+            continue;
+
+        RtlZeroMemory(SmbiosEntryPoint, sizeof(SmbiosEntryPoint));
+        RtlCopyMemory(SmbiosEntryPoint, Table, Length);
+
+        /* The older kind tells the exact size of the table, so it goes first */
+        if (Table[3] == '_')
+            break;
+    }
+}
+
+PVOID
+GetSmbiosEntryPoint(VOID)
+{
+    return SmbiosEntryPoint[0] ? SmbiosEntryPoint : NULL;
 }
 
 BOOLEAN IsAcpiPresent(VOID)
@@ -783,6 +827,7 @@ UefiHwDetect(
     DetectIsaBus(SystemKey, &BusNumber);
 #endif
     DetectAcpiBios(SystemKey, &BusNumber);
+    DetectSmbios();
 
     TRACE("DetectHardware() Done\n");
     return SystemKey;

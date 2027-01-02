@@ -123,6 +123,29 @@ GetEntryPointData(
     return FALSE;
 }
 
+/* What the boot loader found out on a UEFI PC, or all zero */
+static UCHAR WmipSMBiosEntryPoint[32];
+
+/**
+ * @brief Keeps the SMBIOS entry point that the boot loader passes on, before the loader's memory is given back.
+ */
+CODE_SEG("INIT")
+VOID
+NTAPI
+WmipInitializeSMBios(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    PLOADER_PARAMETER_EXTENSION Extension = LoaderBlock->Extension;
+
+    /* An older boot loader leaves this empty */
+    if (Extension &&
+        Extension->Size >= RTL_SIZEOF_THROUGH_FIELD(LOADER_PARAMETER_EXTENSION, SMBiosEPSHeader) &&
+        Extension->SMBiosEPSHeader)
+    {
+        RtlCopyMemory(WmipSMBiosEntryPoint, Extension->SMBiosEPSHeader, sizeof(WmipSMBiosEntryPoint));
+    }
+}
+
 _At_(*OutTableData, __drv_allocatesMem(Mem))
 NTSTATUS
 NTAPI
@@ -139,32 +162,36 @@ WmipGetRawSMBiosTableData(
     ULONG Offset, TableSize;
     ULONG64 TableAddress = 0;
 
-    /* This is where the range for the entry point starts */
-    PhysicalAddress.QuadPart = 0xF0000;
-
-    /* Map the range into the system address space */
-    EntryPointMapping = MmMapIoSpace(PhysicalAddress, SearchSize, MmCached);
-    if (EntryPointMapping == NULL)
+    /* A UEFI PC says where it is, an old BIOS wants to be searched */
+    if (!GetEntryPointData(WmipSMBiosEntryPoint, &TableAddress, &TableSize, &BiosTablesHeader))
     {
-        DPRINT1("Failed to map range for SMBIOS entry point\n");
-        return STATUS_UNSUCCESSFUL;
-    }
+        /* This is where the range for the entry point starts */
+        PhysicalAddress.QuadPart = 0xF0000;
 
-    /* Loop the table memory in 16 byte steps */
-    for (Offset = 0; Offset <= (0x10000 - 32); Offset += 16)
-    {
-        /* Check if we have an entry point here and get it's data */
-        if (GetEntryPointData(EntryPointMapping + Offset,
-                              &TableAddress,
-                              &TableSize,
-                              &BiosTablesHeader))
+        /* Map the range into the system address space */
+        EntryPointMapping = MmMapIoSpace(PhysicalAddress, SearchSize, MmCached);
+        if (EntryPointMapping == NULL)
         {
-            break;
+            DPRINT1("Failed to map range for SMBIOS entry point\n");
+            return STATUS_UNSUCCESSFUL;
         }
-    }
 
-    /* Unmap the entry point */
-    MmUnmapIoSpace(EntryPointMapping, SearchSize);
+        /* Loop the table memory in 16 byte steps */
+        for (Offset = 0; Offset <= (0x10000 - 32); Offset += 16)
+        {
+            /* Check if we have an entry point here and get it's data */
+            if (GetEntryPointData(EntryPointMapping + Offset,
+                                  &TableAddress,
+                                  &TableSize,
+                                  &BiosTablesHeader))
+            {
+                break;
+            }
+        }
+
+        /* Unmap the entry point */
+        MmUnmapIoSpace(EntryPointMapping, SearchSize);
+    }
 
     /* Did we find anything */
     if (TableAddress == 0)
