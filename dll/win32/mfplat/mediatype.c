@@ -3801,6 +3801,67 @@ HRESULT WINAPI MFCreateVideoMediaType(const MFVIDEOFORMAT *format, IMFVideoMedia
     return hr;
 }
 
+/* The subtype of a BITMAPINFOHEADER. NULL if it is no uncompressed RGB and has no FOURCC either. */
+static const GUID *get_bitmap_info_header_subtype(const BITMAPINFOHEADER *bih, UINT32 size, GUID *buffer)
+{
+    const DWORD *masks = (const DWORD *)(bih + 1);
+
+    switch (bih->biCompression)
+    {
+        case BI_RGB:
+            switch (bih->biBitCount)
+            {
+                case 1: return &MFVideoFormat_RGB1;
+                case 4: return &MFVideoFormat_RGB4;
+                case 8: return &MFVideoFormat_RGB8;
+                case 16: return &MFVideoFormat_RGB555;
+                case 24: return &MFVideoFormat_RGB24;
+                case 32: return &MFVideoFormat_RGB32;
+            }
+            return NULL;
+
+        case BI_BITFIELDS:
+            if (size < sizeof(*bih) + 3 * sizeof(*masks))
+                return NULL;
+            if (bih->biBitCount == 16 && masks[0] == 0xf800 && masks[1] == 0x07e0 && masks[2] == 0x001f)
+                return &MFVideoFormat_RGB565;
+            if (bih->biBitCount == 16 && masks[0] == 0x7c00 && masks[1] == 0x03e0 && masks[2] == 0x001f)
+                return &MFVideoFormat_RGB555;
+            if (bih->biBitCount == 32 && masks[0] == 0xff0000 && masks[1] == 0x00ff00 && masks[2] == 0x0000ff)
+                return &MFVideoFormat_RGB32;
+            return NULL;
+
+        case BI_RLE8:
+        case BI_RLE4:
+        case BI_JPEG:
+        case BI_PNG:
+            return NULL;
+    }
+
+    *buffer = MFVideoFormat_Base;
+    buffer->Data1 = bih->biCompression;
+    return buffer;
+}
+
+/* Those MFVideoFlags that have an attribute. The direction of the lines isn't among them:
+ * the bitmap header tells it already, with the sign of its height. */
+static HRESULT mediatype_set_video_flags(IMFMediaType *media_type, QWORD flags)
+{
+    HRESULT hr = S_OK;
+
+    if (flags & MFVideoFlag_PAD_TO_Mask)
+        mediatype_set_uint32(media_type, &MF_MT_PAD_CONTROL_FLAGS, flags & MFVideoFlag_PAD_TO_Mask, &hr);
+    if (flags & MFVideoFlag_SrcContentHintMask)
+        mediatype_set_uint32(media_type, &MF_MT_SOURCE_CONTENT_HINT, (flags & MFVideoFlag_SrcContentHintMask) >> 2, &hr);
+    if (flags & (MFVideoFlag_AnalogProtected | MFVideoFlag_DigitallyProtected))
+        mediatype_set_uint32(media_type, &MF_MT_DRM_FLAGS,
+                (flags & (MFVideoFlag_AnalogProtected | MFVideoFlag_DigitallyProtected)) >> 5, &hr);
+    if (flags & MFVideoFlag_PanScanEnabled)
+        mediatype_set_uint32(media_type, &MF_MT_PAN_SCAN_ENABLED, 1, &hr);
+
+    return hr;
+}
+
 /***********************************************************************
  *      MFCreateVideoMediaTypeFromVideoInfoHeader (mfplat.@)
  */
@@ -3808,10 +3869,291 @@ HRESULT WINAPI MFCreateVideoMediaTypeFromVideoInfoHeader(const KS_VIDEOINFOHEADE
         DWORD pixel_aspect_ratio_y, MFVideoInterlaceMode interlace_mode, QWORD video_flags, const GUID *subtype,
         IMFVideoMediaType **ret)
 {
-    FIXME("%p, %lu, %lu, %lu, %d, %I64x, %s, %p.\n", vih, size, pixel_aspect_ratio_x, pixel_aspect_ratio_y, interlace_mode,
+    struct media_type *object;
+    IMFMediaType *media_type;
+    GUID guid;
+    HRESULT hr;
+
+    TRACE("%p, %lu, %lu, %lu, %d, %I64x, %s, %p.\n", vih, size, pixel_aspect_ratio_x, pixel_aspect_ratio_y, interlace_mode,
             video_flags, debugstr_guid(subtype), ret);
 
-    return E_NOTIMPL;
+    if (!ret)
+        return E_INVALIDARG;
+    *ret = NULL;
+    if (!vih || size < sizeof(*vih))
+        return E_INVALIDARG;
+    if (!subtype && !(subtype = get_bitmap_info_header_subtype((const BITMAPINFOHEADER *)&vih->bmiHeader,
+            size - offsetof(KS_VIDEOINFOHEADER, bmiHeader), &guid)))
+        return MF_E_INVALIDMEDIATYPE;
+
+    if (FAILED(hr = create_media_type(&object)))
+        return hr;
+    media_type = &object->IMFMediaType_iface;
+
+    hr = MFInitMediaTypeFromVideoInfoHeader(media_type, (const VIDEOINFOHEADER *)vih, size, subtype);
+    if (pixel_aspect_ratio_x && pixel_aspect_ratio_y)
+        mediatype_set_uint64(media_type, &MF_MT_PIXEL_ASPECT_RATIO, pixel_aspect_ratio_x, pixel_aspect_ratio_y, &hr);
+    if (interlace_mode != MFVideoInterlace_Unknown)
+        mediatype_set_uint32(media_type, &MF_MT_INTERLACE_MODE, interlace_mode, &hr);
+    if (SUCCEEDED(hr))
+        hr = mediatype_set_video_flags(media_type, video_flags);
+
+    if (FAILED(hr))
+    {
+        IMFMediaType_Release(media_type);
+        return hr;
+    }
+
+    *ret = &object->IMFVideoMediaType_iface;
+    return S_OK;
+}
+
+/***********************************************************************
+ *      MFCreateVideoMediaTypeFromVideoInfoHeader2 (mfplat.@)
+ */
+HRESULT WINAPI MFCreateVideoMediaTypeFromVideoInfoHeader2(const KS_VIDEOINFOHEADER2 *vih, DWORD size, QWORD video_flags,
+        const GUID *subtype, IMFVideoMediaType **ret)
+{
+    struct media_type *object;
+    IMFMediaType *media_type;
+    GUID guid;
+    HRESULT hr;
+
+    TRACE("%p, %lu, %I64x, %s, %p.\n", vih, size, video_flags, debugstr_guid(subtype), ret);
+
+    if (!ret)
+        return E_INVALIDARG;
+    *ret = NULL;
+    if (!vih || size < sizeof(*vih))
+        return E_INVALIDARG;
+    if (!subtype && !(subtype = get_bitmap_info_header_subtype((const BITMAPINFOHEADER *)&vih->bmiHeader,
+            size - offsetof(KS_VIDEOINFOHEADER2, bmiHeader), &guid)))
+        return MF_E_INVALIDMEDIATYPE;
+
+    if (FAILED(hr = create_media_type(&object)))
+        return hr;
+    media_type = &object->IMFMediaType_iface;
+
+    hr = MFInitMediaTypeFromVideoInfoHeader2(media_type, (const VIDEOINFOHEADER2 *)vih, size, subtype);
+
+    /* The header has the shape of the picture, the media type wants that of a pixel */
+    if (vih->dwPictAspectRatioX && vih->dwPictAspectRatioY)
+    {
+        LONG width = vih->rcSource.right - vih->rcSource.left, height = vih->rcSource.bottom - vih->rcSource.top;
+        UINT64 x, y, a, b;
+
+        if (width <= 0 || height <= 0)
+        {
+            width = vih->bmiHeader.biWidth;
+            height = abs(vih->bmiHeader.biHeight);
+        }
+        if (width > 0 && height > 0)
+        {
+            x = a = (UINT64)vih->dwPictAspectRatioX * height;
+            y = b = (UINT64)vih->dwPictAspectRatioY * width;
+            while (b)
+            {
+                UINT64 rest = a % b;
+                a = b;
+                b = rest;
+            }
+            if (x / a <= UINT_MAX && y / a <= UINT_MAX)
+                mediatype_set_uint64(media_type, &MF_MT_PIXEL_ASPECT_RATIO, x / a, y / a, &hr);
+        }
+    }
+
+    /* MFInitMediaTypeFromVideoInfoHeader2() knows progressive and mixed video. Media Foundation calls
+     * the lower field "field 1", like NTSC does. */
+    if ((vih->dwInterlaceFlags & AMINTERLACE_IsInterlaced)
+            && (vih->dwInterlaceFlags & AMINTERLACE_DisplayModeMask) != AMINTERLACE_DisplayModeBobOrWeave)
+    {
+        BOOL lower = !!(vih->dwInterlaceFlags & AMINTERLACE_Field1First);
+
+        if (vih->dwInterlaceFlags & AMINTERLACE_1FieldPerSample)
+            mediatype_set_uint32(media_type, &MF_MT_INTERLACE_MODE,
+                    lower ? MFVideoInterlace_FieldSingleLower : MFVideoInterlace_FieldSingleUpper, &hr);
+        else
+            mediatype_set_uint32(media_type, &MF_MT_INTERLACE_MODE,
+                    lower ? MFVideoInterlace_FieldInterleavedLowerFirst : MFVideoInterlace_FieldInterleavedUpperFirst, &hr);
+    }
+
+    if (vih->dwControlFlags & AMCONTROL_USED)
+    {
+        if (vih->dwControlFlags & AMCONTROL_PAD_TO_4x3)
+            mediatype_set_uint32(media_type, &MF_MT_PAD_CONTROL_FLAGS, MFVideoFlag_PAD_TO_4x3, &hr);
+        else if (vih->dwControlFlags & AMCONTROL_PAD_TO_16x9)
+            mediatype_set_uint32(media_type, &MF_MT_PAD_CONTROL_FLAGS, MFVideoFlag_PAD_TO_16x9, &hr);
+    }
+
+    if (SUCCEEDED(hr))
+        hr = mediatype_set_video_flags(media_type, video_flags);
+
+    if (FAILED(hr))
+    {
+        IMFMediaType_Release(media_type);
+        return hr;
+    }
+
+    *ret = &object->IMFVideoMediaType_iface;
+    return S_OK;
+}
+
+/***********************************************************************
+ *      MFInitVideoFormat (mfplat.@)
+ */
+HRESULT WINAPI MFInitVideoFormat(MFVIDEOFORMAT *format, MFStandardVideoFormat type)
+{
+    static const struct
+    {
+        UINT16 width, height;
+        UINT16 par_x, par_y;
+        UINT32 rate, scale;
+        BYTE interlace, chroma, primaries, matrix;
+    }
+    formats[] =
+    {
+#define NTSC 720, 480, 10, 11, 30000, 1001
+#define PAL 720, 576, 12, 11, 25, 1
+#define SD_COLOR(primaries) MFVideoPrimaries_ ## primaries, MFVideoTransferMatrix_BT601
+#define HD_COLOR MFVideoPrimaries_BT709, MFVideoTransferMatrix_BT709
+        [MFStdVideoFormat_NTSC] = { NTSC, MFVideoInterlace_FieldInterleavedLowerFirst,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(SMPTE170M) },
+        [MFStdVideoFormat_PAL] = { PAL, MFVideoInterlace_FieldInterleavedUpperFirst,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(BT470_2_SysBG) },
+        [MFStdVideoFormat_DVD_NTSC] = { NTSC, MFVideoInterlace_MixedInterlaceOrProgressive,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(SMPTE170M) },
+        [MFStdVideoFormat_DVD_PAL] = { PAL, MFVideoInterlace_MixedInterlaceOrProgressive,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(BT470_2_SysBG) },
+        [MFStdVideoFormat_DV_PAL] = { PAL, MFVideoInterlace_FieldInterleavedLowerFirst,
+                MFVideoChromaSubsampling_DV_PAL, SD_COLOR(BT470_2_SysBG) },
+        [MFStdVideoFormat_DV_NTSC] = { NTSC, MFVideoInterlace_FieldInterleavedLowerFirst,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(SMPTE170M) },
+        [MFStdVideoFormat_ATSC_SD480i] = { NTSC, MFVideoInterlace_FieldInterleavedLowerFirst,
+                MFVideoChromaSubsampling_MPEG2, SD_COLOR(SMPTE170M) },
+        [MFStdVideoFormat_ATSC_HD1080i] = { 1920, 1080, 1, 1, 30000, 1001, MFVideoInterlace_FieldInterleavedUpperFirst,
+                MFVideoChromaSubsampling_MPEG2, HD_COLOR },
+        [MFStdVideoFormat_ATSC_HD720p] = { 1280, 720, 1, 1, 60000, 1001, MFVideoInterlace_Progressive,
+                MFVideoChromaSubsampling_MPEG2, HD_COLOR },
+#undef NTSC
+#undef PAL
+#undef SD_COLOR
+#undef HD_COLOR
+    };
+    MFVideoInfo *info;
+
+    TRACE("%p, %d.\n", format, type);
+
+    if (!format || type <= MFStdVideoFormat_reserved || type >= ARRAY_SIZE(formats))
+        return E_INVALIDARG;
+
+    /* No subtype: the standards say how the picture looks, not how it is stored */
+    memset(format, 0, sizeof(*format));
+    format->dwSize = sizeof(*format);
+    info = &format->videoInfo;
+    info->dwWidth = formats[type].width;
+    info->dwHeight = formats[type].height;
+    info->PixelAspectRatio.Numerator = formats[type].par_x;
+    info->PixelAspectRatio.Denominator = formats[type].par_y;
+    info->SourceChromaSubsampling = formats[type].chroma;
+    info->InterlaceMode = formats[type].interlace;
+    info->TransferFunction = MFVideoTransFunc_709;
+    info->ColorPrimaries = formats[type].primaries;
+    info->TransferMatrix = formats[type].matrix;
+    info->SourceLighting = MFVideoLighting_dim;
+    info->FramesPerSecond.Numerator = formats[type].rate;
+    info->FramesPerSecond.Denominator = formats[type].scale;
+    info->NominalRange = MFNominalRange_16_235;
+    info->GeometricAperture.Area.cx = info->dwWidth;
+    info->GeometricAperture.Area.cy = info->dwHeight;
+    info->MinimumDisplayAperture = info->GeometricAperture;
+
+    return S_OK;
+}
+
+/***********************************************************************
+ *      MFGetUncompressedVideoFormat (mfplat.@)
+ */
+DWORD WINAPI MFGetUncompressedVideoFormat(const MFVIDEOFORMAT *format)
+{
+    GUID subtype;
+
+    TRACE("%p.\n", format);
+
+    if (!format)
+        return D3DFMT_UNKNOWN;
+
+    /* DirectShow's names for RGB don't begin with the number we need, ours do */
+    subtype = *get_mf_subtype_for_am_subtype(&format->guidFormat);
+    return mf_get_video_format(&subtype) ? subtype.Data1 : D3DFMT_UNKNOWN;
+}
+
+/***********************************************************************
+ *      MFCalculateBitmapImageSize (mfplat.@)
+ */
+HRESULT WINAPI MFCalculateBitmapImageSize(const BITMAPINFOHEADER *bih, UINT32 size, UINT32 *image_size, BOOL *known)
+{
+    UINT64 stride, total;
+    UINT32 height;
+    GUID subtype;
+    HRESULT hr;
+
+    TRACE("%p, %u, %p, %p.\n", bih, size, image_size, known);
+
+    if (known)
+        *known = FALSE;
+    if (!image_size)
+        return E_INVALIDARG;
+    *image_size = 0;
+    if (!bih || size < sizeof(*bih) || bih->biSize < sizeof(*bih) || bih->biSize > size
+            || bih->biWidth <= 0 || !bih->biHeight || bih->biHeight == MINLONG)
+        return E_INVALIDARG;
+
+    height = abs(bih->biHeight);
+
+    switch (bih->biCompression)
+    {
+        case BI_JPEG:
+        case BI_PNG:
+            return E_INVALIDARG;
+
+        case BI_RLE8:
+        case BI_RLE4:
+            return S_OK;
+
+        case BI_BITFIELDS:
+            if (size < sizeof(*bih) + 3 * sizeof(DWORD) || (bih->biBitCount != 16 && bih->biBitCount != 32))
+                return E_INVALIDARG;
+            /* fall through */
+        case BI_RGB:
+            switch (bih->biBitCount)
+            {
+                case 1: case 4: case 8: case 16: case 24: case 32: break;
+                default: return E_INVALIDARG;
+            }
+            /* Lines of bitmaps end on a DWORD */
+            stride = ((UINT64)bih->biWidth * bih->biBitCount + 31) / 32 * 4;
+            total = stride * height;
+            if (total > UINT_MAX)
+                return E_INVALIDARG;
+            *image_size = total;
+            break;
+
+        default:
+            subtype = MFVideoFormat_Base;
+            subtype.Data1 = bih->biCompression;
+            if (!mf_get_video_format(&subtype))
+                return S_OK;
+            /* MFCalculateImageSize() counts in 32 bits, with up to 8 bytes for a pixel */
+            if ((UINT64)(bih->biWidth + 3ull) * height > UINT_MAX / 8)
+                return E_INVALIDARG;
+            if (FAILED(hr = MFCalculateImageSize(&subtype, bih->biWidth, height, image_size)))
+                return hr;
+            break;
+    }
+
+    if (known)
+        *known = TRUE;
+    return S_OK;
 }
 
 /***********************************************************************

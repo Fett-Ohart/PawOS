@@ -692,6 +692,37 @@ interface IMFSeekInfo : IUnknown
         [out] PROPVARIANT *next_frame);
 }
 
+[
+    object,
+    uuid(4adfdba3-7ab0-4953-a62b-461e7ff3da1e),
+    local
+]
+interface IMFTranscodeProfile : IUnknown
+{
+    HRESULT SetAudioAttributes([in] IMFAttributes *attributes);
+    HRESULT GetAudioAttributes([out] IMFAttributes **attributes);
+    HRESULT SetVideoAttributes([in] IMFAttributes *attributes);
+    HRESULT GetVideoAttributes([out] IMFAttributes **attributes);
+    HRESULT SetContainerAttributes([in] IMFAttributes *attributes);
+    HRESULT GetContainerAttributes([out] IMFAttributes **attributes);
+}
+
+[
+    object,
+    uuid(09ef5be3-c8a7-469e-8b70-73bf25bb193f),
+    local
+]
+interface IMFObjectReferenceStream : IUnknown
+{
+    HRESULT SaveReference([in] REFIID riid, [in] IUnknown *object);
+    HRESULT LoadReference([in] REFIID riid, [out] void **object);
+}
+
+cpp_quote("HRESULT WINAPI MFCreateDeviceSourceActivate(IMFAttributes *attributes, IMFActivate **activate);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeProfile(IMFTranscodeProfile **profile);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeTopology(IMFMediaSource *source, const WCHAR *path,")
+cpp_quote("        IMFTranscodeProfile *profile, IMFTopology **topology);")
+
 cpp_quote("HRESULT WINAPI CreatePropertyStore(IPropertyStore **store);")
 cpp_quote("HRESULT WINAPI MFCreate3GPMediaSink(IMFByteStream *stream, IMFMediaType *video_type,")
 cpp_quote("    IMFMediaType *audio_type, IMFMediaSink **sink);")

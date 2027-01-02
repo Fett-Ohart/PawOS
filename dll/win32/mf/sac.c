@@ -133,3 +133,23 @@ done:
     TRACE("ret %#lx, *ret_count %u.\n", hr, *ret_count);
     return hr;
 }
+
+#ifdef __REACTOS__
+HRESULT create_audio_capture_activate(IMFAttributes *attributes, IMFActivate **ret)
+{
+    IMFActivate *activate;
+    HRESULT hr;
+
+    if (FAILED(hr = create_activation_object(NULL, &audio_capture_activate_funcs, &activate)))
+        return hr;
+
+    if (FAILED(hr = IMFAttributes_CopyAllItems(attributes, (IMFAttributes *)activate)))
+    {
+        IMFActivate_Release(activate);
+        return hr;
+    }
+
+    *ret = activate;
+    return S_OK;
+}
+#endif

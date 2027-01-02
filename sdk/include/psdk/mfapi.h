@@ -560,11 +560,17 @@ HRESULT WINAPI MFCreateVideoMediaType(const MFVIDEOFORMAT *format, IMFVideoMedia
 HRESULT WINAPI MFCreateVideoMediaTypeFromSubtype(const GUID *subtype, IMFVideoMediaType **media_type);
 HRESULT WINAPI MFCreateLegacyMediaBufferOnMFMediaBuffer(IMFSample *sample, IMFMediaBuffer *media_buffer, DWORD offset, IMediaBuffer **obj);
 
-#ifdef _KSMEDIA_
+#if defined(_KSMEDIA_) || defined(KSMEDIA_H)
 HRESULT WINAPI MFCreateVideoMediaTypeFromVideoInfoHeader(const KS_VIDEOINFOHEADER *vih, DWORD size, DWORD pixel_aspect_ratio_x,
         DWORD pixel_aspect_ratio_y, MFVideoInterlaceMode interlace_mode, QWORD video_flags, const GUID *subtype,
         IMFVideoMediaType **media_type);
+HRESULT WINAPI MFCreateVideoMediaTypeFromVideoInfoHeader2(const KS_VIDEOINFOHEADER2 *vih, DWORD size, QWORD video_flags,
+        const GUID *subtype, IMFVideoMediaType **media_type);
 #endif
+
+HRESULT WINAPI MFCalculateBitmapImageSize(const BITMAPINFOHEADER *bih, UINT32 size, UINT32 *image_size, BOOL *known);
+DWORD   WINAPI MFGetUncompressedVideoFormat(const MFVIDEOFORMAT *format);
+HRESULT WINAPI MFInitVideoFormat(MFVIDEOFORMAT *format, MFStandardVideoFormat type);
 
 void    WINAPI MFHeapFree(void *ptr);
 void *  WINAPI MFHeapAlloc(SIZE_T size, ULONG flags, char *file, int line, EAllocationType type)

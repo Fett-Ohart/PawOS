@@ -31,7 +31,7 @@
 @ stub MFCreateCacheManager
 @ stub MFCreateCredentialCache
 @ stdcall MFCreateDeviceSource(ptr ptr)
-@ stub MFCreateDeviceSourceActivate
+@ stdcall MFCreateDeviceSourceActivate(ptr ptr)
 @ stub MFCreateDrmNetNDSchemePlugin
 @ stub MFCreateFileBlockMap
 @ stub MFCreateFileSchemePlugin
@@ -65,9 +65,9 @@
 @ stdcall MFCreateTopoLoader(ptr)
 @ stdcall MFCreateTopology(ptr)
 @ stdcall MFCreateTopologyNode(long ptr)
-@ stub MFCreateTranscodeProfile
+@ stdcall MFCreateTranscodeProfile(ptr)
 @ stub MFCreateTranscodeSinkActivate
-@ stub MFCreateTranscodeTopology
+@ stdcall MFCreateTranscodeTopology(ptr wstr ptr ptr)
 @ stub MFCreateUrlmonSchemePlugin
 @ stdcall MFCreateVideoRenderer(ptr ptr)
 @ stdcall MFCreateVideoRendererActivate(long ptr)

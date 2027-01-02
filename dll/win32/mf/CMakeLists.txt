@@ -24,6 +24,7 @@ list(APPEND SOURCE
     session.c
     topology.c
     topology_loader.c
+    transcode.c
     video_capture.c
     ${CMAKE_CURRENT_BINARY_DIR}/mf_stubs.c)
 

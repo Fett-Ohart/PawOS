@@ -141,4 +141,8 @@ extern HRESULT create_http_bytestream(const WCHAR *url, BOOL secure, void **out)
 /* video_capture.c */
 extern HRESULT enum_video_capture_sources(IMFAttributes *attributes, IMFActivate ***sources, UINT32 *ret_count);
 extern HRESULT create_video_capture_source(IMFAttributes *attributes, IMFMediaSource **source);
+extern HRESULT create_video_capture_activate(IMFAttributes *attributes, IMFActivate **activate);
+
+/* sac.c */
+extern HRESULT create_audio_capture_activate(IMFAttributes *attributes, IMFActivate **activate);
 #endif

@@ -27,7 +27,7 @@
 @ stdcall MFBeginRegisterWorkQueueWithMMCSSEx(long wstr long long ptr ptr) rtworkq.RtwqBeginRegisterWorkQueueWithMMCSS
 @ stdcall MFBeginUnregisterWorkQueueWithMMCSS(long ptr ptr) rtworkq.RtwqBeginUnregisterWorkQueueWithMMCSS
 @ stub MFBlockThread
-@ stub MFCalculateBitmapImageSize
+@ stdcall MFCalculateBitmapImageSize(ptr long ptr ptr)
 @ stdcall MFCalculateImageSize(ptr long long ptr)
 @ stdcall MFCancelCreateFile(ptr)
 @ stdcall MFCancelWorkItem(int64) rtworkq.RtwqCancelWorkItem
@@ -81,7 +81,7 @@
 @ stub MFCreateVideoMediaTypeFromBitMapInfoHeader
 @ stub MFCreateVideoMediaTypeFromBitMapInfoHeaderEx
 @ stdcall MFCreateVideoMediaTypeFromSubtype(ptr ptr)
-@ stub MFCreateVideoMediaTypeFromVideoInfoHeader2
+@ stdcall MFCreateVideoMediaTypeFromVideoInfoHeader2(ptr long int64 ptr ptr)
 @ stdcall MFCreateVideoMediaTypeFromVideoInfoHeader(ptr long long long long int64 ptr ptr)
 @ stdcall MFCreateVideoSampleAllocatorEx(ptr ptr)
 @ stdcall MFCreateWaveFormatExFromMFMediaType(ptr ptr ptr long)
@@ -112,7 +112,7 @@
 @ stdcall MFGetStrideForBitmapInfoHeader(long long ptr)
 @ stdcall MFGetSystemTime()
 @ stdcall MFGetTimerPeriodicity(ptr)
-@ stub MFGetUncompressedVideoFormat
+@ stdcall MFGetUncompressedVideoFormat(ptr)
 @ stdcall MFGetWorkQueueMMCSSClass(long ptr ptr) rtworkq.RtwqGetWorkQueueMMCSSClass
 @ stdcall MFGetWorkQueueMMCSSTaskId(long ptr) rtworkq.RtwqGetWorkQueueMMCSSTaskId
 @ stdcall MFGetWorkQueueMMCSSPriority(long ptr) rtworkq.RtwqGetWorkQueueMMCSSPriority
@@ -127,7 +127,7 @@
 @ stdcall MFInitMediaTypeFromVideoInfoHeader2(ptr ptr long ptr)
 @ stdcall MFInitMediaTypeFromVideoInfoHeader(ptr ptr long ptr)
 @ stdcall MFInitMediaTypeFromWaveFormatEx(ptr ptr long)
-@ stub MFInitVideoFormat
+@ stdcall MFInitVideoFormat(ptr long)
 @ stdcall MFInitVideoFormat_RGB(ptr long long long)
 @ stdcall MFInvokeCallback(ptr)
 @ stub MFJoinIoPort

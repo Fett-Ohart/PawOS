@@ -9957,13 +9957,165 @@ HRESULT WINAPI MFCreatePathFromURL(const WCHAR *url, WCHAR **ret_path)
     return S_OK;
 }
 
+/* What MFSerializeAttributesToStream() writes: the size of the blob, the blob of MFGetAttributesAsBlob(),
+ * the number of objects, and for each of them its key, whether there is a pointer, and the reference. */
+struct attributes_stream_object
+{
+    GUID key;
+    UINT32 present;
+};
+
+static HRESULT attributes_stream_write(IStream *stream, const void *data, ULONG size)
+{
+    ULONG written = 0;
+    HRESULT hr;
+
+    if (FAILED(hr = IStream_Write(stream, data, size, &written)))
+        return hr;
+    return written == size ? S_OK : STG_E_WRITEFAULT;
+}
+
+static HRESULT attributes_stream_read(IStream *stream, void *data, ULONG size)
+{
+    ULONG length = 0;
+    HRESULT hr;
+
+    if (FAILED(hr = IStream_Read(stream, data, size, &length)))
+        return hr;
+    return length == size ? S_OK : STG_E_READFAULT;
+}
+
+static HRESULT attributes_stream_write_objects(IMFAttributes *attr, IStream *stream, BOOL write)
+{
+    IMFObjectReferenceStream *references = NULL;
+    UINT32 i, count, object_count = 0;
+    MF_ATTRIBUTE_TYPE type;
+    PROPVARIANT value;
+    HRESULT hr;
+    GUID key;
+
+    if (FAILED(hr = IMFAttributes_GetCount(attr, &count)))
+        return hr;
+
+    for (i = 0; write && i < count; ++i)
+    {
+        if (FAILED(hr = IMFAttributes_GetItemByIndex(attr, i, &key, NULL))
+                || FAILED(hr = IMFAttributes_GetItemType(attr, &key, &type)))
+            return hr;
+        if (type == MF_ATTRIBUTE_IUNKNOWN)
+            ++object_count;
+    }
+
+    if (FAILED(hr = attributes_stream_write(stream, &object_count, sizeof(object_count))) || !object_count)
+        return hr;
+
+    if (FAILED(IStream_QueryInterface(stream, &IID_IMFObjectReferenceStream, (void **)&references)))
+        references = NULL;
+
+    for (i = 0; i < count && SUCCEEDED(hr); ++i)
+    {
+        struct attributes_stream_object object;
+
+        PropVariantInit(&value);
+        if (FAILED(hr = IMFAttributes_GetItemByIndex(attr, i, &object.key, &value)))
+            break;
+
+        if (value.vt == VT_UNKNOWN)
+        {
+            object.present = !!value.punkVal;
+            hr = attributes_stream_write(stream, &object, sizeof(object));
+            if (SUCCEEDED(hr) && object.present)
+            {
+                if (references)
+                    hr = IMFObjectReferenceStream_SaveReference(references, &IID_IUnknown, value.punkVal);
+                else
+                    hr = CoMarshalInterface(stream, &IID_IUnknown, value.punkVal, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL);
+            }
+        }
+        PropVariantClear(&value);
+    }
+
+    if (references)
+        IMFObjectReferenceStream_Release(references);
+
+    return hr;
+}
+
+static HRESULT attributes_stream_read_objects(IMFAttributes *attr, IStream *stream, BOOL keep)
+{
+    IMFObjectReferenceStream *references = NULL;
+    UINT32 i, count;
+    HRESULT hr;
+
+    if (FAILED(hr = attributes_stream_read(stream, &count, sizeof(count))) || !count)
+        return hr;
+
+    if (FAILED(IStream_QueryInterface(stream, &IID_IMFObjectReferenceStream, (void **)&references)))
+        references = NULL;
+
+    for (i = 0; i < count && SUCCEEDED(hr); ++i)
+    {
+        struct attributes_stream_object object;
+        IUnknown *unknown = NULL;
+
+        if (FAILED(hr = attributes_stream_read(stream, &object, sizeof(object))))
+            break;
+
+        /* References nobody wants have to be taken out of the stream all the same */
+        if (object.present)
+        {
+            if (references)
+                hr = IMFObjectReferenceStream_LoadReference(references, &IID_IUnknown, (void **)&unknown);
+            else
+                hr = CoUnmarshalInterface(stream, &IID_IUnknown, (void **)&unknown);
+        }
+        if (SUCCEEDED(hr) && keep)
+            hr = IMFAttributes_SetUnknown(attr, &object.key, unknown);
+        if (unknown)
+            IUnknown_Release(unknown);
+    }
+
+    if (references)
+        IMFObjectReferenceStream_Release(references);
+
+    return hr;
+}
+
 /***********************************************************************
  *      MFSerializeAttributesToStream (mfplat.@)
  */
 HRESULT WINAPI MFSerializeAttributesToStream(IMFAttributes *attr, DWORD options, IStream *stream)
 {
-    FIXME("%p %lx %p: stub!\n", attr, options, stream);
-    return E_NOTIMPL;
+    UINT8 *buffer = NULL;
+    UINT32 size;
+    HRESULT hr;
+
+    TRACE("%p, %#lx, %p.\n", attr, options, stream);
+
+    if (!attr || !stream)
+        return E_INVALIDARG;
+
+    IMFAttributes_LockStore(attr);
+
+    if (SUCCEEDED(hr = MFGetAttributesAsBlobSize(attr, &size)))
+    {
+        /* Zeroed, because the blob leaves a gap for every object it skips */
+        if (!(buffer = calloc(1, size)))
+            hr = E_OUTOFMEMORY;
+    }
+    if (SUCCEEDED(hr))
+        hr = MFGetAttributesAsBlob(attr, buffer, size);
+    if (SUCCEEDED(hr))
+        hr = attributes_stream_write(stream, &size, sizeof(size));
+    if (SUCCEEDED(hr))
+        hr = attributes_stream_write(stream, buffer, size);
+    if (SUCCEEDED(hr))
+        hr = attributes_stream_write_objects(attr, stream, !!(options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF));
+
+    IMFAttributes_UnlockStore(attr);
+    free(buffer);
+
+    return hr;
 }
 
 /***********************************************************************
@@ -9971,6 +10123,35 @@ HRESULT WINAPI MFSerializeAttributesToStream(IMFAttributes *attr, DWORD options,
  */
 HRESULT WINAPI MFDeserializeAttributesFromStream(IMFAttributes *attr, DWORD options, IStream *stream)
 {
-    FIXME("%p %lx %p: stub!\n", attr, options, stream);
-    return E_NOTIMPL;
+    IMFAttributes *attributes;
+    UINT8 *buffer;
+    UINT32 size;
+    HRESULT hr;
+
+    TRACE("%p, %#lx, %p.\n", attr, options, stream);
+
+    if (!attr || !stream)
+        return E_INVALIDARG;
+
+    if (FAILED(hr = attributes_stream_read(stream, &size, sizeof(size))))
+        return hr;
+    if (size < sizeof(struct attributes_store_header))
+        return E_UNEXPECTED;
+    if (!(buffer = malloc(size)))
+        return E_OUTOFMEMORY;
+
+    /* Goes through a store of our own, so that a broken stream doesn't cost the program what it had */
+    if (SUCCEEDED(hr = attributes_stream_read(stream, buffer, size))
+            && SUCCEEDED(hr = MFCreateAttributes(&attributes, 0)))
+    {
+        hr = MFInitAttributesFromBlob(attributes, buffer, size);
+        if (SUCCEEDED(hr))
+            hr = attributes_stream_read_objects(attributes, stream, !!(options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF));
+        if (SUCCEEDED(hr))
+            hr = IMFAttributes_CopyAllItems(attributes, attr);
+        IMFAttributes_Release(attributes);
+    }
+    free(buffer);
+
+    return hr;
 }

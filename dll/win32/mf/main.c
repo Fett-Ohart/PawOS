@@ -991,6 +991,33 @@ HRESULT WINAPI MFCreateDeviceSource(IMFAttributes *attributes, IMFMediaSource **
     return E_NOTIMPL;
 }
 
+#ifdef __REACTOS__
+/***********************************************************************
+ *      MFCreateDeviceSourceActivate (mf.@)
+ */
+HRESULT WINAPI MFCreateDeviceSourceActivate(IMFAttributes *attributes, IMFActivate **activate)
+{
+    GUID source_type;
+    HRESULT hr;
+
+    TRACE("%p, %p.\n", attributes, activate);
+
+    if (!activate) return E_INVALIDARG;
+    *activate = NULL;
+    if (!attributes) return E_INVALIDARG;
+
+    if (FAILED(hr = IMFAttributes_GetGUID(attributes, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &source_type)))
+        return hr;
+
+    if (IsEqualGUID(&source_type, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))
+        return create_video_capture_activate(attributes, activate);
+    if (IsEqualGUID(&source_type, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID))
+        return create_audio_capture_activate(attributes, activate);
+
+    return E_INVALIDARG;
+}
+#endif
+
 struct simple_type_handler
 {
     IMFMediaTypeHandler IMFMediaTypeHandler_iface;

@@ -1024,6 +1024,29 @@ HRESULT enum_video_capture_sources(IMFAttributes *attributes, IMFActivate ***sou
     return S_OK;
 }
 
+/* The camera itself is looked for when the program activates the object, not here */
+HRESULT create_video_capture_activate(IMFAttributes *attributes, IMFActivate **ret)
+{
+    IMFActivate *activate;
+    UINT32 length;
+    HRESULT hr;
+
+    /* Required, so that a program can't get another camera than it meant */
+    if (FAILED(hr = IMFAttributes_GetStringLength(attributes,
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &length)))
+        return hr;
+
+    if (FAILED(hr = create_activation_object(NULL, &video_capture_activate_funcs, &activate))) return hr;
+    if (FAILED(hr = IMFAttributes_CopyAllItems(attributes, (IMFAttributes *)activate)))
+    {
+        IMFActivate_Release(activate);
+        return hr;
+    }
+
+    *ret = activate;
+    return S_OK;
+}
+
 HRESULT create_video_capture_source(IMFAttributes *attributes, IMFMediaSource **source)
 {
     return create_camera_source(attributes, source);

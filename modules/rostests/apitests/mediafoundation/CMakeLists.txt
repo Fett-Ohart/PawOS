@@ -1,0 +1,10 @@
+
+foreach(_test capture attributes videotypes transcode)
+    add_executable(mf_${_test}_apitest ${_test}.c)
+    target_compile_definitions(mf_${_test}_apitest PRIVATE STANDALONE __WINESRC__)
+    target_link_libraries(mf_${_test}_apitest mfuuid uuid)
+    set_module_type(mf_${_test}_apitest win32cui)
+    add_importlibs(mf_${_test}_apitest mf mfplat ole32 msvcrt kernel32)
+    add_dependencies(mf_${_test}_apitest wineheaders psdk)
+    add_rostests_file(TARGET mf_${_test}_apitest)
+endforeach()
