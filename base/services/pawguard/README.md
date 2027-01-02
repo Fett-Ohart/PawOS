@@ -13,6 +13,8 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
 | The drivers: knows which may load, asks about new ones | `base/services/pawguard/drivers.c` | Drivers are checked like programs |
 | The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
+| What was clean before, also after a restart | `base/services/pawguard/known.c` | Every first start takes longer |
+| Looks at files while nobody waits | `base/services/pawguard/later.c` | Files that take long are never finished |
 | Fresh lists, once a day | `base/services/pawguard/fresh.c`, `engines/clam/pawfresh.c` | The lists get old |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
 | What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
@@ -23,6 +25,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The same for drivers, comes with PawOS, made by `lists/makedrivers.py` | `%SystemRoot%\PawGuard\known-drivers.txt` |
 | Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
 | Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
+| Files that were clean, by fingerprint, and the last bad ones | `%SystemRoot%\PawGuard\Known\files.dat` |
 | Locker | `%SystemRoot%\PawGuard\Locker` |
 | Known drivers, one a line: SHA-256, state (0 part of PawOS, 1 allowed, 2 waiting, 3 kept out, 4 bad), `+` if it came with the one before, time, path | `%SystemRoot%\PawGuard\Drivers\drivers.txt` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
@@ -45,12 +48,50 @@ They read files that somebody may have built to break them, so they live behind 
 - They run without administrator rights and privileges, can't start other programs, and get at most 3 GB of memory.
 - On a drive with file permissions they can't change PawOS. FAT32 has none, so there a captured engine could still write
   files. The guard needs its file filter for that.
-- An engine that crashes, or doesn't answer within 10 seconds, is ended and started again, with longer breaks if it keeps
+- An engine that crashes is ended and started again, with longer breaks if it keeps
   happening. Meanwhile the other engine and the wanted list go on.
 - What they say to each other is described in `engines/engine.h`.
 
-One file gets 8 seconds. If that isn't enough, the program starts, isn't remembered as clean, and is looked at again the
-next time. ClamAV's own memory of clean files is off, because it also keeps files whose time ran out.
+ClamAV's own memory of clean files is off, because it also keeps files whose time ran out.
+
+### Files that take long
+
+ClamAV needs about a third of a second for each megabyte, and Qt, Steam and installers are big. So nobody waits for the end:
+
+- A program waits 8 seconds at most, and for all its DLLs together 12. A file so big that reading it alone takes 10 seconds
+  starts then. YARA-X is quick, its answer is always waited for.
+- After that the program runs, and ClamAV goes on with the file at the lowest priority, up to ten minutes. If it turns out
+  to be bad, the program is ended, and so is every program that has loaded a bad DLL, and the file is locked up
+  (`PgLateBad`). So a bad program can run for a while if it is big. Before, its check was cut off after 8 seconds and it ran
+  for good.
+- Renaming itself meanwhile doesn't help it: its program is ended by the name it was started with, and the file is looked
+  for in the same folder. If it moved further away, it is turned away at its next start from the drive.
+- ClamAV has two lanes. While a big file is in one of them, other programs take the other. If both are taken by files that
+  take long, a program is only looked at by YARA-X and starts, and ClamAV looks at it later.
+- A second click on the same program doesn't start a second check.
+- An older `pawclam.exe` has one lane and its own limit of 8 seconds. That works too, only slower. An older `pawguard.exe`
+  works with the new `pawclam.exe`.
+
+Lantern Audio, 120 MB in 40 files, until its window is there, in an emulated PC with two processors:
+
+| | Before | Now |
+| --- | --- | --- |
+| Very first start | 106 s | 39 s |
+| First start after a restart | 106 s | 22 s |
+| Started again | 10 s | 10 s |
+
+### Files that were clean before
+
+`known.c` keeps the fingerprints of 8,192 clean files across restarts, in a folder that only the system and administrators
+can open. Only the fingerprint counts: size and time would be quicker to compare, but any program can set a file's time back.
+
+- With the same virus lists, a known file starts at once.
+- With new lists it also starts at once, and is looked at again quietly afterwards. That happens with every new list during
+  the first 14 days on this PC, because a list often learns about a new virus only days later, and then once a week. After
+  60 days without a check it counts as new.
+- New lists also make the checker look again at every program that is running.
+- Files that start before the lists are loaded are looked at once they are there.
+- The last 32 bad ones are kept too, so a bad file that takes long can't slip through again.
 
 ClamAV's full list (3.6 million signatures, December 2026) takes 110 MB on the drive, about 1.1 GB of memory and, on a
 normal Linux machine, 10 to 15 seconds to load. Until it is loaded, programs are only checked by YARA-X and the wanted
@@ -71,9 +112,6 @@ the newer patterns, which also catch slightly changed copies, so it is a real lo
 
 On PawOS this was only tried in an emulated PC, which is many times slower than a real one: about 2 minutes to load the
 full list, 0.2 seconds for a small program, 8 seconds for the 4 MB `explorer.exe`. A real PC hasn't been timed.
-
-The checker remembers the last 4096 programs that both engines called clean, by their fingerprint, so only the first
-start of a program takes the extra time. New signatures make it forget.
 
 A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without it, it is 2. ClamAV has no levels, so
 `pawclam.c` guesses from the signature's name.
@@ -317,10 +355,11 @@ has an address: `cmake -DPAWOS_REVIEW_HOME=https://...`, empty by default.
 
 - It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except
   with "Check my PC now" and on sticks.
-- "Check my PC now" looks at the drives of this PC, not inside archives and not at programs that already run.
+- "Check my PC now" looks at the drives of this PC, not inside archives. Files that take ClamAV longer than 8 seconds are
+  finished in the background, so a find can show up as a card after the check says it is done.
 - A program is checked when it is read from the drive. PawOS keeps programs in memory for a while after they close, and
-  starting one from there is not a new check. So a program that ran while the guard was off, or before the wanted list
-  knew it, can start again until the PC restarts. "Check my PC now" finds it.
+  starting one from there is not a new check. So a program that ran while the guard was off, or before a list knew it, can
+  start again until the PC restarts. If it is running when a new virus list comes, it is found. "Check my PC now" finds it too.
 - A program that runs as administrator can turn it off, and today everyone is an administrator.
 - The wanted list isn't signed or encrypted yet.
 - On the live disc there is no place for the locker, so bad programs are stopped but stay where they are.

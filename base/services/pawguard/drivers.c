@@ -15,6 +15,7 @@
 #include "pawguard.h"
 #include <ndk/exfuncs.h>
 
+#define DRIVER_WAIT     60000       /* ms for the engines. Somebody is installing it, so not for ever. */
 #define MAX_DRIVERS     8192
 #define MAX_TICKETS     16
 #define MAX_PACKAGE     256         /* drivers in one. Any more only meet the door. */
@@ -322,10 +323,10 @@ IsDriverFile(HANDLE hFile)
            Nt.OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_NATIVE;
 }
 
-/* Returns a PAWGUARD_VERDICT. bAny: also if it doesn't look like a driver. */
+/* Returns a PAWGUARD_VERDICT. bAny: also if it doesn't look like a driver. bQuiet: nobody waits for it. */
 static
 ULONG
-LookAtFile(PCWSTR Path, BOOL bAny, BOOL bEngines, PPG_FINDING Finding)
+LookAtFile(PCWSTR Path, BOOL bAny, BOOL bEngines, BOOL bQuiet, PPG_FINDING Finding)
 {
     ULONG Verdict = PAWGUARD_VERDICT_UNREADABLE;
     PG_SOURCE Source = { NULL };
@@ -334,6 +335,10 @@ LookAtFile(PCWSTR Path, BOOL bAny, BOOL bEngines, PPG_FINDING Finding)
                                OPEN_EXISTING, 0, NULL);
     if (Source.hFile == INVALID_HANDLE_VALUE)
         return Verdict;
+    /* Drivers have full power, so they get the time that ClamAV needs for the biggest ones */
+    Source.bThorough = TRUE;
+    Source.bQuiet = bQuiet;
+    Source.dwWait = DRIVER_WAIT;
     if (bAny || IsDriverFile(Source.hFile))
         Verdict = PgScan(&Source, bEngines, Finding);
     CloseHandle(Source.hFile);
@@ -390,7 +395,7 @@ TakeFile(PCWSTR Path, PVOID Context)
     PG_FINDING Finding;
     PDRIVER Driver;
 
-    if (LookAtFile(Path, Stock->bAny, FALSE, &Finding) != PAWGUARD_VERDICT_CLEAN)
+    if (LookAtFile(Path, Stock->bAny, FALSE, FALSE, &Finding) != PAWGUARD_VERDICT_CLEAN)
         return;
     EnterCriticalSection(&DriverLock);
     /* What somebody has refused stays refused */
@@ -725,7 +730,7 @@ LookInside(BOOL bAgain)
         LeaveCriticalSection(&DriverLock);
 
         /* If it is another file by now, that one comes to the door by itself */
-        Verdict = LookAtFile(szPath, TRUE, TRUE, &Finding);
+        Verdict = LookAtFile(szPath, TRUE, TRUE, bAgain, &Finding);
         bBad = Verdict == PAWGUARD_VERDICT_BAD && !memcmp(Finding.Hash, Hash, sizeof(Hash));
 
         EnterCriticalSection(&DriverLock);
@@ -762,7 +767,7 @@ TicketFile(PCWSTR Path, PVOID Context)
     ULONG Verdict;
     CHAR Letter;
 
-    Verdict = LookAtFile(Path, FALSE, FALSE, &Finding);
+    Verdict = LookAtFile(Path, FALSE, FALSE, FALSE, &Finding);
     if (Verdict == PAWGUARD_VERDICT_BAD)
         Ticket->bBad = TRUE;
     if (Verdict != PAWGUARD_VERDICT_CLEAN)

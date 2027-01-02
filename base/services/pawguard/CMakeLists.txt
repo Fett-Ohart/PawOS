@@ -5,6 +5,8 @@ add_executable(pawguard
     drivers.c
     engines.c
     fresh.c
+    known.c
+    later.c
     locker.c
     odd.c
     scan.c

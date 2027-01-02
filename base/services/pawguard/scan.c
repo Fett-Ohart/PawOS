@@ -11,6 +11,14 @@
 #include <mbedtls/sha256.h>
 
 #define CHUNK_SIZE      (256 * 1024)
+
+/* How long a program waits for the engines, in ms. What they don't finish in time goes on in later.c. */
+#define WAIT_FILE       8000    /* for one file */
+#define WAIT_READ       10000   /* for a huge one to be read from the drive. The kernel waits 20 s for everything. */
+#define WAIT_DLLS       12000   /* for all the DLLs of one program that is starting */
+#define WAIT_FORGET     30000   /* after so long without a wait it isn't the same start any more */
+#define WAIT_EXACT      3000    /* for the second question about a bad file */
+#define WAIT_LANE       30000   /* checking a file by hand: for others that are before it */
 #define EICAR_LENGTH    68
 
 /* On the lists: a driver of a real product that attackers use, too. Not bad, but worth a word of warning. */
@@ -23,7 +31,7 @@ typedef struct _WANTED
     WCHAR Name[PAWGUARD_MAX_NAME];
 } WANTED, *PWANTED;
 
-static CRITICAL_SECTION WantedLock;
+static CRITICAL_SECTION WantedLock, WaitLock;
 
 /* What the first one says counts. So a new list can correct the one that PawOS came with. */
 static struct
@@ -101,6 +109,7 @@ VOID
 PgInitScan(VOID)
 {
     InitializeCriticalSection(&WantedLock);
+    InitializeCriticalSection(&WaitLock);
     PgLoadWanted();
 }
 
@@ -237,12 +246,6 @@ PgKnownCount(VOID)
     return Lists[0].Count + Lists[1].Count + 1;     /* and the test file */
 }
 
-/* Files that every engine found clean, so that copies and second looks are quick. Forgotten when
-   an engine gets ready, because it may have new rules. */
-#define CLEAN_FILES     4096
-static BYTE CleanFiles[CLEAN_FILES][PG_HASH_SIZE];
-static ULONG CleanTurn;
-
 /* What somebody decided about a file, kept under its fingerprint */
 #define SAID_TRUST      1
 #define SAID_DISTRUST   2
@@ -328,9 +331,7 @@ PgDistrust(const BYTE *Hash)
     BOOL bOk = RememberSaid(Hash, SAID_DISTRUST);
 
     /* It was put there when the question came up */
-    EnterCriticalSection(&WantedLock);
-    ZeroMemory(CleanFiles[(*(const ULONG*)Hash) % CLEAN_FILES], PG_HASH_SIZE);
-    LeaveCriticalSection(&WantedLock);
+    PgForget(Hash);
     return bOk;
 }
 
@@ -390,80 +391,260 @@ PgReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer,
     return Status;
 }
 
-static
-BOOL
-IsKnownClean(const BYTE *Hash)
+VOID
+PgHashMemory(const VOID *Data, SIZE_T Size, BYTE *Hash)
 {
-    ULONG Slot = (*(const ULONG*)Hash) % CLEAN_FILES, Turn = PgEngineTurn();
-    BOOL bClean = FALSE;
+    mbedtls_sha256_ret(Data, Size, Hash, 0);
+}
 
-    EnterCriticalSection(&WantedLock);
-    if (Turn != CleanTurn)
+/* HOW LONG TO WAIT ***********************************************************/
+
+static struct
+{
+    DWORD ProcessId;
+    DWORD dwSpent;
+    DWORD dwLast;
+} Waits[64];
+static ULONG NextWait;
+
+/* Adds dwMore to what a program has waited for its DLLs, and returns what is left */
+static
+DWORD
+WaitLeft(DWORD ProcessId, DWORD dwMore)
+{
+    DWORD dwNow = GetTickCount(), dwSpent;
+    ULONG i;
+
+    EnterCriticalSection(&WaitLock);
+    for (i = 0; i < _countof(Waits) && Waits[i].ProcessId != ProcessId; i++);
+    if (i == _countof(Waits))
     {
-        ZeroMemory(CleanFiles, sizeof(CleanFiles));
-        CleanTurn = Turn;
+        i = NextWait++ % _countof(Waits);
+        Waits[i].ProcessId = ProcessId;
+        Waits[i].dwSpent = 0;
+        Waits[i].dwLast = dwNow;
     }
-    else
+    if (dwNow - Waits[i].dwLast > WAIT_FORGET)
+        Waits[i].dwSpent = 0;
+    if (dwMore)
     {
-        bClean = !memcmp(CleanFiles[Slot], Hash, PG_HASH_SIZE);
+        Waits[i].dwSpent += dwMore;
+        Waits[i].dwLast = dwNow;
     }
-    LeaveCriticalSection(&WantedLock);
-    return bClean;
+    dwSpent = Waits[i].dwSpent;
+    LeaveCriticalSection(&WaitLock);
+    return dwSpent < WAIT_DLLS ? WAIT_DLLS - dwSpent : 0;
 }
 
 static
-VOID
-RememberClean(const BYTE *Hash, ULONG Turn)
+BOOL
+IsDll(const BYTE *Data, ULONG cb)
 {
-    if (Turn != PgEngineTurn())
-        return;
-    EnterCriticalSection(&WantedLock);
-    if (Turn == CleanTurn)
-        CopyMemory(CleanFiles[(*(const ULONG*)Hash) % CLEAN_FILES], Hash, PG_HASH_SIZE);
-    LeaveCriticalSection(&WantedLock);
+    const IMAGE_DOS_HEADER *Dos = (const IMAGE_DOS_HEADER*)Data;
+    const IMAGE_NT_HEADERS32 *Nt;       /* the file header is the same in both kinds */
+
+    if (cb < sizeof(*Dos) || Dos->e_magic != IMAGE_DOS_SIGNATURE || Dos->e_lfanew < 0 ||
+        (ULONG)Dos->e_lfanew > cb - min(cb, sizeof(*Nt)))
+    {
+        return FALSE;
+    }
+    Nt = (const IMAGE_NT_HEADERS32*)(Data + Dos->e_lfanew);
+    return Nt->Signature == IMAGE_NT_SIGNATURE && (Nt->FileHeader.Characteristics & IMAGE_FILE_DLL);
+}
+
+/* ASKING THE ENGINES *********************************************************/
+
+/* Do they know this very file, or does it only look like something? With one more byte at its end it has
+   another fingerprint and still looks the same. FALSE: no answer in time, and the lane is still busy. */
+BOOL
+PgLaneIsExact(PPG_LANE Lane, DWORD dwWait)
+{
+    PG_FINDING Finding = Lane->Finding;
+
+    if (Lane->Size >= PG_ENGINE_MEMORY)
+        return TRUE;
+    Lane->Memory[Lane->Size] = 0;
+    PgAskLane(Lane, Lane->Size + 1);
+    if (!PgWaitLane(Lane, dwWait))
+        return FALSE;
+    Finding.bExact = PgLaneResult(Lane) == PG_LANE_CLEAN;
+    Lane->Finding = Finding;
+    return TRUE;
+}
+
+/* Copies the file into the lane. FALSE if nothing could be read. */
+static
+BOOL
+ReadIntoLane(const PG_SOURCE *Source, HANDLE hEvent, PPG_LANE Lane)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG cbRead;
+
+    Lane->Size = 0;
+    while (Lane->Size < PG_ENGINE_MEMORY)
+    {
+        Status = PgReadAt(Source, hEvent, Lane->Size, Lane->Memory + Lane->Size,
+                          min(CHUNK_SIZE, PG_ENGINE_MEMORY - Lane->Size), &cbRead);
+        if (!NT_SUCCESS(Status) || !cbRead)
+            break;
+        Lane->Size += cbRead;
+    }
+    Lane->bWhole = NT_SUCCESS(Status);
+    return Lane->Size != 0;
+}
+
+/* Both lanes are busy. YARA-X is quick and has a look anyway, ClamAV comes later. */
+static
+ULONG
+AskSecondOnly(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
+{
+    ULONG Verdict = PAWGUARD_VERDICT_CLEAN;
+    PPG_LANE Lane;
+
+    Lane = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Lane));
+    if (!Lane)
+        return Verdict;
+    Lane->Finding = *Finding;
+    Lane->Answer.Verdict = PG_ENGINE_GONE;
+    Lane->Memory = VirtualAlloc(NULL, PG_ENGINE_MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (Lane->Memory && ReadIntoLane(Source, hEvent, Lane))
+    {
+        PgAskSecond(Lane, Lane->Size);
+        if (PgLaneResult(Lane) == PG_LANE_BAD)
+        {
+            *Finding = Lane->Finding;
+            Verdict = PAWGUARD_VERDICT_BAD;
+        }
+    }
+    if (Lane->Memory)
+        VirtualFree(Lane->Memory, 0, MEM_RELEASE);
+    HeapFree(GetProcessHeap(), 0, Lane);
+    return Verdict;
 }
 
 static
 ULONG
-AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
+AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding, DWORD dwWait)
 {
-    ULONG Verdict = PAWGUARD_VERDICT_CLEAN, Size = 0, Turn = PgEngineTurn();
-    BOOL bAll = TRUE, bWhole;
-    PG_FINDING Again;
-    NTSTATUS Status = STATUS_SUCCESS;
-    ULONG cbRead;
-    PBYTE Memory;
+    DWORD dwStart = GetTickCount(), dwSpent;
+    BYTE Hash[PG_HASH_SIZE];
+    PG_FINDING Bad;
+    ULONG Result;
+    PPG_LANE Lane;
+    BOOL bSame;
 
-    Memory = PgBeginAsk();
-    if (!Memory)
-        return Verdict;
-
-    while (Size < PG_ENGINE_MEMORY)
+    Lane = PgTakeLane(Finding->Hash, Source->bThorough ? max(dwWait, WAIT_LANE) : dwWait, Source->bQuiet,
+                      Source->bQuiet || Source->bThorough, &bSame);
+    if (bSame)
     {
-        Status = PgReadAt(Source, hEvent, Size, Memory + Size, min(CHUNK_SIZE, PG_ENGINE_MEMORY - Size), &cbRead);
-        if (!NT_SUCCESS(Status) || !cbRead)
-            break;
-        Size += cbRead;
+        /* Somebody else has asked about the same file, a second click for example */
+        if (!PgRecallBad(Finding->Hash, &Bad))
+            return PAWGUARD_VERDICT_CLEAN;
+        *Finding = Bad;
+        return PAWGUARD_VERDICT_BAD;
     }
-    bWhole = NT_SUCCESS(Status);
-
-    if (Size && PgAskEngines(Size, Finding, &bAll))
+    if (!Lane)
     {
-        Verdict = PAWGUARD_VERDICT_BAD;
+        PgLookLater(Source->Path, Finding->Hash);
+        return AskSecondOnly(Source, hEvent, Finding);
+    }
 
-        /* Do they know this very file, or does it only look like something? With one more byte at
-           its end it has another fingerprint and still looks the same. */
-        if (Size < PG_ENGINE_MEMORY)
+    if (!ReadIntoLane(Source, hEvent, Lane))
+    {
+        PgLeaveLane(Lane);
+        return PAWGUARD_VERDICT_CLEAN;
+    }
+    /* Somebody may have changed it since its fingerprint was taken. Then the answer isn't about that one. */
+    if (Lane->bWhole && Lane->Size < PG_ENGINE_MEMORY)
+    {
+        PgHashMemory(Lane->Memory, Lane->Size, Hash);
+        Lane->bWhole = !memcmp(Hash, Finding->Hash, sizeof(Hash));
+    }
+
+    PgAskLane(Lane, Lane->Size);
+    dwSpent = GetTickCount() - dwStart;
+    if (!PgWaitLane(Lane, Source->bThorough ? dwWait : dwWait - min(dwWait, dwSpent)))
+    {
+        /* YARA-X has answered. What it says is enough to keep a program out. */
+        if (Lane->Second.Verdict != PG_ENGINE_BAD)
         {
-            Memory[Size] = 0;
-            Finding->bExact = !PgAskEngines(Size + 1, &Again, &bAll) && bAll;
+            PgFinishLater(Lane, Source->Path, FALSE);
+            return PAWGUARD_VERDICT_CLEAN;
         }
+        Lane->Answer.Verdict = PG_ENGINE_GONE;
+        PgLaneResult(Lane);
+        *Finding = Lane->Finding;
+        PgFinishLater(Lane, NULL, TRUE);
+        return PAWGUARD_VERDICT_BAD;
     }
-    else if (bWhole && bAll)
+
+    Result = PgLaneResult(Lane);
+    if (Result == PG_LANE_BAD)
     {
-        RememberClean(Finding->Hash, Turn);
+        *Finding = Lane->Finding;
+        if (!PgLaneIsExact(Lane, Source->bQuiet ? PG_STUCK : Source->bThorough ? WAIT_FILE : WAIT_EXACT))
+        {
+            if (Lane->bWhole)
+                PgRememberBad(Finding, Lane->Lists);
+            PgFinishLater(Lane, NULL, TRUE);
+            return PAWGUARD_VERDICT_BAD;
+        }
+        *Finding = Lane->Finding;
+        if (Lane->bWhole)
+            PgRememberBad(Finding, Lane->Lists);
     }
-    PgEndAsk();
+    else if (Lane->bWhole && Result != PG_LANE_UNKNOWN)
+    {
+        PgRemember(Finding->Hash, Lane->Lists, (Result == PG_LANE_SLOW ? PG_KNOWN_SLOW : 0) | (Lane->bWeak ? PG_KNOWN_WEAK : 0));
+    }
+    PgLeaveLane(Lane);
+
+    /* ClamAV is still reading its lists, or has just got new ones */
+    if (Result == PG_LANE_UNKNOWN && !Source->bQuiet)
+        PgLookLater(Source->Path, Finding->Hash);
+    return Result == PG_LANE_BAD ? PAWGUARD_VERDICT_BAD : PAWGUARD_VERDICT_CLEAN;
+}
+
+/* Has somebody asked about this file before? If not, or if it is time again, the engines are asked now. */
+static
+ULONG
+AskOrRecall(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding, BOOL bDll, DWORD dwRead)
+{
+    DWORD dwStart, dwWait, dwProcess = 0;
+    PG_FINDING Bad;
+    ULONG Verdict;
+
+    if (PgRecallBad(Finding->Hash, &Bad))
+    {
+        *Finding = Bad;
+        return PAWGUARD_VERDICT_BAD;
+    }
+    switch (PgRecall(Finding->Hash))
+    {
+        case PG_RECALL_CLEAN:
+            return PAWGUARD_VERDICT_CLEAN;
+
+        case PG_RECALL_AGAIN:
+            /* It was clean yesterday, and the new lists have more to say about what came today */
+            if (Source->bQuiet || Source->bThorough)
+                break;
+            PgLookLater(Source->Path, Finding->Hash);
+            return PAWGUARD_VERDICT_CLEAN;
+    }
+
+    dwWait = Source->bQuiet ? PG_STUCK : Source->dwWait ? Source->dwWait : WAIT_FILE;
+    if (bDll && Source->ProcessId)
+    {
+        dwProcess = Source->ProcessId;
+        dwWait = min(dwWait, WaitLeft(dwProcess, 0));
+    }
+    /* Somebody has waited for the drive already */
+    if (Source->ProcessId)
+        dwWait -= min(dwWait, dwRead);
+    dwStart = GetTickCount();
+    Verdict = AskEngines(Source, hEvent, Finding, dwWait);
+    if (dwProcess)
+        WaitLeft(dwProcess, GetTickCount() - dwStart);
     return Verdict;
 }
 
@@ -471,7 +652,7 @@ ULONG
 PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
 {
     ULONG Verdict = PAWGUARD_VERDICT_UNREADABLE;
-    BOOL bTest = FALSE;
+    BOOL bTest = FALSE, bDll = FALSE;
     mbedtls_sha256_context Sha;
     ULONGLONG Offset;
     ULONG cbRead;
@@ -479,7 +660,7 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
     HANDLE hEvent;
     NTSTATUS Status;
     WANTED Entry;
-    DWORD Said = 0;
+    DWORD Said = 0, dwStart = GetTickCount();
     WCHAR szFine[PAWGUARD_MAX_NAME + 40];
 
     ZeroMemory(Finding, sizeof(*Finding));
@@ -505,8 +686,19 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
         if (!cbRead)
             break;
 
+        /* A gigabyte from a slow drive. It starts now, and is looked at while it runs. */
+        if (bEngines && Source->ProcessId && GetTickCount() - dwStart > WAIT_READ)
+        {
+            PgLookLater(Source->Path, NULL);
+            Verdict = PAWGUARD_VERDICT_CLEAN;
+            goto Done;
+        }
+
         if (Offset == 0)
+        {
             bTest = IsTestFile(Buffer, cbRead);
+            bDll = IsDll(Buffer, cbRead);
+        }
         mbedtls_sha256_update_ret(&Sha, Buffer, cbRead);
     }
     mbedtls_sha256_finish_ret(&Sha, Finding->Hash);
@@ -526,12 +718,10 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
     }
 
     Said = Verdict == PAWGUARD_VERDICT_BAD ? WhatTheUserSaid(Finding->Hash) : 0;
-    if (Verdict == PAWGUARD_VERDICT_CLEAN && bEngines && !IsKnownClean(Finding->Hash) &&
+    if (Verdict == PAWGUARD_VERDICT_CLEAN && bEngines &&
         !(Source->hDevice && PgDriverIsAllowed(Finding->Hash)))
     {
-        ULONG Turn = PgEngineTurn();
-
-        Verdict = AskEngines(Source, hEvent, Finding);
+        Verdict = AskOrRecall(Source, hEvent, Finding, bDll, GetTickCount() - dwStart);
         if (Verdict == PAWGUARD_VERDICT_BAD)
             Said = WhatTheUserSaid(Finding->Hash);
 
@@ -542,7 +732,7 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
             MakerAndName(Finding, szFine, _countof(szFine));
             Finding->bDoubt = ReadSaid(szFine) != SAID_TRUST;
             Verdict = PAWGUARD_VERDICT_CLEAN;
-            RememberClean(Finding->Hash, Turn);
+            PgRemember(Finding->Hash, PgLists(), 0);
         }
     }
 

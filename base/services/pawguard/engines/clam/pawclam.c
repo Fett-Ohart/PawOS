@@ -22,8 +22,21 @@
 static HANDLE hInput, hOutput;
 
 #ifndef MAX_TIME
-#define MAX_TIME 8000   /* ms for one file, less than the checker waits */
+#define MAX_TIME 8000           /* ms for one file, less than an older checker waits */
+#define MAX_TIME_LANES 600000   /* a newer one lets the program start meanwhile. Less than PG_STUCK. */
 #endif
+
+typedef struct _LANE
+{
+    HANDLE hThread, hWork;
+    const char *Memory;
+    unsigned int Number, Length;
+} LANE;
+
+static LANE Lanes[PG_LANES];
+static CRITICAL_SECTION SendLock;
+static struct cl_engine *Engine;
+static DWORD MaxTime = MAX_TIME;
 
 static
 BOOL
@@ -31,13 +44,17 @@ Send(unsigned int Verdict, unsigned int Level, const char *Name)
 {
     PG_ENGINE_ANSWER Answer;
     DWORD cb;
+    BOOL bOk;
 
     memset(&Answer, 0, sizeof(Answer));
     Answer.Verdict = Verdict;
     Answer.Level = Level;
     if (Name)
         strncpy(Answer.Name, Name, sizeof(Answer.Name) - 1);
-    return WriteFile(hOutput, &Answer, sizeof(Answer), &cb, NULL) && cb == sizeof(Answer);
+    EnterCriticalSection(&SendLock);
+    bOk = WriteFile(hOutput, &Answer, sizeof(Answer), &cb, NULL) && cb == sizeof(Answer);
+    LeaveCriticalSection(&SendLock);
+    return bOk;
 }
 
 /* ClamAV has names, but no threat levels */
@@ -123,7 +140,7 @@ LoadEngine(const char *Folder, int bLight, unsigned int *Count)
         return NULL;
 
     /* Pawguard.exe is waiting, and somebody in front of the PC is waiting for it */
-    cl_engine_set_num(Engine, CL_ENGINE_MAX_SCANTIME, MAX_TIME);
+    cl_engine_set_num(Engine, CL_ENGINE_MAX_SCANTIME, MaxTime);
     /* ClamAV would remember a file as clean when it ran out of time, and let it
        through at the second try. Pawguard.exe remembers finished checks itself. */
     cl_engine_set_num(Engine, CL_ENGINE_DISABLE_CACHE, 1);
@@ -136,55 +153,107 @@ LoadEngine(const char *Folder, int bLight, unsigned int *Count)
     return Engine;
 }
 
-int
-main(int argc, char **argv)
+static
+void
+Look(const LANE *Lane)
 {
     struct cl_scan_options Options;
-    struct cl_engine *Engine;
-    unsigned int Count = 0, Length;
-    const void *Memory;
-    size_t Size;
-    DWORD cb;
-
-    if (argc != 4 && (argc != 5 || strcmp(argv[4], "light")))
-        return 1;
-    hInput = GetStdHandle(STD_INPUT_HANDLE);
-    hOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    Size = (size_t)_strtoui64(argv[2], NULL, 10);
-    Memory = MapViewOfFile((HANDLE)(ULONG_PTR)_strtoui64(argv[1], NULL, 10), FILE_MAP_READ, 0, 0, Size);
-    if (!Memory)
-        return 2;
-
-    Engine = LoadEngine(argv[3], argc == 5, &Count);
-    if (!Engine)
-        return 3;
+    const char *Name = NULL;
+    unsigned long Scanned = 0;
+    cl_error_t Result = CL_EMEM;
+    DWORD Start = GetTickCount();
+    cl_fmap_t *Map = cl_fmap_open_memory(Lane->Memory, Lane->Length);
 
     memset(&Options, 0, sizeof(Options));
     Options.parse = ~0u;
     Options.general = CL_SCAN_GENERAL_HEURISTICS;
-    if (!Send(PG_ENGINE_READY, Count, "ClamAV"))
+    if (Map)
+    {
+        Result = cl_scanmap_callback(Map, NULL, &Name, &Scanned, Engine, &Options, NULL);
+        cl_fmap_close(Map);
+        /* ClamAV calls a file clean when it ran out of time */
+        if (Result == CL_CLEAN && GetTickCount() - Start >= MaxTime)
+            Result = CL_ETIMEOUT;
+    }
+    if (Result == CL_VIRUS && Name)
+        Send(PG_ANSWER(Lane->Number, PG_ENGINE_BAD), LevelFromName(Name), Name);
+    else
+        Send(PG_ANSWER(Lane->Number, Result == CL_CLEAN ? PG_ENGINE_CLEAN : PG_ENGINE_FAILED), 0, NULL);
+}
+
+static
+DWORD
+WINAPI
+LaneThread(LPVOID Parameter)
+{
+    LANE *Lane = Parameter;
+
+    while (WaitForSingleObject(Lane->hWork, INFINITE) == WAIT_OBJECT_0)
+        Look(Lane);
+    return 0;
+}
+
+int
+main(int argc, char **argv)
+{
+    unsigned int Count = 0, Request, Last, i;
+    int bLanes = 0, bLight = 0;
+    const char *Memory;
+    LANE *Lane;
+    size_t Size;
+    DWORD cb;
+
+    for (i = 4; i < (unsigned int)argc; i++)
+    {
+        if (!strcmp(argv[i], "lanes"))
+            bLanes = 1;
+        else if (!strcmp(argv[i], "light"))
+            bLight = 1;
+        else
+            return 1;
+    }
+    if (argc < 4)
+        return 1;
+    InitializeCriticalSection(&SendLock);
+    hInput = GetStdHandle(STD_INPUT_HANDLE);
+    hOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    Size = (size_t)_strtoui64(argv[2], NULL, 10);
+    Last = bLanes ? PG_LANES - 1 : 0;
+    if (bLanes)
+        MaxTime = MAX_TIME_LANES;
+    Memory = MapViewOfFile((HANDLE)(ULONG_PTR)_strtoui64(argv[1], NULL, 10), FILE_MAP_READ, 0, 0, Size * (Last + 1));
+    if (!Memory)
+        return 2;
+
+    Engine = LoadEngine(argv[3], bLight, &Count);
+    if (!Engine)
+        return 3;
+
+    for (i = 0; i <= Last; i++)
+    {
+        Lanes[i].Number = i;
+        Lanes[i].Memory = Memory + i * Size;
+        Lanes[i].hWork = CreateEventA(NULL, FALSE, FALSE, NULL);
+        /* ClamAV goes deep into archives inside of archives */
+        Lanes[i].hThread = CreateThread(NULL, 8 * 1024 * 1024, LaneThread, &Lanes[i],
+                                        STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+        if (!Lanes[i].hWork || !Lanes[i].hThread)
+            return 5;
+    }
+    if (!Send(PG_ANSWER(Last, PG_ENGINE_READY), Count, "ClamAV"))
         return 4;
 
-    while (ReadFile(hInput, &Length, sizeof(Length), &cb, NULL) && cb == sizeof(Length) && Length <= Size)
+    while (ReadFile(hInput, &Request, sizeof(Request), &cb, NULL) && cb == sizeof(Request) &&
+           PG_REQUEST_LANE(Request) <= Last && PG_REQUEST_SIZE(Request) <= Size)
     {
-        const char *Name = NULL;
-        unsigned long Scanned = 0;
-        cl_error_t Result = CL_EMEM;
-        DWORD Start = GetTickCount();
-        cl_fmap_t *Map = cl_fmap_open_memory(Memory, Length);
-
-        if (Map)
+        Lane = &Lanes[PG_REQUEST_LANE(Request)];
+        SetThreadPriority(Lane->hThread, (Request & PG_REQUEST_QUIET) ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_NORMAL);
+        if (PG_REQUEST_SIZE(Request))
         {
-            Result = cl_scanmap_callback(Map, NULL, &Name, &Scanned, Engine, &Options, NULL);
-            cl_fmap_close(Map);
-            /* ClamAV calls a file clean when it ran out of time */
-            if (Result == CL_CLEAN && GetTickCount() - Start >= MAX_TIME)
-                Result = CL_ETIMEOUT;
+            Lane->Length = PG_REQUEST_SIZE(Request);
+            SetEvent(Lane->hWork);
         }
-        if (Result == CL_VIRUS && Name)
-            Send(PG_ENGINE_BAD, LevelFromName(Name), Name);
-        else
-            Send(Result == CL_CLEAN ? PG_ENGINE_CLEAN : PG_ENGINE_FAILED, 0, NULL);
     }
-    return 0;
+    /* A thread may still be in the middle of something, and nobody needs it any more */
+    ExitProcess(0);
 }
