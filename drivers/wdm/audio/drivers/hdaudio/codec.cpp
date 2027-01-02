@@ -742,6 +742,7 @@ CHDACodec::FindOutputs(void)
 {
     static const UCHAR Order[] =
         { HDA_JACK_SPEAKER, HDA_JACK_LINE_OUT, HDA_JACK_HP_OUT };
+    BOOLEAN Any = FALSE;
     ULONG p, i;
 
     PAGED_CODE();
@@ -758,9 +759,16 @@ CHDACodec::FindOutputs(void)
                 HDA_DEFCFG_PORT_CONN(Widget->DefConfig) != HDA_PORT_CONN_NONE &&
                 HDA_DEFCFG_DEVICE(Widget->DefConfig) == Order[p])
             {
+                Any = TRUE;
                 AddOutput(Widget);
             }
         }
+    }
+
+    if (!Any)
+    {
+        DPRINT1("HDAUDIO: nothing but digital outputs, like in graphics chips\n");
+        return STATUS_NO_MATCH;
     }
 
     if (!m_OutputCount)

@@ -27,12 +27,21 @@ ExcludeFromSelect = *
 
 [Generic]
 %hdaudio.DeviceDesc%=hdaudio, HDAUDIO\FUNC_01
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_8086 ;the codecs inside Intel graphics
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_10DE ;NVIDIA
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_1002 ;AMD
 
 [Generic.NTAMD64]
 %hdaudio.DeviceDesc%=hdaudio, HDAUDIO\FUNC_01
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_8086 ;the codecs inside Intel graphics
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_10DE ;NVIDIA
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_1002 ;AMD
 
 [Generic.NTARM64]
 %hdaudio.DeviceDesc%=hdaudio, HDAUDIO\FUNC_01
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_8086 ;the codecs inside Intel graphics
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_10DE ;NVIDIA
+%hdaudio.DisplayDesc%=hdaudio, HDAUDIO\FUNC_01&VEN_1002 ;AMD
 
 [DestinationDirs]
 hdaudio.CopyList=10,system32\drivers
@@ -112,6 +121,7 @@ MfgName="Generic"
 ; Localizable
 DiskDescription="HD Audio Driver Disk"
 hdaudio.DeviceDesc="High Definition Audio Device"
+hdaudio.DisplayDesc="Sound over HDMI or DisplayPort (not supported yet)"
 hdaudio.Wave.szPname="HD Audio Output"
 hdaudio.Topology.szPname="HD Audio Mixer"
 hdaudio.SvcDesc="Service for High Definition Audio Codec Driver (WDM)"

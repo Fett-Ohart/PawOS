@@ -30,6 +30,9 @@ From the bottom up:
 - **Realtek.** Most laptops have one of their chips. Some need a few settings before the headset socket works. Those are in
   `PrepareRealtek` and `StartRealtek`, from what Linux knows about them.
 - **Volume** starts 14 dB below the loudest.
+- **Sound chips that only have HDMI or DisplayPort** (in graphics chips) start quietly without a sound device and are
+  called "Sound over HDMI or DisplayPort (not supported yet)" in Device Manager, instead of showing an error. A chip with
+  normal outputs we can't drive still shows one. PCs installed before this keep the old name, without the error.
 - **Not there:** digital outputs, HDMI (needs the graphics driver first), more than two channels to real speakers,
   most exceptions for single laptop models. A headset microphone that the maker left out of the chip's list can be added in
   `MissingPins` (`codec.cpp`); the ASUS TUF FX505DT is in there. Linux has thousands of those, and we'd get them with its driver through the graft

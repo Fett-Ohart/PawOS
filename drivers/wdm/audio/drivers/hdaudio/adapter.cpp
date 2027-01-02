@@ -122,6 +122,12 @@ StartDevice(
     }
 
     Status = Codec->Init(DeviceObject);
+    if (Status == STATUS_NO_MATCH)
+    {
+        /* Only HDMI or DisplayPort, which we can't play to yet. That's no failure, there's just no sound device. */
+        Status = STATUS_SUCCESS;
+        goto cleanup;
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("HDAUDIO: codec initialization failed: 0x%lx\n", Status);
