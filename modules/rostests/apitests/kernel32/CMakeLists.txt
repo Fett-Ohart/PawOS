@@ -65,10 +65,6 @@ list(APPEND SOURCE
     WriteFile.c
 )
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
-    list(APPEND SOURCE PseudoConsole.c)
-endif()
-
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)
 
