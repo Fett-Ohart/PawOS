@@ -312,6 +312,24 @@ int app_check(void)
     return 0;
 }
 
+const char *app_driver_words(const MAKERAPP *a)
+{
+    static char t[160];
+    BOOL open = FALSE;
+    int i;
+
+    for (i = 0; i < FoundCount; i++)
+    {
+        if (Found[i].vendor != a->vendor)
+            continue;
+        if (Found[i].driver == DRIVER_MAKER)
+            return "Your driver is untouched and works as normal.";
+        open |= Found[i].driver == DRIVER_OURS;
+    }
+    _snprintf(t, sizeof(t) - 1, open ? "%s's own driver isn't in use: the card runs on PawOS's open driver." : "%s's own driver isn't in use right now.", maker_name(a->vendor));
+    return t;
+}
+
 #define WM_NOTE (WM_APP + 1)
 
 static LRESULT CALLBACK check_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -328,7 +346,7 @@ int app_note(HINSTANCE inst)
     MAKERAPP *a = NULL;
     NOTIFYICONDATAW n;
     WNDCLASSW wc;
-    char title[128];
+    char title[128], text[256];
     MSG msg;
     int i;
 
@@ -356,7 +374,11 @@ int app_note(HINSTANCE inst)
     _snprintf(title, sizeof(title), APP_NOTE_HEAD, a->name);
     MultiByteToWideChar(CP_UTF8, 0, title, -1, n.szInfoTitle, ARRAYSIZE(n.szInfoTitle));
     n.szInfoTitle[ARRAYSIZE(n.szInfoTitle) - 1] = 0;
-    MultiByteToWideChar(CP_UTF8, 0, APP_NOTE, -1, n.szInfo, ARRAYSIZE(n.szInfo));
+    drivers_look();
+    _snprintf(text, sizeof(text) - 1, "%s %s", app_driver_words(a), APP_NOTE);
+    text[sizeof(text) - 1] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, n.szInfo, ARRAYSIZE(n.szInfo));
+    n.szInfo[ARRAYSIZE(n.szInfo) - 1] = 0;
     /* At logon the taskbar may still be on its way. */
     for (i = 0; i < 60 && !Shell_NotifyIconW(NIM_ADD, &n); i++)
         Sleep(1000);

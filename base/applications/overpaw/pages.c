@@ -85,14 +85,16 @@ static void app_box(MAKERAPP *a)
 {
     const char *says = a->vendor == VENDOR_AMD ? AMD_SAYS : NVIDIA_SAYS, *words;
     float x = Ui.left + 20, w = Ui.width - 40, top = Ui.y, y, h, b;
-    char on_words[256];
+    char on_words[256], off_words[400];
     int on = a->on;
     BOOL used;
 
     _snprintf(on_words, sizeof(on_words) - 1, "%s", Aside ? "Overpaw is out of the way: it changes nothing and runs nothing. The Graphics button in Control Panel opens that app now."
                                                          : "Overpaw keeps its paws off this maker's card and only looks after the other one.");
     on_words[sizeof(on_words) - 1] = 0;
-    words = a->on ? on_words : APP_OFF_WORDS;
+    _snprintf(off_words, sizeof(off_words) - 1, "%s %s", app_driver_words(a), APP_OFF_WORDS);
+    off_words[sizeof(off_words) - 1] = 0;
+    words = a->on ? on_words : off_words;
     h = 82 + draw_words(Ui.c, 0, 0, w, 14, Skin.text, words, FALSE);
     if (!a->on)
         h += 24 + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, says, FALSE) + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, APP_OFF_STAR, FALSE);

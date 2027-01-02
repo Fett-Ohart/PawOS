@@ -133,12 +133,14 @@ MAKERAPP *app_new(void);               /* looks, switches off what nobody asked 
 MAKERAPP *app_in_charge(int vendor);   /* the app the person switched on, or NULL; vendor 0: any */
 BOOL app_switch(MAKERAPP *a, BOOL on);
 void app_open(const MAKERAPP *a);
+const char *app_driver_words(const MAKERAPP *a); /* is the driver that came with the app in use? After drivers_look */
 int app_check(void);                   /* overpaw /check: once at every logon */
 int app_note(HINSTANCE inst);          /* overpaw /note: says what has just been switched off */
 
 /* The words of the box, all in one place (decided 2026-12-31). */
 #define APP_OFF_HEAD  "We switched off the extra app that came with your graphics driver"
-#define APP_OFF_WORDS "Your driver is untouched and works as normal. We did this because the app is full of ads, bloatware, tracking and privacy problems.*"
+/* After one sentence about the driver (app_driver_words). */
+#define APP_OFF_WORDS "We switched the app off because it is full of ads, bloatware, tracking and privacy problems.*"
 #define APP_OFF_STAR  "* That's our opinion, even if a great many people share it. If you still want to use it, we respect that, and Overpaw will step aside."
 /* What the app collects: only what the maker's own page says, read on 2026-12-31. Check the page before changing a word. */
 #define AMD_SAYS      "What AMD says itself: its User Experience Program collects, only if you agree, your language and country, your PC's hardware, the games you " \
@@ -149,4 +151,4 @@ int app_note(HINSTANCE inst);          /* overpaw /note: says what has just been
 #define NVIDIA_PAGE   L"https://www.nvidia.com/en-us/privacy-center/"
 /* The short note when it happens; %s is the app's name. */
 #define APP_NOTE_HEAD "%s is installed, but switched off"
-#define APP_NOTE      "Its driver works as usual. Click here to see why, and to switch the app on if you want it."
+#define APP_NOTE      "Click here to see why we switched the app off, and to turn it on if you want it."
