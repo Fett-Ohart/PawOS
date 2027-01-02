@@ -39,6 +39,7 @@ typedef struct _ENGINE
     DWORD ProcessId;
     ULONG Rules;
     ULONG Lanes;                    /* an older pawclam.exe has one */
+    BOOL OneLane;                   /* and doesn't start if it is asked for more */
     ULONGLONG Lists;                /* which rules it has or is loading, 0 if there are none */
     CRITICAL_SECTION Lock;          /* short: for the handles above and for sending requests */
     volatile LONG Ready;
@@ -172,7 +173,7 @@ StartEngine(PENGINE Engine)
         Startup.hStdInput = hInput;
         Startup.hStdOutput = hOutput;
         StringCchPrintfW(szCommand, _countof(szCommand), L"\"%s\" %Iu %lu \"%s\\Rules\"%s%s", szProgram,
-                         (SIZE_T)hView, PG_ENGINE_MEMORY, szFolder, bClam ? L" lanes" : L"", Engine->IsLight ? L" light" : L"");
+                         (SIZE_T)hView, PG_ENGINE_MEMORY, szFolder, bClam && !Engine->OneLane ? L" lanes" : L"", Engine->IsLight ? L" light" : L"");
 
         /* Fenced in before it runs its first line */
         bStarted = CreateProcessAsUserW(hToken, szProgram, szCommand, NULL, NULL, TRUE,
@@ -264,12 +265,14 @@ EngineThread(PVOID Parameter)
     PENGINE Engine = Parameter;
     PG_ENGINE_ANSWER Answer;
     HANDLE Wait[2] = { hStop, Engine->hWake };
-    DWORD cb, dwPause = 2000, dwWait;
+    DWORD cb, dwPause = 2000, dwWait, dwExit;
+    BOOL bWasReady;
     ULONG Lane;
 
     for (;;)
     {
         Engine->Lists = RulesOf(Engine);
+        bWasReady = FALSE;
         if (StartEngine(Engine))
         {
             while (ReadFile(Engine->hAnswer, &Answer, sizeof(Answer), &cb, NULL) && cb == sizeof(Answer))
@@ -281,6 +284,7 @@ EngineThread(PVOID Parameter)
                 Answer.Verdict = PG_ANSWER_VERDICT(Answer.Verdict);
                 if (Answer.Verdict == PG_ENGINE_READY)
                 {
+                    bWasReady = TRUE;
                     Engine->Rules = Answer.Level;
                     Engine->Lanes = Lane + 1;
                     SetPriorityClass(Engine->hProcess, NORMAL_PRIORITY_CLASS);
@@ -301,6 +305,13 @@ EngineThread(PVOID Parameter)
                     Lanes[Lane].Answer = Answer;
                     SetEvent(Lanes[Lane].hAnswered);
                 }
+            }
+
+            /* 1: it doesn't understand how it was called. The next try is the other way. */
+            if (!bWasReady && Engine == &Engines[CLAM] && WaitForSingleObject(Engine->hProcess, 2000) == WAIT_OBJECT_0 &&
+                GetExitCodeProcess(Engine->hProcess, &dwExit) && dwExit == 1)
+            {
+                Engine->OneLane = !Engine->OneLane;
             }
 
             EnterCriticalSection(&Engine->Lock);
