@@ -868,13 +868,21 @@ GetApplicationUserModelId(
     return APPMODEL_ERROR_NO_APPLICATION;
 }
 
-#ifdef _M_AMD64
+#if defined(_M_AMD64) || defined(_M_IX86)
 
 /*
  * Contexts with room for the wide registers. The kernel only hands out the
  * classic ones (x87 and SSE), and that is what we say: .NET and others then
  * leave the wide registers alone while they look at a stopped thread.
+ * 32-bit programs have them too: .NET 6 and later does not start without.
  */
+#ifdef _M_AMD64
+#define CONTEXT_CPU CONTEXT_AMD64
+#define CONTEXT_CLASSIC CONTEXT_FLOATING_POINT
+#else
+#define CONTEXT_CPU CONTEXT_i386
+#define CONTEXT_CLASSIC (CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS)
+#endif
 #define XSTATE_CLASSIC 3
 
 DWORD64
@@ -902,7 +910,7 @@ InitializeContext(
         return FALSE;
     }
     if ((ContextFlags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
-        ContextFlags &= ~(CONTEXT_XSTATE & ~CONTEXT_AMD64);
+        ContextFlags &= ~(CONTEXT_XSTATE & ~CONTEXT_CPU);
 
     Aligned = (PCONTEXT)(((ULONG_PTR)Buffer + 15) & ~(ULONG_PTR)15);
     ZeroMemory(Aligned, sizeof(*Aligned));
@@ -918,14 +926,15 @@ CopyContext(
     _In_ DWORD ContextFlags,
     _In_ PCONTEXT Source)
 {
-    ContextFlags &= ~CONTEXT_AMD64;
-    if (!(Destination->ContextFlags & CONTEXT_AMD64) || !(Source->ContextFlags & CONTEXT_AMD64) ||
+    ContextFlags &= ~CONTEXT_CPU;
+    if (!(Destination->ContextFlags & CONTEXT_CPU) || !(Source->ContextFlags & CONTEXT_CPU) ||
         (ContextFlags & 0x40))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
+#ifdef _M_AMD64
     if (ContextFlags & CONTEXT_CONTROL)
     {
         Destination->SegCs = Source->SegCs;
@@ -934,7 +943,7 @@ CopyContext(
         Destination->Rsp = Source->Rsp;
         Destination->Rip = Source->Rip;
     }
-    if (ContextFlags & CONTEXT_INTEGER & ~CONTEXT_AMD64)
+    if (ContextFlags & CONTEXT_INTEGER & ~CONTEXT_CPU)
     {
         Destination->Rax = Source->Rax;
         Destination->Rcx = Source->Rcx;
@@ -952,19 +961,50 @@ CopyContext(
         Destination->R14 = Source->R14;
         Destination->R15 = Source->R15;
     }
-    if (ContextFlags & CONTEXT_SEGMENTS & ~CONTEXT_AMD64)
+    if (ContextFlags & CONTEXT_SEGMENTS & ~CONTEXT_CPU)
     {
         Destination->SegDs = Source->SegDs;
         Destination->SegEs = Source->SegEs;
         Destination->SegFs = Source->SegFs;
         Destination->SegGs = Source->SegGs;
     }
-    if (ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64)
+    if (ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_CPU)
     {
         Destination->MxCsr = Source->MxCsr;
         Destination->FltSave = Source->FltSave;
     }
-    if (ContextFlags & CONTEXT_DEBUG_REGISTERS & ~CONTEXT_AMD64)
+#else
+    if (ContextFlags & CONTEXT_CONTROL)
+    {
+        Destination->SegCs = Source->SegCs;
+        Destination->SegSs = Source->SegSs;
+        Destination->EFlags = Source->EFlags;
+        Destination->Ebp = Source->Ebp;
+        Destination->Esp = Source->Esp;
+        Destination->Eip = Source->Eip;
+    }
+    if (ContextFlags & CONTEXT_INTEGER & ~CONTEXT_CPU)
+    {
+        Destination->Eax = Source->Eax;
+        Destination->Ecx = Source->Ecx;
+        Destination->Edx = Source->Edx;
+        Destination->Ebx = Source->Ebx;
+        Destination->Esi = Source->Esi;
+        Destination->Edi = Source->Edi;
+    }
+    if (ContextFlags & CONTEXT_SEGMENTS & ~CONTEXT_CPU)
+    {
+        Destination->SegDs = Source->SegDs;
+        Destination->SegEs = Source->SegEs;
+        Destination->SegFs = Source->SegFs;
+        Destination->SegGs = Source->SegGs;
+    }
+    if (ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_CPU)
+        Destination->FloatSave = Source->FloatSave;
+    if (ContextFlags & CONTEXT_EXTENDED_REGISTERS & ~CONTEXT_CPU)
+        CopyMemory(Destination->ExtendedRegisters, Source->ExtendedRegisters, sizeof(Source->ExtendedRegisters));
+#endif
+    if (ContextFlags & CONTEXT_DEBUG_REGISTERS & ~CONTEXT_CPU)
     {
         Destination->Dr0 = Source->Dr0;
         Destination->Dr1 = Source->Dr1;
@@ -973,7 +1013,7 @@ CopyContext(
         Destination->Dr6 = Source->Dr6;
         Destination->Dr7 = Source->Dr7;
     }
-    Destination->ContextFlags |= CONTEXT_AMD64 | ContextFlags;
+    Destination->ContextFlags |= CONTEXT_CPU | ContextFlags;
     return TRUE;
 }
 
@@ -983,8 +1023,8 @@ GetXStateFeaturesMask(
     _In_ PCONTEXT Context,
     _Out_ PDWORD64 FeatureMask)
 {
-    *FeatureMask = (Context->ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64) ? XSTATE_CLASSIC : 0;
-    return (Context->ContextFlags & CONTEXT_AMD64) != 0;
+    *FeatureMask = (Context->ContextFlags & CONTEXT_CLASSIC & ~CONTEXT_CPU) ? XSTATE_CLASSIC : 0;
+    return (Context->ContextFlags & CONTEXT_CPU) != 0;
 }
 
 BOOL
@@ -993,10 +1033,10 @@ SetXStateFeaturesMask(
     _Inout_ PCONTEXT Context,
     _In_ DWORD64 FeatureMask)
 {
-    if (!(Context->ContextFlags & CONTEXT_AMD64) || (FeatureMask & ~(DWORD64)XSTATE_CLASSIC))
+    if (!(Context->ContextFlags & CONTEXT_CPU) || (FeatureMask & ~(DWORD64)XSTATE_CLASSIC))
         return FALSE;
     if (FeatureMask)
-        Context->ContextFlags |= CONTEXT_FLOATING_POINT;
+        Context->ContextFlags |= CONTEXT_CLASSIC;
     return TRUE;
 }
 
@@ -1007,14 +1047,25 @@ LocateXStateFeature(
     _In_ DWORD FeatureId,
     _Out_opt_ PDWORD Length)
 {
-    if (!(Context->ContextFlags & CONTEXT_AMD64) || FeatureId > 1)
+    if (!(Context->ContextFlags & CONTEXT_CPU) || FeatureId > 1)
         return NULL;
+#ifdef _M_AMD64
     if (Length)
         *Length = FeatureId ? sizeof(Context->FltSave.XmmRegisters) : FIELD_OFFSET(XMM_SAVE_AREA32, XmmRegisters);
     return FeatureId ? (PVOID)Context->FltSave.XmmRegisters : (PVOID)&Context->FltSave;
+#else
+    {
+        /* The registers of the FXSAVE kind, as the processor stores them */
+        XMM_SAVE_AREA32 *Save = (XMM_SAVE_AREA32 *)Context->ExtendedRegisters;
+
+        if (Length)
+            *Length = FeatureId ? sizeof(Save->XmmRegisters) : FIELD_OFFSET(XMM_SAVE_AREA32, XmmRegisters);
+        return FeatureId ? (PVOID)Save->XmmRegisters : (PVOID)Save;
+    }
+#endif
 }
 
-#endif /* _M_AMD64 */
+#endif /* _M_AMD64 || _M_IX86 */
 
 /* PawOS has one group of processors */
 BOOL
