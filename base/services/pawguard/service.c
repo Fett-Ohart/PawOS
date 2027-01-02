@@ -9,7 +9,7 @@
 
 #include "pawguard.h"
 
-#define WORKERS         4
+#define WORKERS         8       /* some of them wait for ClamAV, and the others go on */
 #define MAX_ALERTS      32
 
 static WCHAR ServiceName[] = L"PawGuard";
@@ -60,6 +60,7 @@ typedef struct _BAD_FILE
 {
     PG_FINDING Finding;
     WCHAR Path[PAWGUARD_MAX_PATH];
+    BOOL bLate;                     /* it was let in before we had an answer */
 } BAD_FILE, *PBAD_FILE;
 
 static
@@ -69,7 +70,10 @@ BadFileThread(PVOID Parameter)
 {
     PBAD_FILE Bad = Parameter;
 
-    PgHandleBadFile(Bad->Path, &Bad->Finding);
+    if (Bad->bLate)
+        PgLateBad(Bad->Path, &Bad->Finding);
+    else
+        PgHandleBadFile(Bad->Path, &Bad->Finding);
     HeapFree(GetProcessHeap(), 0, Bad);
     return 0;
 }
@@ -83,10 +87,11 @@ WorkerThread(PVOID Parameter)
 {
     PAWGUARD_REQUEST Request;
     PAWGUARD_ANSWER Answer;
-    PG_SOURCE Source;
+    PG_SOURCE Source = { NULL };
     PG_FINDING Finding;
     HANDLE hDevice, hThread;
     PBAD_FILE Bad;
+    BOOL bLate;
     DWORD cb;
 
     /* Each worker needs a handle of its own, calls on one handle wait for each other */
@@ -105,22 +110,29 @@ WorkerThread(PVOID Parameter)
         Source.hFile = NULL;
         Source.hDevice = hDevice;
         Source.Id = Request.Id;
+        Request.Path[PAWGUARD_MAX_PATH - 1] = 0;
+        Source.Path = Request.Path;
+        Source.ProcessId = Request.ProcessId;
         Answer.Id = Request.Id;
         /* A driver is only compared, others wait for it. drivers.c has the engines look at it. */
         Answer.Verdict = PgScan(&Source, !Request.Driver && !PgIsEngine(Request.ProcessId), &Finding);
         if (Request.Driver && Answer.Verdict == PAWGUARD_VERDICT_CLEAN && !PgDriverMayLoad(Finding.Hash, Request.Path))
             Answer.Verdict = PAWGUARD_VERDICT_UNKNOWN;
         Answer.Status = Finding.Status;
-        DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
+        /* This fails when the driver didn't want to wait any longer */
+        bLate = !DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
 
         if (Finding.bDoubt)
             PgDoubt(Request.Path, &Finding);
+        if (bLate && !Request.Driver && Answer.Verdict != PAWGUARD_VERDICT_BAD && !PgIsEngine(Request.ProcessId))
+            PgLookLater(Request.Path, NULL);
 
         /* Not here: the file is only free once the program got its answer, and others wait */
         if (Answer.Verdict == PAWGUARD_VERDICT_BAD &&
             (Bad = HeapAlloc(GetProcessHeap(), 0, sizeof(*Bad))) != NULL)
         {
             Bad->Finding = Finding;
+            Bad->bLate = bLate;
             StringCchCopyW(Bad->Path, _countof(Bad->Path), Request.Path);
             hThread = CreateThread(NULL, 0, BadFileThread, Bad, 0, NULL);
             if (hThread)
@@ -228,6 +240,8 @@ CheckFile(PCWSTR Path, PULONG pBad)
     if (hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
     Source.hFile = hFile;
+    Source.Path = szNtPath;
+    Source.bThorough = TRUE;
     Verdict = PgScan(&Source, TRUE, &Finding);
     CloseHandle(hFile);
 
@@ -496,10 +510,12 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     InitializeCriticalSection(&AlertLock);
     InitializeCriticalSection(&SwitchLock);
     PgInitLocker();
+    PgInitKnown();
     PgInitScan();
     PgInitChecked();
     PgInitDog();
     PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", IsSmallPc()));
+    PgInitLater(hStopEvent);
     PgInitFresh(hStopEvent);
     PgInitDrivers(hStopEvent);
 
@@ -515,8 +531,10 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     {
         PgLoadWanted();
         PgLoadChecked();
+        PgSaveKnown(FALSE);
     }
 
+    PgSaveKnown(TRUE);
     PgSetDog(FALSE);
     SwitchGuard(FALSE, FALSE);
     SetState(SERVICE_STOPPED);

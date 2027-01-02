@@ -166,6 +166,15 @@ IsSystemFile(PCWSTR FriendlyPath)
 }
 
 BOOL
+PgIsSystemPath(PCWSTR NtPath)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+
+    PgFriendlyPath(NtPath, szPath, _countof(szPath));
+    return IsSystemFile(szPath);
+}
+
+BOOL
 PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
 {
     HANDLE hFile = INVALID_HANDLE_VALUE, hLocker;

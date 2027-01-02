@@ -758,10 +758,8 @@ StopProcess(ULONG ProcessId, ULONGLONG ProcessTime)
     return dwError;
 }
 
-/* All that run from this file, else it can't be locked up */
-static
 VOID
-StopProgram(PCWSTR NtPath)
+PgStopProgram(PCWSTR NtPath)
 {
     static DWORD Ids[4096];
     WCHAR szPath[PAWGUARD_MAX_PATH];
@@ -794,7 +792,7 @@ LockUpProgram(const BARK *Bark, PPAWGUARD_ITEM Item)
     PG_FINDING Finding;
     ULONG Verdict;
 
-    StopProgram(Bark->NtPath);
+    PgStopProgram(Bark->NtPath);
     Source.hFile = PgOpenNtPath(Bark->NtPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OPEN);
     if (Source.hFile == INVALID_HANDLE_VALUE)
         return GetLastError();

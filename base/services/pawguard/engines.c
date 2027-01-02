@@ -7,6 +7,10 @@
  * program of its own that can't start others and has no privileges left, and it only sees the
  * bytes we copy into memory for it. If it breaks or gets stuck, it is started again, and until
  * then the other engine and the wanted list go on alone.
+ *
+ * ClamAV is thorough and slow, a big program can take it a quarter of a minute. So it has two
+ * lanes, each with its own piece of memory: when somebody can't wait any longer, the file stays
+ * in its lane until ClamAV is done with it, and the next one takes the other lane.
  */
 
 #include "pawguard.h"
@@ -16,6 +20,8 @@
 #define SCANNER_COUNT       2       /* the engines that look for bad things */
 #define ENGINE_COUNT        3
 #define SIGNER              2       /* the one that looks at signatures. Keeps quiet otherwise. */
+#define CLAM                0
+#define YARA                1
 #define ANSWER_TIMEOUT      10000
 #define MAX_MEMORY          ((SIZE_T)3 * 1024 * 1024 * 1024)
 
@@ -32,6 +38,9 @@ typedef struct _ENGINE
     PG_ENGINE_ANSWER Answer;
     DWORD ProcessId;
     ULONG Rules;
+    ULONG Lanes;                    /* an older pawclam.exe has one */
+    ULONGLONG Lists;                /* which rules it has or is loading, 0 if there are none */
+    CRITICAL_SECTION Lock;          /* short: for the handles above and for sending requests */
     volatile LONG Ready;
 } ENGINE, *PENGINE;
 
@@ -41,10 +50,13 @@ static ENGINE Engines[ENGINE_COUNT] =
     { L"pawyara.exe", L"YARA-X", FALSE },
     { L"pawsign.exe", L"Signer", FALSE },
 };
-static HANDLE hMemory;              /* what the engines look at, they may only read it */
-static PBYTE Memory;
-static CRITICAL_SECTION AskLock;    /* one file at a time */
-static CRITICAL_SECTION StartLock;  /* one start at a time. Never taken together with AskLock: starting loads files. */
+/* What the engines look at, they may only read it. ClamAV has its own, YARA-X and the signer share one. */
+static HANDLE hLaneMemory, hSmallMemory;
+static PBYTE LaneMemory, SmallMemory;
+static PG_LANE Lanes[PG_LANES];
+static CRITICAL_SECTION LaneLock;   /* short: who has which lane */
+static CRITICAL_SECTION SmallLock;  /* one file at a time for YARA-X and the signer, they are quick */
+static CRITICAL_SECTION StartLock;  /* one start at a time. Never taken together with the others: starting loads files. */
 static WCHAR szEngines[MAX_PATH];
 static HANDLE hStop;
 static volatile LONG LessMemory;
@@ -134,7 +146,7 @@ StartEngine(PENGINE Engine)
     WCHAR szProgram[MAX_PATH], szFolder[MAX_PATH], szCommand[3 * MAX_PATH];
     PROCESS_INFORMATION Process;
     STARTUPINFOW Startup;
-    BOOL bStarted = FALSE;
+    BOOL bStarted = FALSE, bClam = Engine == &Engines[CLAM];
 
     StringCchPrintfW(szFolder, _countof(szFolder), L"%s\\%s", szEngines, Engine->Folder);
     StringCchPrintfW(szProgram, _countof(szProgram), L"%s\\%s", szFolder, Engine->Program);
@@ -152,15 +164,15 @@ StartEngine(PENGINE Engine)
         CreatePipe(&Engine->hAnswer, &hOutput, &Inherit, 0) &&
         SetHandleInformation(Engine->hRequest, HANDLE_FLAG_INHERIT, 0) &&
         SetHandleInformation(Engine->hAnswer, HANDLE_FLAG_INHERIT, 0) &&
-        DuplicateHandle(GetCurrentProcess(), hMemory, GetCurrentProcess(), &hView, FILE_MAP_READ, TRUE, 0))
+        DuplicateHandle(GetCurrentProcess(), bClam ? hLaneMemory : hSmallMemory, GetCurrentProcess(), &hView, FILE_MAP_READ, TRUE, 0))
     {
         ZeroMemory(&Startup, sizeof(Startup));
         Startup.cb = sizeof(Startup);
         Startup.dwFlags = STARTF_USESTDHANDLES;
         Startup.hStdInput = hInput;
         Startup.hStdOutput = hOutput;
-        StringCchPrintfW(szCommand, _countof(szCommand), L"\"%s\" %Iu %lu \"%s\\Rules\"%s", szProgram,
-                         (SIZE_T)hView, PG_ENGINE_MEMORY, szFolder, Engine->IsLight ? L" light" : L"");
+        StringCchPrintfW(szCommand, _countof(szCommand), L"\"%s\" %Iu %lu \"%s\\Rules\"%s%s", szProgram,
+                         (SIZE_T)hView, PG_ENGINE_MEMORY, szFolder, bClam ? L" lanes" : L"", Engine->IsLight ? L" light" : L"");
 
         /* Fenced in before it runs its first line */
         bStarted = CreateProcessAsUserW(hToken, szProgram, szCommand, NULL, NULL, TRUE,
@@ -187,6 +199,62 @@ StartEngine(PENGINE Engine)
     return bStarted;
 }
 
+/* Tells one set of rules from another: names, sizes and times of the files. 0 without any. */
+static
+ULONGLONG
+RulesOf(PENGINE Engine)
+{
+    WCHAR szPath[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    ULONGLONG Id = 0, One;
+    HANDLE hFind;
+    PCWSTR Dot, c;
+
+    StringCchPrintfW(szPath, _countof(szPath), L"%s\\%s\\Rules\\*", szEngines, Engine->Folder);
+    hFind = FindFirstFileW(szPath, &Find);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return 0;
+    do
+    {
+        /* Only what an engine loads: ClamAV's lists and ours. The updater keeps notes of its own there. */
+        Dot = wcsrchr(Find.cFileName, '.');
+        if ((Find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !Dot || !_wcsicmp(Dot, L".dat") ||
+            !_wcsicmp(Dot, L".new") || !_wcsicmp(Dot, L".sign"))
+        {
+            continue;
+        }
+        One = 0xCBF29CE484222325ULL;
+        for (c = Find.cFileName; *c; c++)
+            One = (One ^ towlower(*c)) * 0x100000001B3ULL;
+        One = (One ^ Find.nFileSizeLow) * 0x100000001B3ULL;
+        One = (One ^ Find.ftLastWriteTime.dwLowDateTime) * 0x100000001B3ULL;
+        One = (One ^ Find.ftLastWriteTime.dwHighDateTime) * 0x100000001B3ULL;
+        Id += One;              /* in whatever order the files come */
+    }
+    while (FindNextFileW(hFind, &Find));
+    FindClose(hFind);
+    return Id && Engine->CanBeLight && LessMemory ? Id ^ 1 : Id;
+}
+
+/* Everybody who waits for this engine hears that there is no answer. Engine->Lock is held. */
+static
+VOID
+LetGo(PENGINE Engine)
+{
+    ULONG i;
+
+    if (Engine == &Engines[CLAM])
+    {
+        for (i = 0; i < PG_LANES; i++)
+        {
+            Lanes[i].Answer.Verdict = PG_ENGINE_GONE;
+            SetEvent(Lanes[i].hAnswered);
+        }
+    }
+    Engine->Answer.Verdict = PG_ENGINE_GONE;
+    SetEvent(Engine->hAnswered);
+}
+
 /* Reads what the engine says, and starts it again when it is gone */
 static
 DWORD
@@ -197,9 +265,11 @@ EngineThread(PVOID Parameter)
     PG_ENGINE_ANSWER Answer;
     HANDLE Wait[2] = { hStop, Engine->hWake };
     DWORD cb, dwPause = 2000, dwWait;
+    ULONG Lane;
 
     for (;;)
     {
+        Engine->Lists = RulesOf(Engine);
         if (StartEngine(Engine))
         {
             while (ReadFile(Engine->hAnswer, &Answer, sizeof(Answer), &cb, NULL) && cb == sizeof(Answer))
@@ -207,9 +277,12 @@ EngineThread(PVOID Parameter)
                 Answer.Name[sizeof(Answer.Name) - 1] = 0;
                 if (Engine->CanBeLight && Engine->IsLight != (LessMemory != 0))
                     break;          /* the switch moved while it was loading */
+                Lane = PG_ANSWER_LANE(Answer.Verdict);
+                Answer.Verdict = PG_ANSWER_VERDICT(Answer.Verdict);
                 if (Answer.Verdict == PG_ENGINE_READY)
                 {
                     Engine->Rules = Answer.Level;
+                    Engine->Lanes = Lane + 1;
                     SetPriorityClass(Engine->hProcess, NORMAL_PRIORITY_CLASS);
                     if (Engine != &Engines[SIGNER])
                         InterlockedIncrement(&Turn);
@@ -218,20 +291,22 @@ EngineThread(PVOID Parameter)
                         InterlockedIncrement(&Turn);
                     dwPause = 2000;
                 }
-                else
+                else if (Engine != &Engines[CLAM])
                 {
                     Engine->Answer = Answer;
                     SetEvent(Engine->hAnswered);
                 }
+                else if (Lane < PG_LANES)
+                {
+                    Lanes[Lane].Answer = Answer;
+                    SetEvent(Lanes[Lane].hAnswered);
+                }
             }
 
-            /* Whoever is asking right now gets no answer from this one */
-            InterlockedExchange(&Engine->Ready, FALSE);
-            Engine->Answer.Verdict = PG_ENGINE_FAILED;
-            SetEvent(Engine->hAnswered);
-            EnterCriticalSection(&AskLock);
+            EnterCriticalSection(&Engine->Lock);
             StopEngine(Engine);
-            LeaveCriticalSection(&AskLock);
+            LetGo(Engine);
+            LeaveCriticalSection(&Engine->Lock);
         }
 
         /* Longer and longer pauses, up to ten minutes, for one that doesn't want to start */
@@ -299,6 +374,18 @@ PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWO
     return dwResult;
 }
 
+/* Its thread sees the end and starts a new one */
+static
+VOID
+EndEngine(PENGINE Engine)
+{
+    EnterCriticalSection(&Engine->Lock);
+    InterlockedExchange(&Engine->Ready, FALSE);
+    if (Engine->hProcess)
+        TerminateProcess(Engine->hProcess, 1);
+    LeaveCriticalSection(&Engine->Lock);
+}
+
 /* Its rules are new: its thread sees the end and starts it again. If it isn't running, because
    there were no rules yet, the thread stops waiting. */
 VOID
@@ -306,17 +393,13 @@ PgReloadEngine(PCWSTR Folder)
 {
     ULONG i;
 
-    EnterCriticalSection(&AskLock);
     for (i = 0; i < ENGINE_COUNT; i++)
     {
         if (lstrcmpiW(Engines[i].Folder, Folder))
             continue;
-        InterlockedExchange(&Engines[i].Ready, FALSE);
-        if (Engines[i].hProcess)
-            TerminateProcess(Engines[i].hProcess, 1);
+        EndEngine(&Engines[i]);
         SetEvent(Engines[i].hWake);
     }
-    LeaveCriticalSection(&AskLock);
 }
 
 VOID
@@ -327,16 +410,28 @@ PgInitEngines(HANDLE hStopEvent, BOOL bLessMemory)
 
     hStop = hStopEvent;
     LessMemory = bLessMemory;
-    InitializeCriticalSection(&AskLock);
+    InitializeCriticalSection(&LaneLock);
+    InitializeCriticalSection(&SmallLock);
     InitializeCriticalSection(&StartLock);
+    for (i = 0; i < ENGINE_COUNT; i++)
+        InitializeCriticalSection(&Engines[i].Lock);
     GetWindowsDirectoryW(szEngines, _countof(szEngines));
     StringCchCatW(szEngines, _countof(szEngines), L"\\PawGuard\\Engines");
 
-    hMemory = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, PG_ENGINE_MEMORY, NULL);
-    if (hMemory)
-        Memory = MapViewOfFile(hMemory, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-    if (!Memory)
+    hLaneMemory = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, PG_LANES * PG_ENGINE_MEMORY, NULL);
+    if (hLaneMemory)
+        LaneMemory = MapViewOfFile(hLaneMemory, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    hSmallMemory = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, PG_ENGINE_MEMORY, NULL);
+    if (hSmallMemory)
+        SmallMemory = MapViewOfFile(hSmallMemory, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!LaneMemory || !SmallMemory)
         return;
+    for (i = 0; i < PG_LANES; i++)
+    {
+        Lanes[i].Number = i;
+        Lanes[i].hAnswered = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Lanes[i].Memory = LaneMemory + i * PG_ENGINE_MEMORY;
+    }
 
     /* The engines inherit this: one that crashes just ends, without a message that waits for a click */
     SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -345,6 +440,7 @@ PgInitEngines(HANDLE hStopEvent, BOOL bLessMemory)
     {
         Engines[i].hAnswered = CreateEventW(NULL, FALSE, FALSE, NULL);
         Engines[i].hWake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Engines[i].Lists = RulesOf(&Engines[i]);        /* known before anybody asks */
         hThread = CreateThread(NULL, 0, EngineThread, &Engines[i], 0, NULL);
         if (hThread)
             CloseHandle(hThread);
@@ -379,47 +475,35 @@ PgSetLessMemory(BOOL bLess)
 
     if (InterlockedExchange(&LessMemory, bLess ? 1 : 0) == (bLess ? 1 : 0))
         return;
-    EnterCriticalSection(&AskLock);
     for (i = 0; i < ENGINE_COUNT; i++)
     {
-        if (!Engines[i].CanBeLight || !Engines[i].hProcess)
-            continue;
-        InterlockedExchange(&Engines[i].Ready, FALSE);
-        TerminateProcess(Engines[i].hProcess, 1);
+        if (Engines[i].CanBeLight)
+            EndEngine(&Engines[i]);
     }
-    LeaveCriticalSection(&AskLock);
 }
 
 /* What the engines use right now, in MB. *pLoading: one of them is still reading its rules. */
 ULONG
 PgEngineMemory(PBOOL pLoading)
 {
-    static ULONG LastMemory;
-    static BOOL bLastLoading;
     PROCESS_MEMORY_COUNTERS Counters;
     SIZE_T Bytes = 0;
     ULONG i;
 
-    /* The window asks every second. It gets the last answer while a file is being looked at. */
-    if (!TryEnterCriticalSection(&AskLock))
-    {
-        *pLoading = bLastLoading;
-        return LastMemory;
-    }
     *pLoading = FALSE;
     for (i = 0; i < ENGINE_COUNT; i++)
     {
-        if (!Engines[i].hProcess)
-            continue;
-        if (GetProcessMemoryInfo(Engines[i].hProcess, &Counters, sizeof(Counters)))
-            Bytes += Counters.PagefileUsage;
-        if (!Engines[i].Ready)
-            *pLoading = TRUE;
+        EnterCriticalSection(&Engines[i].Lock);
+        if (Engines[i].hProcess)
+        {
+            if (GetProcessMemoryInfo(Engines[i].hProcess, &Counters, sizeof(Counters)))
+                Bytes += Counters.PagefileUsage;
+            if (!Engines[i].Ready)
+                *pLoading = TRUE;
+        }
+        LeaveCriticalSection(&Engines[i].Lock);
     }
-    bLastLoading = *pLoading;
-    LastMemory = (ULONG)(Bytes / (1024 * 1024));
-    LeaveCriticalSection(&AskLock);
-    return LastMemory;
+    return (ULONG)(Bytes / (1024 * 1024));
 }
 
 ULONG
@@ -441,67 +525,227 @@ PgEngineRules(VOID)
     return Count;
 }
 
-/* Returns the memory to copy a file into, or NULL if no engine is ready. PgEndAsk gives it back. */
-PBYTE
-PgBeginAsk(VOID)
+/* Which rules there are, whether they are loaded yet or not */
+ULONGLONG
+PgLists(VOID)
 {
-    EnterCriticalSection(&AskLock);
-    if (Engines[0].Ready || Engines[1].Ready)
-        return Memory;
-    LeaveCriticalSection(&AskLock);
-    return NULL;
+    return Engines[CLAM].Lists * 3 + Engines[YARA].Lists;
+}
+
+BOOL
+PgHasBigList(VOID)
+{
+    return Engines[CLAM].Lists != 0;
+}
+
+BOOL
+PgEnginesReady(VOID)
+{
+    return Engines[YARA].Ready && (Engines[CLAM].Ready || !PgHasBigList());
+}
+
+/* LANES **********************************************************************/
+
+/* Waits up to dwWait ms for a free lane, or for the one that has the same file already: then the
+   result is NULL and *pSame is TRUE. bQuiet: nobody is waiting, so the other lane has to be free, too.
+   Without bPatient it gives up at once if all lanes are taken by files that take long. */
+PPG_LANE
+PgTakeLane(const BYTE *Hash, DWORD dwWait, BOOL bQuiet, BOOL bPatient, PBOOL pSame)
+{
+    DWORD Start = GetTickCount();
+    PPG_LANE Free, Same;
+    ULONG i, Count, Late;
+
+    *pSame = FALSE;
+    if (!LaneMemory || !SmallMemory)
+        return NULL;
+    for (;;)
+    {
+        Free = Same = NULL;
+        EnterCriticalSection(&LaneLock);
+        for (i = 0, Count = Late = 0; i < PG_LANES; i++)
+        {
+            if (Lanes[i].bTaken && (Lanes[i].bLate || Lanes[i].bQuiet))
+                Late++;
+            if (Lanes[i].bTaken && !memcmp(Lanes[i].Finding.Hash, Hash, PG_HASH_SIZE))
+                Same = &Lanes[i];
+            /* Without lanes of its own, ClamAV can only work in the first one */
+            if (!Lanes[i].bTaken && (i == 0 || !Engines[CLAM].Ready || Engines[CLAM].Lanes > i))
+            {
+                Free = &Lanes[i];
+                Count++;
+            }
+        }
+        if (Same)
+        {
+            *pSame = TRUE;
+            if (Same->bLate)
+                Same = NULL;        /* whoever started with it has given up waiting, too */
+            Free = NULL;
+        }
+        else if (*pSame)
+        {
+            Free = NULL;            /* it is done */
+        }
+        else if (Free && bQuiet && Count < PG_LANES && Engines[CLAM].Lanes > 1)
+        {
+            Free = NULL;
+        }
+        if (Free)
+        {
+            Free->bTaken = TRUE;
+            Free->bLate = FALSE;
+            Free->bQuiet = bQuiet;
+            ZeroMemory(&Free->Finding, sizeof(Free->Finding));
+            CopyMemory(Free->Finding.Hash, Hash, PG_HASH_SIZE);
+            Free->Path[0] = 0;
+        }
+        LeaveCriticalSection(&LaneLock);
+
+        /* Those that take long are in all of them. No use waiting for that. */
+        if (!Free && !*pSame && Late && Late + Count >= min(Engines[CLAM].Lanes, PG_LANES) && !bPatient)
+            return NULL;
+        if (Free || (*pSame && !Same) || GetTickCount() - Start >= dwWait)
+            return Free;
+        Sleep(20);
+    }
 }
 
 VOID
-PgEndAsk(VOID)
+PgLeaveLane(PPG_LANE Lane)
 {
-    LeaveCriticalSection(&AskLock);
+    EnterCriticalSection(&LaneLock);
+    Lane->bTaken = FALSE;
+    LeaveCriticalSection(&LaneLock);
 }
 
-/* Returns TRUE if at least one engine says the bytes in the memory are bad.
-   *pAllAnswered is FALSE if one of the ready engines had no real answer. */
-BOOL
-PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered)
+/* From now on nobody waits for it, so it only gets what others leave over */
+VOID
+PgMakeLaneLate(PPG_LANE Lane)
 {
-    BOOL Asked[SCANNER_COUNT], bBad = FALSE;
-    PENGINE Engine;
-    ULONG i;
+    PENGINE Clam = &Engines[CLAM];
+    ULONG Request = PG_REQUEST(Lane->Number, 0) | PG_REQUEST_QUIET;
     DWORD cb;
 
-    *pAllAnswered = TRUE;
+    EnterCriticalSection(&LaneLock);
+    Lane->bLate = TRUE;
+    Lane->bQuiet = TRUE;
+    LeaveCriticalSection(&LaneLock);
 
-    /* All at once, then wait for all */
-    for (i = 0; i < SCANNER_COUNT; i++)
+    EnterCriticalSection(&Clam->Lock);
+    if (Clam->Ready && Clam->Lanes > 1)
+        WriteFile(Clam->hRequest, &Request, sizeof(Request), &cb, NULL);
+    LeaveCriticalSection(&Clam->Lock);
+}
+
+static
+BOOL
+Send(PENGINE Engine, HANDLE hAnswered, PPG_ENGINE_ANSWER Answer, ULONG Request)
+{
+    BOOL bSent;
+    DWORD cb;
+
+    EnterCriticalSection(&Engine->Lock);
+    ResetEvent(hAnswered);
+    Answer->Verdict = PG_ENGINE_GONE;
+    bSent = Engine->Ready && WriteFile(Engine->hRequest, &Request, sizeof(Request), &cb, NULL);
+    LeaveCriticalSection(&Engine->Lock);
+    return bSent;
+}
+
+/* Engine is YARA-X or the signer, SmallLock is held, and the question is in SmallMemory */
+static
+VOID
+AskSmall(PENGINE Engine, ULONG Size)
+{
+    if (!Send(Engine, Engine->hAnswered, &Engine->Answer, Size))
+        return;
+    if (WaitForSingleObject(Engine->hAnswered, ANSWER_TIMEOUT) != WAIT_OBJECT_0)
     {
-        Engine = &Engines[i];
-        ResetEvent(Engine->hAnswered);
-        Engine->Answer.Verdict = PG_ENGINE_FAILED;
-        Asked[i] = Engine->Ready && WriteFile(Engine->hRequest, &Size, sizeof(Size), &cb, NULL);
+        Engine->Answer.Verdict = PG_ENGINE_GONE;
+        EndEngine(Engine);
     }
-    for (i = 0; i < SCANNER_COUNT; i++)
+}
+
+/* Gives the first Size bytes of the lane to YARA-X alone */
+VOID
+PgAskSecond(PPG_LANE Lane, ULONG Size)
+{
+    EnterCriticalSection(&SmallLock);
+    if (Engines[YARA].Ready)
     {
-        Engine = &Engines[i];
-        if (!Asked[i])
-            continue;
-        if (WaitForSingleObject(Engine->hAnswered, ANSWER_TIMEOUT) != WAIT_OBJECT_0)
-        {
-            /* Stuck. Its thread sees the end and starts a new one. */
-            InterlockedExchange(&Engine->Ready, FALSE);
-            TerminateProcess(Engine->hProcess, 1);
-            *pAllAnswered = FALSE;
-            continue;
-        }
-        if (Engine->Answer.Verdict == PG_ENGINE_FAILED)
-            *pAllAnswered = FALSE;
-        if (Engine->Answer.Verdict == PG_ENGINE_BAD && (!bBad || Engine->Answer.Level > Finding->Level))
-        {
-            bBad = TRUE;
-            Finding->Level = min(Engine->Answer.Level, PAWGUARD_LEVEL_SEVERE);
-            MultiByteToWideChar(CP_UTF8, 0, Engine->Answer.Name, -1, Finding->Name, _countof(Finding->Name));
-            Finding->Name[_countof(Finding->Name) - 1] = 0;
-        }
+        CopyMemory(SmallMemory, Lane->Memory, Size);
+        AskSmall(&Engines[YARA], Size);
+        Lane->Second = Engines[YARA].Answer;
     }
-    return bBad;
+    else
+    {
+        Lane->Second.Verdict = PG_ENGINE_GONE;
+    }
+    LeaveCriticalSection(&SmallLock);
+}
+
+/* And to both engines. YARA-X has answered when this returns. */
+VOID
+PgAskLane(PPG_LANE Lane, ULONG Size)
+{
+    Lane->Lists = PgLists();
+    Lane->bWeak = !PgHasBigList();
+    Lane->bAsked = Send(&Engines[CLAM], Lane->hAnswered, &Lane->Answer,
+                        PG_REQUEST(Lane->Number, Size) | (Lane->bQuiet && Engines[CLAM].Lanes > 1 ? PG_REQUEST_QUIET : 0));
+    PgAskSecond(Lane, Size);
+}
+
+/* FALSE: ClamAV isn't done yet */
+BOOL
+PgWaitLane(PPG_LANE Lane, DWORD dwWait)
+{
+    if (!Lane->bAsked)
+        return TRUE;
+    if (WaitForSingleObject(Lane->hAnswered, dwWait) != WAIT_OBJECT_0)
+        return FALSE;
+    Lane->bAsked = FALSE;
+    return TRUE;
+}
+
+/* It should have given up by itself long ago */
+VOID
+PgBreakLane(PPG_LANE Lane)
+{
+    EndEngine(&Engines[CLAM]);
+    WaitForSingleObject(Lane->hAnswered, INFINITE);
+    Lane->bAsked = FALSE;
+}
+
+static
+BOOL
+TakeAnswer(const PG_ENGINE_ANSWER *Answer, PPG_FINDING Finding, BOOL bBad)
+{
+    if (Answer->Verdict != PG_ENGINE_BAD)
+        return bBad;
+    if (!bBad || Answer->Level > Finding->Level)
+    {
+        Finding->Level = min(Answer->Level, PAWGUARD_LEVEL_SEVERE);
+        MultiByteToWideChar(CP_UTF8, 0, Answer->Name, -1, Finding->Name, _countof(Finding->Name));
+        Finding->Name[_countof(Finding->Name) - 1] = 0;
+    }
+    return TRUE;
+}
+
+/* What both said together, once PgWaitLane says that they are done */
+ULONG
+PgLaneResult(PPG_LANE Lane)
+{
+    BOOL bBad;
+
+    bBad = TakeAnswer(&Lane->Answer, &Lane->Finding, FALSE);
+    if (TakeAnswer(&Lane->Second, &Lane->Finding, bBad))
+        return PG_LANE_BAD;
+    if (Lane->Second.Verdict == PG_ENGINE_GONE || (!Lane->bWeak && Lane->Answer.Verdict == PG_ENGINE_GONE))
+        return PG_LANE_UNKNOWN;
+    if (Lane->Second.Verdict == PG_ENGINE_FAILED || Lane->Answer.Verdict == PG_ENGINE_FAILED)
+        return PG_LANE_SLOW;
+    return PG_LANE_CLEAN;
 }
 
 /* The same way to a third program, one that reads signatures. See signer/sign.h */
@@ -510,29 +754,17 @@ PgAskSigner(const VOID *Question, ULONG cb)
 {
     PENGINE Engine = &Engines[SIGNER];
     LONG Maker = -1;
-    DWORD cbWritten;
 
-    if (!Memory || cb > PG_ENGINE_MEMORY)
+    if (!SmallMemory || cb > PG_ENGINE_MEMORY)
         return -1;
-    EnterCriticalSection(&AskLock);
-    ResetEvent(Engine->hAnswered);
-    Engine->Answer.Verdict = PG_ENGINE_FAILED;
+    EnterCriticalSection(&SmallLock);
     if (Engine->Ready)
     {
-        CopyMemory(Memory, Question, cb);
-        if (WriteFile(Engine->hRequest, &cb, sizeof(cb), &cbWritten, NULL))
-        {
-            if (WaitForSingleObject(Engine->hAnswered, ANSWER_TIMEOUT) != WAIT_OBJECT_0)
-            {
-                InterlockedExchange(&Engine->Ready, FALSE);
-                TerminateProcess(Engine->hProcess, 1);
-            }
-            else if (Engine->Answer.Verdict == PG_ENGINE_CLEAN)
-            {
-                Maker = (LONG)Engine->Answer.Level;
-            }
-        }
+        CopyMemory(SmallMemory, Question, cb);
+        AskSmall(Engine, cb);
+        if (Engine->Answer.Verdict == PG_ENGINE_CLEAN)
+            Maker = (LONG)Engine->Answer.Level;
     }
-    LeaveCriticalSection(&AskLock);
+    LeaveCriticalSection(&SmallLock);
     return Maker;
 }
