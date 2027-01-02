@@ -420,6 +420,11 @@ BOOL DeleteFolder(LPTSTR Directory)
     DWORD dwAttribs;
     TCHAR szFullPath[MAX_PATH];
 
+    /* A junction or link to a folder: only the link goes, never what is behind it */
+    dwAttribs = GetFileAttributes(Directory);
+    if (dwAttribs != INVALID_FILE_ATTRIBUTES && (dwAttribs & FILE_ATTRIBUTE_REPARSE_POINT))
+        return RemoveDirectory(Directory);
+
     _tcscpy(szFullPath, Directory);
     pFileName = &szFullPath[_tcslen(szFullPath)];
     /*

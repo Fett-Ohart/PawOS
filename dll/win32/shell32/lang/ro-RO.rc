@@ -840,6 +840,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Sigur trimiteţi folderul '%1' cu tot conţinutul său la Coşul de reciclare?"
     IDS_TRASHMULTIPLE_TEXT "Sigur trimiteţi %1 elemente la Coşul de reciclare?"
     IDS_CANTTRASH_TEXT "Elementul '%1' nu poate fi aruncat la reciclare. Doriţi să-l ştergeţi definitiv?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Acest folder deja conţine un fişier numit '%1'.\n\nDoriţi să îl înlocuiţi"
     IDS_OVERWRITEFILE_CAPTION "Confirmarea înlocuire fişier"
     IDS_OVERWRITEFOLDER_TEXT "Acest folder deja conține un sub-folder cu numele '%1'.\n\nDacă fişierele din folderul de destinaţie au acelaşi nume ca cele din\nfolderul selectat, ele vor fi înlocuite. Sigur doriţi să copiaţi sau\nsă mutaţi folderul?"

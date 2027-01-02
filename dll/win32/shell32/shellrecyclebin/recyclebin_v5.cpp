@@ -69,7 +69,13 @@ IntDeleteRecursive(
         if (!SetFileAttributesW(FullName, FileAttributes & ~RemovableAttributes))
             goto cleanup;
     }
-    if (FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+    if ((FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        /* A junction or link to a folder: only the link goes, never what is behind it */
+        if (!RemoveDirectoryW(FullName))
+            goto cleanup;
+    }
+    else if (FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
     {
         /* Prepare file specification */
         dwLength = wcslen(FullName);

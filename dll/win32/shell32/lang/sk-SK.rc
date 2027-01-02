@@ -832,6 +832,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Naozaj chcete odoslať '%1' a všetko čo obsahuje do koša?"
     IDS_TRASHMULTIPLE_TEXT "Naozaj chcete odoslať tieto %1 položky do koša?"
     IDS_CANTTRASH_TEXT "Položka '%1' nemôže byť odoslaná do koša. Chcete ju namiesto toho vymazať?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Tento priečinok už obsahuje súbor s názvom '%1'.\n\nChcete ho nahradiť?"
     IDS_OVERWRITEFILE_CAPTION "Potvrdenie prepísania súboru"
     IDS_OVERWRITEFOLDER_TEXT "Tento priečinok už obsahuje priečinok s názvom '%1'.\n\nAk budú mať súbory v cieľovom priečinku rovnaké názvy ako súbory\nvo vybranom priečinku, tak budú nahradené. Stále chcete presunúť\nalebo skopírovať priečinok?"

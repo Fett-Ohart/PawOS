@@ -841,6 +841,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Czy na pewno chcesz umieścić folder '%1' i całą jego zawartość w koszu"
     IDS_TRASHMULTIPLE_TEXT "Elementów: %1 - czy na pewno chcesz je umieścić w Koszu?"
     IDS_CANTTRASH_TEXT "Nie można przenieść elementu '%1' do Kosza. Czy chcesz go zamiast tego usunąć?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Ten folder zawiera już plik o nazwie '%1'.\n\nCzy chcesz go zastąpić?"
     IDS_OVERWRITEFILE_CAPTION "Potwierdź zastąpienie pliku"
     IDS_OVERWRITEFOLDER_TEXT "Ten folder zawiera już katalog o nazwie '%1'.\n\nJeżeli w docelowym folderze wystąpią pliki o takich samych nazwach jak\nw wybranym folderze, to zostaną one zastąpione. Czy chcesz mimo to przenieść\nlub skopiować folder?"

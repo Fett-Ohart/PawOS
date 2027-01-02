@@ -837,6 +837,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Ziur zaude '%1' elementu hau eta bere edukiak zakarrontzira bota nahi dituzula?"
     IDS_TRASHMULTIPLE_TEXT "Ziur zaude '%1' elementu hauek zakarrontzira bota nahi dituzula?"
     IDS_CANTTRASH_TEXT "Ez da posible '%1' Zakarontzira botatzeko. Behin betiko ezabatu nahi duzula?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Karpeta hau fitxategi bat '%1' izena dauka.\n\nLehendik dagoen fitxategia ordeztu nahi duzu?"
     IDS_OVERWRITEFILE_CAPTION "Fitxategi ordezkapena berretsi"
     IDS_OVERWRITEFOLDER_TEXT "Karpeta honek '%1' izeneko karpeta dauka ere.\n\nLehendik dagoen karpetako fitxategiek mugitzen edo\nkopiatzen ari zaren karpetako fitxategien izen bera badute,\nordezkatuko dira. Karpeta mugitu edo kopiatu nahi duzu?"

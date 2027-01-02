@@ -829,6 +829,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "'%1'とそれに含まれるものすべてをごみ箱に送ってもよろしいですか?"
     IDS_TRASHMULTIPLE_TEXT "%1 個の項目をごみ箱に送ってもよろしいですか?"
     IDS_CANTTRASH_TEXT "項目 '%1' はごみ箱に送れません。 代わりに削除してもよろしいですか?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "このフォルダには既にファイル'%1'が含まれています。\n\n置き換えてもよろしいですか?"
     IDS_OVERWRITEFILE_CAPTION "ファイル上書きの確認"
     IDS_OVERWRITEFOLDER_TEXT "このフォルダには既にフォルダ'%1'が含まれています。\n\nディレクトリフォルダ内のファイル名が選択されたフォルダ内のファイル名\nと同じ時は置き換えられます。それでも、フォルダを移動または\nコピーしますか?"

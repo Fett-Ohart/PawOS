@@ -842,6 +842,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT """%1"" ögesini ve onun tüm içeriğini Geri Dönüşüm Kutusu'na göndermek istediğinizden emin misiniz?"
     IDS_TRASHMULTIPLE_TEXT "Bu %1 ögeyi Geri Dönüşüm Kutusu'na göndermek istediğinizden emin misiniz?"
     IDS_CANTTRASH_TEXT """%1"" ögesi Geri Dönüşüm Kutusu'na gönderilemiyor. Onu kalıcı olarak silmek ister misiniz?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Bu dizin zaten ""%1"" adlı bir dosya içeriyor.\n\nOnu yenisiyle değiştirmek ister misiniz?"
     IDS_OVERWRITEFILE_CAPTION "Dosya Üzerine Yazmayı Onayla"
     IDS_OVERWRITEFOLDER_TEXT "Bu dizin zaten ""%1"" adlı bir dizin içeriyor.\n\nHedef dizinindeki dosyalar, seçili dizindeki dosyalarla aynı adlı ise, onlar yenileriyle değiştirilecektir. Dizini taşımak veya kopyalamak istiyor musunuz?"

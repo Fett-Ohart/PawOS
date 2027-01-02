@@ -839,6 +839,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Kas kindlasti soovid eemaldada kausta '%1' ja teiseldada kogu selle sisu prügikasti?"
     IDS_TRASHMULTIPLE_TEXT "Kas kindlasti soovid saata need %1 üksust prügikasti?"
     IDS_CANTTRASH_TEXT "Üksust '%1' ei saa teiseldada prügikasti. Kas soovid need kustutada?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "See kaust sisaldab juba faili nimega '%1'.\n\nKas soovid asendada olemasoleva faili?"
     IDS_OVERWRITEFILE_CAPTION "Kinnita faili ülekirjutamine"
     IDS_OVERWRITEFOLDER_TEXT "See kaust sisaldab juba kausta nimega '%1'.\n\nKui olemasoleva kausta failidel on sama nimi nagu teiseldatava või kopeeritava kausta failidel, siis need asendatakse. Kas soovid kausta ikkagi teiseldada või kopeerida?"

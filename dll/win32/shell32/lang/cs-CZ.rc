@@ -840,6 +840,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Opravdu chcete přesunout složku '%1' a všechen její obsah do Koše?"
     IDS_TRASHMULTIPLE_TEXT "Opravdu chcete přesunout těchto %1 položek do Koše?"
     IDS_CANTTRASH_TEXT "Položka '%1' nemůže být přesunuta do Koše. Chcete ji místo toho smazat?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Tato složka již obsahuje soubor s názvem '%1'.\n\nChcete jej přepsat?"
     IDS_OVERWRITEFILE_CAPTION "Potvrdit přepsání souboru"
     IDS_OVERWRITEFOLDER_TEXT "Tato složka již obsahuje složku s názvem '%1'.\n\nPokud mají soubory v cílové složce stejné názvy jako soubory ve zvolené\nsložce, budou přepsány. Opravdu chcete přesunout nebo zkopírovat tuto složku?"

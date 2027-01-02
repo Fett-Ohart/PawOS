@@ -839,6 +839,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "A jeni i sigurt që ju dëshironi të dërgoni '%1' dhe tërë përmbajtjen e saj në Plehra?"
     IDS_TRASHMULTIPLE_TEXT "A jeni i sigurt që ju dëshironi të dërgoni këto %1 artikuj në Plehra?"
     IDS_CANTTRASH_TEXT "Pika '%1' nuk mund të dërgohet në Plehra. A doni të fshini atë në vend?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Kjo dosje tashmë përmban një dokument të quajtur '% '.\n\nA doni ta zëvendësoni atë?"
     IDS_OVERWRITEFILE_CAPTION "Konfirmo mbishkrim dokumenti"
     IDS_OVERWRITEFOLDER_TEXT "Kjo dosje tashmë përmban një dosje me emrin '%1'.\n\nNëse dosjet në dosjen e destinacionit kanë emër të njëjtë me dokumentet në dosje\npërzgjedh ata që do të zëvendësohen. A doni ende të hyni ose kopjoni\nkëtë dosje?"

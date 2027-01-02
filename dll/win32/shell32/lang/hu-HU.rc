@@ -831,6 +831,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Biztosan lomtárba akarja dobni a(z) '%1' mappát és a teljes tartalmát?"
     IDS_TRASHMULTIPLE_TEXT "Biztosan lomtárba akarja dobni ezt a(z) %1 elemet?"
     IDS_CANTTRASH_TEXT "Az elemet ('%1') nem lehet a lomtárba helyezni. Szeretné helyette törölni?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Ebben a mappában már van egy '%1' nevű fájl.\n\nSzeretné lecserélni?"
     IDS_OVERWRITEFILE_CAPTION "Állomány felülírás megerősítése"
     IDS_OVERWRITEFOLDER_TEXT "Ebben a mappában már van egy '%1' nevű mappa.\n\nHa a célmappában lévő fájlok nevei megegyeznek a forrásmappában lévőkkel,\n\nakkor azok felülíródnak. Biztosan szeretné mozgatni / másolni a mappát?"

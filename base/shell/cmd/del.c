@@ -331,6 +331,8 @@ ProcessDirectory(LPTSTR FileName, DWORD* dwFlags, DWORD dwAttrFlags)
             do
             {
                 if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                        /* "del /s" stays out of junctions and links to folders */
+                        (f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
                         !_tcscmp(f.cFileName, _T(".")) ||
                         !_tcscmp(f.cFileName, _T("..")))
                     continue;

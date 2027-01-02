@@ -841,6 +841,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "¿Confirma que desea enviar '%1' y todo su contenido a la Papelera?"
     IDS_TRASHMULTIPLE_TEXT "¿Confirma que desea enviar %1 elementos a la Papelera?"
     IDS_CANTTRASH_TEXT "El elemento '%1' no se puede enviar a la Papelera. ¿Desea borrarlo definitivamente?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Esta carpeta ya contiene un archivo con el nombre '%1'.\n\n¿Desea reemplazar el archivo existente?"
     IDS_OVERWRITEFILE_CAPTION "Confirmar el reemplazo de archivo"
     IDS_OVERWRITEFOLDER_TEXT "Esta carpeta ya contiene una carpeta con el nombre '%1'.\n\nSi los archivos de la carpeta existente tienen el mismo nombre que los\narchivos de la carpeta que está moviendo o copiando, serán\nreemplazados. ¿Desea mover o copiar la carpeta de todas formas?"

@@ -829,6 +829,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Anda yakin ingin mengirim '%1' dan semua konten ke Tampungan Daur Ulang?"
     IDS_TRASHMULTIPLE_TEXT "Anda yakin ingin mengirim butir %1 ini ke Tampungan Daur Ulang?"
     IDS_CANTTRASH_TEXT "Butir ini '%1' tidak bisa dikirim ke Tampungan Daur Ulang. Anda ingin menghapusnya?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Folder ini sudah berisi berkas bernama '%1'.\n\nAnda ingin menggantinya?"
     IDS_OVERWRITEFILE_CAPTION "Konfirmasi Penggantian Berkas"
     IDS_OVERWRITEFOLDER_TEXT "Folder ini sudah berisi folder bernama '%1'.\n\nJika berkas dalam folder tujuan memiliki nama yang sama dengan berkas dalam folder\nterpilih mereka akan diganti. Anda masih ingin memindahkan atau menyalin\nfolder?"

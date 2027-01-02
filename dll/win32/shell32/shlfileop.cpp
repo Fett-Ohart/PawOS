@@ -444,6 +444,19 @@ BOOL SHELL_DeleteDirectoryW(FILE_OPERATION *op, LPCWSTR pszDir, BOOL bShowUI)
     WIN32_FIND_DATAW wfd;
     WCHAR   szTemp[MAX_PATH];
 
+    /* A junction or link to a folder: only the link goes, never what is behind it */
+    DWORD dwAttributes = GetFileAttributesW(pszDir);
+    if (dwAttributes != INVALID_FILE_ATTRIBUTES && (dwAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        if (FAILED(FileOpCallback(op, FOCE_PREDELETEITEM, pszDir, NULL, dwAttributes)))
+            return FALSE;
+        if (bShowUI && !SHELL_ConfirmDialogW(op->hWndOwner, ASK_DELETE_FOLDER, pszDir, NULL))
+            return FALSE;
+        ret = (SHNotifyRemoveDirectoryW(pszDir) == ERROR_SUCCESS);
+        FileOpCallback(op, FOCE_POSTDELETEITEM, pszDir, NULL, dwAttributes, ret ? S_OK : E_FAIL);
+        return ret;
+    }
+
     /* Make sure the directory exists before eventually prompting the user */
     PathCombineW(szTemp, pszDir, L"*");
     hFind = FindFirstFileW(szTemp, &wfd);
@@ -2099,6 +2112,67 @@ validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
     return ERROR_SUCCESS;
 }
 
+/* The folders PawOS can't live without: the system folder, the link C:\Windows that leads to it, and the ones
+ * for people and programs. Only the folders themselves, what is in them is everybody's own business. */
+static BOOL PawNeedsFolder(LPCWSTR pszPath)
+{
+    static const int Folders[] = { CSIDL_WINDOWS, CSIDL_SYSTEM, CSIDL_SYSTEMX86, CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86 };
+    WCHAR szPath[MAX_PATH], szNeeded[MAX_PATH];
+    DWORD cch;
+
+    cch = GetFullPathNameW(pszPath, _countof(szPath), szPath, NULL);
+    if (!cch || cch >= _countof(szPath))
+        return FALSE;
+    PathRemoveBackslashW(szPath);
+
+    for (UINT i = 0; i < _countof(Folders); i++)
+    {
+        if (SUCCEEDED(SHGetFolderPathW(NULL, Folders[i] | CSIDL_FLAG_DONT_VERIFY, NULL, 0, szNeeded)) &&
+            !_wcsicmp(szPath, szNeeded))
+            return TRUE;
+    }
+
+    cch = _countof(szNeeded);
+    if (GetProfilesDirectoryW(szNeeded, &cch) && !_wcsicmp(szPath, szNeeded))
+        return TRUE;
+
+    /* A plain folder of that name may go, only the link stays */
+    if (GetWindowsDirectoryW(szNeeded, _countof(szNeeded)) && szNeeded[1] == L':')
+    {
+        StringCchCopyW(szNeeded + 2, _countof(szNeeded) - 2, L"\\Windows");
+        cch = GetFileAttributesW(szPath);
+        if (!_wcsicmp(szPath, szNeeded) && cch != INVALID_FILE_ATTRIBUTES && (cch & FILE_ATTRIBUTE_REPARSE_POINT))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL PawRefuseNeededFolders(FILE_OPERATION *op, const FILE_LIST *flFrom)
+{
+    WCHAR szText[255], szBuffer[MAX_PATH + 256];
+    DWORD_PTR args[1];
+
+    if (op->req->wFunc != FO_DELETE && op->req->wFunc != FO_MOVE && op->req->wFunc != FO_RENAME)
+        return FALSE;
+
+    for (DWORD i = 0; i < flFrom->dwNumFiles; i++)
+    {
+        if (!PawNeedsFolder(flFrom->feFiles[i].szFullPath))
+            continue;
+        if (CanShowFileOpErrorUI(*op->req))
+        {
+            LoadStringW(shell32_hInstance, IDS_PAWNEEDSFOLDER, szText, _countof(szText));
+            args[0] = (DWORD_PTR)flFrom->feFiles[i].szFullPath;
+            FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                           szText, 0, 0, szBuffer, _countof(szBuffer), (va_list*)args);
+            MessageBoxW(op->hWndOwner, szBuffer, L"PawOS", MB_OK | MB_ICONINFORMATION);
+            op->bHasDisplayedError = TRUE;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
 int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, void *CallerData)
 {
     FILE_OPERATION op;
@@ -2136,6 +2210,12 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
     ret = validate_operation(op, &flFrom, &flTo);
     if (ret)
         goto cleanup;
+
+    if (PawRefuseNeededFolders(&op, &flFrom))
+    {
+        ret = ERROR_ACCESS_DENIED;
+        goto cleanup;
+    }
 
     if (lpFileOp->wFunc != FO_RENAME && !(lpFileOp->fFlags & FOF_SILENT)) {
         ret = CoCreateInstance(CLSID_ProgressDialog,

@@ -832,6 +832,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Да бъдат ли изпратени '%1' и съдържанието й в кошчето?"
     IDS_TRASHMULTIPLE_TEXT "Да бъдат ли изпратени тези %1 предмета в кошчето?"
     IDS_CANTTRASH_TEXT "Предметът '%1' не може да бъде изпратен в кошчето. Искате ли направо да го изтриете?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Папката вече съдържа файл с име '%1'.\n\nИскате ли да го замените?"
     IDS_OVERWRITEFILE_CAPTION "Потвърждаване замяната на файла"
     IDS_OVERWRITEFOLDER_TEXT "Тази папка вече съдържа папка с име '%1'.\n\nАко файловете в целевата папка имат същите имена като файловете в\nизбраната папка, те ще бъдат заменени. Все още ли искате да преместите\nили презапишете папката?"

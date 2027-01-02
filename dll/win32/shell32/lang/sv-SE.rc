@@ -832,6 +832,7 @@ BEGIN
     IDS_TRASHFOLDER_TEXT "Är du säker på att du vill flytta '%1' och hela dess innehåll till papperskorgen?"
     IDS_TRASHMULTIPLE_TEXT "Är du säker på att du vill flytta de här %1 objekten till papperskorgen?"
     IDS_CANTTRASH_TEXT "Objektet '%1' kan inte flyttas till papperskorgen. Vill du ta bort det istället?"
+    IDS_PAWNEEDSFOLDER "PawOS needs the folder '%1' to work, so it has to stay where it is and keep its name."
     IDS_OVERWRITEFILE_TEXT "Den här mappen innehåller redan en fil med namnet '%1'.\n\nVill du ersätta den?"
     IDS_OVERWRITEFILE_CAPTION "Bekräfta ersättning av fil"
     IDS_OVERWRITEFOLDER_TEXT "Den här mappen innehåller redan en mapp med namnet '%1'.\n\nOm filerna i målmappen har samma namn som filerna i den\nvalda mappen kommer de ersättas. Vill du fortsätta flytta eller kopiera\nmappen?"
